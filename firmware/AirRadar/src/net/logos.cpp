@@ -360,7 +360,9 @@ void logosLoop(uint32_t nowMs) {
 
   // Drain at most one pending save per gap, oldest-used first so a slot cannot
   // be evicted before it is ever persisted.
-  if (s_fsOk && (uint32_t)(nowMs - s_lastFsWrite) >= kFsWriteGapMs) {
+  // ...and never within AR_FS_WRITE_GUARD_MS of a route flush or a map chunk
+  // (R2-C8): the logo is optional, so it is the one that waits.
+  if (s_fsOk && (uint32_t)(nowMs - s_lastFsWrite) >= kFsWriteGapMs && fsFlashQuiet(nowMs)) {
     int pick = -1;
     for (int i = 0; i < kSlots; i++)
       if (s_slots[i].needsSave && s_slots[i].key[0] && s_slots[i].pix &&
@@ -377,11 +379,13 @@ void logosLoop(uint32_t nowMs) {
           if (fsSave(path, s_slots[pick].key, s_slots[pick].pix) && !exists) s_fsCount++;
           s_slots[pick].needsSave = false;           // a failed save is not retried
           s_lastFsWrite = nowMs;
+          fsFlashNote(nowMs);
           break;
         case LOGOFS_EVICT:
           if (fsEvictOne()) s_fsCount--;
           else s_slots[pick].needsSave = false;      // nothing evictable: RAM only
           s_lastFsWrite = nowMs;
+          fsFlashNote(nowMs);
           break;
         case LOGOFS_NONE:
           break;

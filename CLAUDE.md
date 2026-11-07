@@ -157,7 +157,10 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    cost more than one 9 KB write — this was tried and reverted; the map chunks
    only because its write is 750 KB, where size genuinely dominates), and the
    only lever at small sizes is **frequency**. Route cache is now 15 min, logo
-   saves one per 45 s. Both are mitigation, not cure.
+   saves one per 45 s, and since v7.3.0 neither runs within
+   `AR_FS_WRITE_GUARD_MS` (5 s) of any other flash write — `fsFlashQuiet()`
+   in `net/fscache`; the map's chunks never wait but are noted. All of it is
+   mitigation, not cure.
 23. **Shake vs flicker is the triage.** A *whole-screen shake* is the RGB panel's
    DMA starved of PSRAM bandwidth — look for MSPI contention: flash writes, or
    rule 2's modem sleep. A *local flicker or tear* is an oversized LVGL repaint —
@@ -444,8 +447,9 @@ README lists the sources; these are the details that matter in the code.
   `/lg` is capped at `AR_LOGO_FS_MAX` (512); when full, one 45 s gap evicts and
   the next saves, so it is still one FATFS operation per gap (rule 22).
 - **Route cache** — 192 entries mirrored to FATFS `/rt/tbl`, flushed 15 min
-  after the first unflushed change (rule 22). A record that today's validation
-  would not write is dropped at load and fetched again.
+  after the first unflushed change (rule 22). A flush that fails stays dirty
+  and is retried after `AR_ROUTE_FLUSH_RETRY_MS`. A record that today's
+  validation would not write is dropped at load and fetched again.
 - **Cache partition** — mounted once per boot by `net/fscache.cpp` for all three
   caches; formatted only when the raw partition is erased (rule 38).
 - **TLS discipline (non-negotiable):** one secure connection at a time via

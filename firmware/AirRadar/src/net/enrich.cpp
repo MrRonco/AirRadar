@@ -100,12 +100,25 @@ void enrichRouteCacheBegin() {
 void enrichRouteCacheFlush(uint32_t nowMs) {
   if (!s_rtFsOk || !s_routes.recs) return;
   if (!routeFlushDue(s_routes, nowMs, kRouteFlushMs)) return;
+  // Not within AR_FS_WRITE_GUARD_MS of another flash write (R2-C8): stays
+  // due, and a later pass takes it once the bus has been quiet.
+  if (!fsFlashQuiet(nowMs)) return;
+  const size_t bytes = (size_t)s_routes.n * sizeof(RouteRec);
+  bool ok = false;
   File f = FFat.open(kRouteFile, FILE_WRITE);
   if (f) {
-    f.write((const uint8_t*)s_routes.recs, (size_t)s_routes.n * sizeof(RouteRec));
+    ok = f.write((const uint8_t*)s_routes.recs, bytes) == bytes;
     f.close();
   }
-  routeMarkFlushed(s_routes);     // a failed open is not retried at loop rate
+  fsFlashNote(nowMs);             // an open that failed may still have touched FAT
+  if (ok) {
+    routeMarkFlushed(s_routes);
+  } else {
+    // Kept dirty and retried in AR_ROUTE_FLUSH_RETRY_MS -- not at loop rate,
+    // and not dropped until some unrelated store re-dirtied the table (R2-C8).
+    Serial.println("[route] cache flush failed - retry pending");
+    routeFlushFailed(s_routes, nowMs, kRouteFlushMs, AR_ROUTE_FLUSH_RETRY_MS);
+  }
 }
 
 

@@ -334,6 +334,14 @@
 // as they were; these bound the whole transfer, so a drip-feeding upstream
 // can hold a task, its in-progress flag and the TLS slot for this long and no
 // longer. Byte caps bound bodies whose content is skipped by a filter.
+// One shared quiet period across the FATFS writers (logic/flash_gate, R2-C8).
+// Each write blocks the MSPI bus for 150-330 ms (rule 22); the optional
+// writers (route flush, logo save/evict) wait until no flash operation has
+// happened for this long, so two stalls never land back to back.
+#define AR_FS_WRITE_GUARD_MS    5000
+// A route flush that could not be written is retried after this, not marked
+// clean (rc1 then lost every route until an unrelated store re-dirtied it).
+#define AR_ROUTE_FLUSH_RETRY_MS (5UL * 60UL * 1000UL)
 #define AR_FEED_LOCAL_BODY_MS   8000
 #define AR_FEED_CLOUD_BODY_MS   15000
 #define AR_FEED_BODY_MAX_BYTES  (4UL * 1024UL * 1024UL)

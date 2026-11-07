@@ -167,3 +167,36 @@ TEST(route_load_drops_any_unterminated_field) {
   CHECK_EQ(routeLoadSanitize(t, 1), 1);
   delete[] one;
 }
+
+// R2-C8: a flush that could not be written stays dirty and is retried soon,
+// not marked clean (rc1 lost those routes until another store re-dirtied).
+TEST(route_failed_flush_stays_dirty_and_retries) {
+  RouteRec recs[4];
+  RouteTable t;
+  routeTableInit(t, recs, 4);
+  CHECK(routeStore(t, "TST1", "AAA", "BBB", "Test Air", 1000));
+  const uint32_t flush = 15u * 60u * 1000u, retry = 5u * 60u * 1000u;
+  const uint32_t due = 1000 + flush;
+  CHECK(routeFlushDue(t, due, flush));
+  routeFlushFailed(t, due, flush, retry);
+  CHECK(t.dirty);
+  CHECK(!routeFlushDue(t, due + 1, flush));          // not at loop rate
+  CHECK(!routeFlushDue(t, due + retry - 1, flush));
+  CHECK(routeFlushDue(t, due + retry, flush));
+  // A success later marks it clean as usual.
+  routeMarkFlushed(t);
+  CHECK(!routeFlushDue(t, due + 2 * retry, flush));
+}
+
+// A retry longer than the flush period is clamped to it: never later than a
+// normal flush would have been.
+TEST(route_failed_flush_retry_never_later_than_a_flush) {
+  RouteRec recs[4];
+  RouteTable t;
+  routeTableInit(t, recs, 4);
+  CHECK(routeStore(t, "TST2", "AAA", "BBB", "Test Air", 0));
+  const uint32_t flush = 60000, now = 100000;
+  routeFlushFailed(t, now, flush, 10u * flush);
+  CHECK(!routeFlushDue(t, now + flush - 1, flush));
+  CHECK(routeFlushDue(t, now + flush, flush));
+}

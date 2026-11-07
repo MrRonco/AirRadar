@@ -136,3 +136,12 @@ void routeCleanResult(const char* org, const char* dst, const char* air,
   copyField(outDst, sizeof(RouteRec::dst), textAirportValid(dst) ? dst : "");
   textFreeClean(air, outAir, sizeof(RouteRec::air));
 }
+
+void routeFlushFailed(RouteTable& t, uint32_t nowMs, uint32_t flushMs, uint32_t retryMs) {
+  // routeFlushDue() fires when now - dirtySinceMs >= flushMs, so backdating
+  // dirtySinceMs makes the next attempt due exactly retryMs from now without
+  // a second timer. retryMs > flushMs would put it in the future; clamp.
+  if (retryMs > flushMs) retryMs = flushMs;
+  t.dirty = true;
+  t.dirtySinceMs = nowMs - (flushMs - retryMs);
+}

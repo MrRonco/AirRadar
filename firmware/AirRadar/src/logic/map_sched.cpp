@@ -55,6 +55,12 @@ static void noteHome(MapSched& s, const MapEnv& env) {
 
 static int stepIndex(int km) {
   static const int steps[] = AR_RANGE_STEPS;
+  // kMapRangeSteps is a literal so the header stays plain; these keep it
+  // honest (R2-C8). A fifth range would otherwise index past steps[] and past
+  // the uint8_t knownCached bitmask without a word from the compiler.
+  static_assert(sizeof(steps) / sizeof(steps[0]) == (size_t)kMapRangeSteps,
+                "kMapRangeSteps must equal the number of AR_RANGE_STEPS entries");
+  static_assert(kMapRangeSteps <= 8, "knownCached is a uint8_t bitmask");
   for (int i = 0; i < kMapRangeSteps; i++)
     if (steps[i] == km) return i;
   return -1;

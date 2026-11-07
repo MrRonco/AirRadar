@@ -6,6 +6,8 @@
 #include <esp_partition.h>
 #include "fscache.h"
 #include "../logic/fs_plan.h"
+#include "../logic/flash_gate.h"
+#include "../config.h"
 
 // Bytes inspected at each end. The head is where the FAT boot sector sits on
 // a fresh volume; the tail holds wear levelling's state and config sectors.
@@ -65,3 +67,7 @@ bool fsCacheMount() {
 
 const char* fsCacheState() { return fsStateName(s_state); }
 bool fsCacheOk() { return fsStateUsable(s_state); }
+
+static FlashGate s_gate = {0, false};
+void fsFlashNote(uint32_t nowMs) { flashGateNote(s_gate, nowMs); }
+bool fsFlashQuiet(uint32_t nowMs) { return flashGateQuiet(s_gate, nowMs, AR_FS_WRITE_GUARD_MS); }

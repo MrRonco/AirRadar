@@ -155,6 +155,7 @@ static void cacheWipe(const char* why) {
   static const int steps[] = AR_RANGE_STEPS;
   char path[24];
   for (int km : steps) { cachePath(km, path, sizeof(path)); FFat.remove(path); }
+  fsFlashNote(millis());
   s_legacyOk = false;
   Serial.printf("[map] cache wiped (%s)\n", why);
 }
@@ -163,6 +164,7 @@ static void cacheWriteKey() {
   char keyNow[40]; cacheKeyNow(keyNow, sizeof(keyNow));
   File nf = FFat.open("/mp/key", FILE_WRITE);
   if (nf) { nf.print(keyNow); nf.close(); }
+  fsFlashNote(millis());
 }
 
 // Home moved? Every blob is now wrong. Wipe and re-key.
@@ -223,6 +225,7 @@ static MapLoad cacheLoad(int km, uint16_t* dst) {
   f.close();
   if (!ok) {
     FFat.remove(path);
+    fsFlashNote(millis());
     Serial.printf("[map] cache r%d corrupt\n", km);
     return MAPL_MISS;
   }
@@ -244,6 +247,7 @@ static bool cacheQueueWrite(int km, const uint16_t* src, double lat, double lon)
   char path[24];
   cachePath(km, path, sizeof(path));
   s_wrFile = FFat.open(path, FILE_WRITE);
+  fsFlashNote(millis());   // the map never waits (R2-C8); the others keep clear
   if (!s_wrFile) { Serial.printf("[map] cache open failed r%d\n", km); return false; }
   s_wrSrc = src; s_wrOff = 0; s_wrRange = km;
   mapTrailerEncode(s_wrTrailer, AR_MAP_RECIPE, km, lat, lon);
@@ -255,6 +259,7 @@ static MapWrite cachePumpWrite() {
   size_t n = MAP_BUF_BYTES - s_wrOff;
   if (n > kCacheChunk) n = kCacheChunk;
   size_t w = s_wrFile.write((const uint8_t*)s_wrSrc + s_wrOff, n);
+  fsFlashNote(millis());
   s_wrOff += w;
   if (w != n || s_wrOff >= MAP_BUF_BYTES) {
     // The trailer rides in the same pass as the last chunk: same open file,
