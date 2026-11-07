@@ -26,6 +26,7 @@
 #include "feeder.h"
 #include "../logic/geo.h"
 #include "../logic/feed_sanitize.h"
+#include "../logic/feed_accept.h"
 #include "../logic/text_valid.h"
 #include "../logic/feed_policy.h"
 #include "../logic/validate.h"
@@ -259,30 +260,22 @@ static FeedParseErr fetchParse(StreamByteReader& in, bool local, const FeederJob
   // Raising AR_MAX_TRACKS is not the fix -- g_tracks, g_pendingPlanes and
   // tracks.cpp's drain buffer are all internal .bss, which is the RAM the TLS
   // gate exists to ration (rule 11).
-  int heard = 0, inRange = 0;
+  FeedTally tally = {0, 0};
   NearestSet near;                          // logic/feed_sanitize: NaN-proof
   nearestInit(near, AR_MAX_TRACKS);
   const FeedParseResult res = feedParseArray(in, elem, filter, FEED_SCAN_MAX_BYTES,
                                              [&](JsonObject ac) {
-    if (!ac["lat"].is<float>() || !ac["lon"].is<float>()) return;
-    // is<float>() is TRUE for 1e999 (+inf) and for 500: a position must be
-    // finite and on the globe before it is trusted with a distance (C3/S11).
-    const double lat = ac["lat"], lon = ac["lon"];
-    if (!geoLatLonValid(lat, lon)) return;
-    if (local) {                            // our coast logic owns stale positions
-      float sp = ac["seen_pos"] | 999.0f;
-      if (sp > AR_SEENPOS_SKIP_S) return;
-    }
-    // S9: the hex is the track's identity key (selection, logos, MQTT, the
-    // API). It comes off the ADS-B wire, so anything that is not an ICAO
-    // address is not an aircraft we can track: drop it, do not repair it.
-    char hexOk[8];
-    if (!textHexClean(ac["hex"] | "", hexOk)) return;
-    heard++;                                // aircraft with a live position
-    const float d = haversineKm(job.homeLat, job.homeLon, lat, lon);
-    if (!geoWithinRange(d, (float)job.rangeKm)) return;   // NaN fails this
-    inRange++;                              // the honest count, cap or no cap
-    const int slot = nearestOffer(near, d);
+    // Only lifts fields out of the JSON: every decision about them is
+    // logic/feed_accept, host-tested (R3-C5). is<float>() is true for 1e999
+    // and 500 alike; feedAcceptPlane is what refuses those.
+    FeedCandidate c;
+    c.hasLatLon = ac["lat"].is<float>() && ac["lon"].is<float>();
+    c.lat = c.hasLatLon ? (double)ac["lat"] : 0.0;
+    c.lon = c.hasLatLon ? (double)ac["lon"] : 0.0;
+    c.seenPosS = ac["seen_pos"] | 999.0f;
+    c.hex = ac["hex"] | "";
+    const int slot = feedAcceptPlane(c, local, job.homeLat, job.homeLon,
+                                     (float)job.rangeKm, near, tally);
     if (slot < 0) return;
     ApiPlane p;
     parsePlane(ac, p);
@@ -299,19 +292,19 @@ static FeedParseErr fetchParse(StreamByteReader& in, bool local, const FeederJob
 
   portENTER_CRITICAL(&g_dataMux);
   g_pendingCount   = n;
-  g_pendingHeard   = heard;
-  g_pendingInRange = inRange;
+  g_pendingHeard   = tally.heard;
+  g_pendingInRange = tally.inRange;
   memcpy(g_pendingPlanes, tmp, sizeof(ApiPlane) * n);
   g_pendingOk    = true;
   g_pendingLocal = local;
   g_pendingReady = true;                    // ready flag last
   portEXIT_CRITICAL(&g_dataMux);
-  if (inRange > n)
+  if (tally.inRange > n)
     Serial.printf("[feeder] fetch(%s): %d shown of %d in range (CAPPED), %d heard\n",
-                  local ? "local" : "cloud", n, inRange, heard);
+                  local ? "local" : "cloud", n, tally.inRange, tally.heard);
   else
     Serial.printf("[feeder] fetch(%s): %d in range, %d heard\n",
-                  local ? "local" : "cloud", n, heard);
+                  local ? "local" : "cloud", n, tally.heard);
   return FPE_OK;
 }
 
