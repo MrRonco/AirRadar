@@ -37,7 +37,7 @@ Here a scenario is a keypress and nothing can be bricked.
 | | |
 |---|---|
 | `1`–`9` | pick a scenario |
-| `space` | next scenario |
+| `space` | next scenario (the only way to reach 10) |
 | `m` / `g` / `/` | main · settings · legend |
 | `s` | write `shot.bmp` |
 | `q` | quit |
@@ -74,6 +74,7 @@ non-zero on any failed expectation:
 | `coords` | malformed and out-of-range coordinate pairs, then a good one (rule 30) |
 | `firstrun` | an erased panel through every step, every close, SKIP and keyboard key; then Wi-Fi without a location, a forgotten network with a password, and a configured device (rule 40), plus layout positions whose right value is arithmetic (rules 26, 27); every other screen refused; a Wi-Fi connect that completes late; an empty scan and a hidden network by name |
 | `feeder` | a stored feeder URL with `user:pass`, on the settings row and the first run's step: never shown, kept when saved unchanged (review S-L4) |
+| `cloudcredit` | adsb.lol's ODbL credit: hidden on the local feeder, shown on the cloud at the box computed from `config.h` (12,7-179,19), its ink inside it, 3:1 contrast, 20 px clear of the open-console banner; then rule 8 -- ticks with the source held flush 0 px in that box, and each flip repaints it once |
 
 `--firstrun STEP` renders one first-run screen: `wifi`, `wifiempty` (a scan
 that found nothing), `ssid` (OTHER's network-name editor), `wifipass`,
@@ -124,6 +125,7 @@ Each one is an edge, not a pretty picture — layout bugs live at the extremes.
 | 7 | no NTP | `SYNCING` in the clock's own place, rather than a plausible-looking wrong time |
 | 8 | pinned target left the ring | the card and the disc disagreeing — no blip, but a populated Selected card |
 | 9 | showcase | not an edge: a busy sky, coasting marks and a full Selected card, for the README images |
+| 10 | cloud fallback | healthy adsb.lol traffic: `CLOUD · 3s`, no feeder rate, and the ODbL credit above the Overview card (`--scenario 9`) |
 
 Scenario 4 is the one that earns the tool. It renders in one keypress every
 value that has historically broken a layout here: the `-3072` fpm that clipped

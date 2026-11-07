@@ -342,6 +342,14 @@
 #define PW_BANNER_Y           4
 #define PW_BANNER_H          20
 #define PW_BANNER_PAD        10
+// adsb.lol's ODbL credit (AR_CLOUD_CREDIT), only while the cloud is the
+// source: one font_micro13 line in the band above the Overview card, in
+// that card's column (x 12-179, rows 7-19). Row 7 is the banner text's row,
+// PW_BANNER_Y + (PW_BANNER_H - 13) / 2, so the two read as one band. Clear
+// of the card (top 24), the disc's column (x 188) and the banner (x 209).
+// desktop's `--check cloudcredit` holds every one of those numbers.
+#define FEED_CREDIT_X  CARD_L_X
+#define FEED_CREDIT_Y  (PW_BANNER_Y + 3)
 // Diagnostic endpoints that dump raw memory (/api/heapwalk). OFF in every
 // release: the dump can contain freshly saved secrets (review S6). Define it
 // here, or as -DAR_DIAG in a local build_opt.h, only on a bench unit.
