@@ -55,9 +55,17 @@ enum StaticIpResult {
   STATIC_IP_BAD_MASK,
   STATIC_IP_BAD_GW,     // outside the subnet, or equal to the address
   STATIC_IP_BAD_DNS,
+  STATIC_IP_BAD_FORMAT, // a field is not a dotted quad
 };
 StaticIpResult staticIpCheck(uint32_t ip, uint32_t gw, uint32_t mask,
                              uint32_t dns, bool hasDns);
+// The /net form as submitted: parse all four (a blank DNS means "use the
+// gateway"), then the policy above. Review C13: the form used to accept
+// anything IPAddress::fromString() parsed, 0.0.0.0 included, and reboot the
+// panel off the network.
+StaticIpResult staticIpFormCheck(const char* ip, const char* gw, const char* mask,
+                                 const char* dns);
+const char* staticIpResultText(StaticIpResult r);
 
 // Web & API password (review S12). The touchscreen and the web console used
 // to store any non-empty string, so "1" was a password guarding /update.

@@ -747,8 +747,13 @@ static void handleWifi() {
   if (!guard(WR_WIFI)) return;
   String s = server.arg("ssid");
   s.trim();
-  if (!s.length()) {
-    server.send(400, "text/plain", "SSID required");
+  const String pw = server.arg("pass");
+  // C13: both checked before either is stored (an SSID is 1-32 bytes, a WPA
+  // passphrase at most 63), so a bad submission changes nothing.
+  if (!wifiSsidValid(s.c_str()) || !wifiPassValid(pw.c_str())) {
+    server.send(400, "text/plain",
+                "SSID must be 1-" AR_STR(AR_SSID_MAX) " characters and the password at most "
+                AR_STR(AR_WIFI_PASS_MAX) " - nothing was changed.");
     return;
   }
   g_set.wifiSsid = s;
@@ -758,7 +763,6 @@ static void handleWifi() {
   // secret must never be echoed into HTML), so writing it unconditionally meant
   // "fix a typo in the SSID and save" erased the password and rebooted into a
   // device that could only be re-provisioned at the physical touchscreen.
-  String pw = server.arg("pass");
   if (pw.length()) {
     g_set.wifiPass = pw;
     g_prefs.putString("pass", g_set.wifiPass);
@@ -783,11 +787,14 @@ static void handleNet() {
   String vip = server.arg("nip"), vgw = server.arg("ngw");
   String vmk = server.arg("nmask"), vdn = server.arg("ndns");
   vip.trim(); vgw.trim(); vmk.trim(); vdn.trim();
-  IPAddress ip, gw, mk, dn;
-  bool ok = ip.fromString(vip) && gw.fromString(vgw) && mk.fromString(vmk);
-  if (ok && vdn.length()) ok = dn.fromString(vdn);
-  if (!ok) {
-    server.send(400, "text/plain", "Invalid address - go back and check the fields.");
+  // C13: the whole policy, not just "it parses" -- 0.0.0.0 parsed, was
+  // stored, and rebooted the panel off the network.
+  const StaticIpResult ipr =
+      staticIpFormCheck(vip.c_str(), vgw.c_str(), vmk.c_str(), vdn.c_str());
+  if (ipr != STATIC_IP_OK) {
+    server.send(400, "text/plain",
+                String(F("Invalid network settings - nothing was changed: ")) +
+                    staticIpResultText(ipr));
     return;
   }
   g_set.netStatic = true;

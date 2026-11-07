@@ -197,3 +197,23 @@ TEST(panel_password_decisions) {
   CHECK_EQ(panelPassDecidePanel("abcdefgh"), PPASS_SET);
   CHECK(!panelPassValid("tab\there1"));
 }
+
+// C13 through the form: the strings /net receives.
+TEST(static_ip_form) {
+  CHECK_EQ(staticIpFormCheck("192.0.2.10", "192.0.2.1", "255.255.255.0", ""), STATIC_IP_OK);
+  CHECK_EQ(staticIpFormCheck(" 192.0.2.10 ", "192.0.2.1", "255.255.255.0", "192.0.2.53"),
+           STATIC_IP_OK);
+  CHECK_EQ(staticIpFormCheck("0.0.0.0", "192.0.2.1", "255.255.255.0", ""), STATIC_IP_BAD_ADDR);
+  CHECK_EQ(staticIpFormCheck("192.0.2.10", "192.0.2.1", "255.0.255.0", ""), STATIC_IP_BAD_MASK);
+  CHECK_EQ(staticIpFormCheck("192.0.2.10", "198.51.100.1", "255.255.255.0", ""), STATIC_IP_BAD_GW);
+  CHECK_EQ(staticIpFormCheck("192.0.2.10", "192.0.2.1", "255.255.255.0", "0.0.0.0"),
+           STATIC_IP_BAD_DNS);
+  CHECK_EQ(staticIpFormCheck("192.0.2", "192.0.2.1", "255.255.255.0", ""), STATIC_IP_BAD_FORMAT);
+  CHECK_EQ(staticIpFormCheck("192.0.2.10", "192.0.2.1", "255.255.255.0", "x"),
+           STATIC_IP_BAD_FORMAT);
+  CHECK_EQ(staticIpFormCheck(nullptr, "192.0.2.1", "255.255.255.0", nullptr),
+           STATIC_IP_BAD_FORMAT);
+  for (StaticIpResult r : {STATIC_IP_BAD_ADDR, STATIC_IP_BAD_MASK, STATIC_IP_BAD_GW,
+                           STATIC_IP_BAD_DNS, STATIC_IP_BAD_FORMAT})
+    CHECK(strlen(staticIpResultText(r)) > 0);
+}

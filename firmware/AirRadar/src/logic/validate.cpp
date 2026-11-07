@@ -215,3 +215,27 @@ PanelPassAction panelPassDecidePanel(const char* s) {
   if (!s || !*s) return PPASS_CLEAR;
   return panelPassValid(s) ? PPASS_SET : PPASS_INVALID;
 }
+
+StaticIpResult staticIpFormCheck(const char* ip, const char* gw, const char* mask,
+                                 const char* dns) {
+  uint32_t a = 0, g = 0, m = 0, d = 0;
+  if (!parseIpv4(ip, &a) || !parseIpv4(gw, &g) || !parseIpv4(mask, &m))
+    return STATIC_IP_BAD_FORMAT;
+  const char *db, *de;
+  trimView(dns ? dns : "", &db, &de);
+  const bool hasDns = de > db;
+  if (hasDns && !parseIpv4(dns, &d)) return STATIC_IP_BAD_FORMAT;
+  return staticIpCheck(a, g, m, d, hasDns);
+}
+
+const char* staticIpResultText(StaticIpResult r) {
+  switch (r) {
+    case STATIC_IP_OK:         return "ok";
+    case STATIC_IP_BAD_ADDR:   return "IP address is not a usable host address";
+    case STATIC_IP_BAD_MASK:   return "subnet mask must be contiguous, /1 to /30";
+    case STATIC_IP_BAD_GW:     return "gateway must be another host on the same subnet";
+    case STATIC_IP_BAD_DNS:    return "DNS server is not a usable address";
+    case STATIC_IP_BAD_FORMAT: return "every address must be four numbers 0-255, like 192.0.2.10";
+  }
+  return "invalid";
+}
