@@ -84,6 +84,7 @@ bool GatedWebServer::inspect(Slot& s) {
   }
   if (r.verdict == RG_REJECT) { refuse(s, r.status); return false; }
 
+  if (++_reqSerial == 0) _reqSerial = 1;
   _currentClient = s.c;
   s.c = NetworkClient();
   s.used = false;

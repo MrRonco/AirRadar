@@ -32,6 +32,9 @@ class GatedWebServer : public WebServer {
   explicit GatedWebServer(int port) : WebServer(port) {}
   void handleClient() override;
   void setUploadAuth(UploadAuthFn fn) { _uploadAuth = fn; }
+  // Increments once per request handed to the parser; never 0. Identifies
+  // "this request" exactly, where IP and port could in principle repeat.
+  uint32_t requestSerial() const { return _reqSerial; }
 
  private:
   struct Slot {
@@ -49,4 +52,5 @@ class GatedWebServer : public WebServer {
   Slot         _slots[kSlots] = {};
   char*        _peek = nullptr;
   UploadAuthFn _uploadAuth = nullptr;
+  uint32_t     _reqSerial = 0;
 };

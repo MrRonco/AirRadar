@@ -1360,56 +1360,39 @@ static void handleMetrics() {
 // ============================================================
 //  /update — signed OTA firmware upload (svc/ota.cpp, app slot)
 // ============================================================
-// Which request began the update. handleUpdateDone must only reboot for an
-// image committed in ITS OWN request: an empty-body POST used to reboot
-// unconditionally (Update.hasError() is false when nothing ever began), and a
-// stale "committed" left by an earlier request whose multipart tail failed to
-// parse must not be picked up by the next one.
-static bool      s_otaBegan = false, s_otaCommitted = false;
-static IPAddress s_otaPeer;
-static uint16_t  s_otaPeerPort = 0;
-
-static bool otaSameRequest() {
-  WiFiClient& c = server.client();
-  return c.remoteIP() == s_otaPeer && c.remotePort() == s_otaPeerPort;
-}
-
+// R2-S1. One request, one file part, one commit -- and the commit happens
+// HERE, in the done handler, after the parse completed: never at a part's
+// END. Committing at END let a second part rewrite the slot that the first
+// part had just selected for boot. logic/ota_upload.cpp holds the state;
+// the server's request serial ties every callback to its own request.
 static void handleUpdateUpload() {
   HTTPUpload& up = server.upload();
+  const uint32_t serial = server.requestSerial();
   if (up.status == UPLOAD_FILE_START) {
-    s_otaBegan = s_otaCommitted = false;
-    s_otaPeer = server.client().remoteIP();
-    s_otaPeerPort = server.client().remotePort();
     // The refusal is sent from INSIDE the multipart parse, then the socket is
     // closed so the parser stops reading: otherwise an unauthorised client
     // still streams megabytes through loop() before anyone says no.
     if (!guard(WR_UPDATE)) { server.client().stop(); return; }
-    Serial.printf("[web] OTA start: %s\n", up.filename.c_str());
-    if (!otaUploadBegin()) return;
-    s_otaBegan = true;
-  } else if (!s_otaBegan || !otaSameRequest()) {
-    return;                       // nothing began in this request: write nothing
+    Serial.printf("[web] OTA part start: %s\n", up.filename.c_str());
+    if (!otaUploadPartStart(serial)) {
+      server.send(400, "text/plain", String(F("Update refused: ")) + otaUploadError());
+      server.client().stop();
+    }
   } else if (up.status == UPLOAD_FILE_WRITE) {
-    otaUploadWrite(up.buf, up.currentSize);     // a failure is latched; End reports it
+    otaUploadPartWrite(serial, up.buf, up.currentSize);   // failures latch; Finish reports
   } else if (up.status == UPLOAD_FILE_END) {
-    s_otaCommitted = otaUploadEnd();            // verifies the signature, then commits
-    if (s_otaCommitted)
-      Serial.printf("[web] OTA done: %u bytes\n", (unsigned)up.totalSize);
+    otaUploadPartEnd(serial);                             // frames + verifies, never commits
   } else if (up.status == UPLOAD_FILE_ABORTED) {
-    otaUploadAbort();
-    s_otaBegan = false;
+    otaUploadPartAborted(serial);
     Serial.println("[web] OTA aborted by client");
   }
 }
 
 static void handleUpdateDone() {
   if (!guard(WR_UPDATE)) return;
-  const bool mine = otaSameRequest();
-  const bool reboot = mine && webUpdateShouldReboot(s_otaBegan, s_otaCommitted);
-  const bool began = mine && s_otaBegan;
-  s_otaBegan = s_otaCommitted = false;
-  if (!reboot) {
-    if (!began) {
+  const OtaReqResult r = otaUploadFinish(server.requestSerial());
+  if (!webUpdateShouldReboot(r != OTA_REQ_NONE, r == OTA_REQ_COMMITTED)) {
+    if (r == OTA_REQ_NONE) {
       server.send(400, "text/plain", "No firmware received - nothing was changed.");
     } else {
       server.send(500, "text/plain",

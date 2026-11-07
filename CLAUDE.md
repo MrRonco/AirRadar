@@ -255,8 +255,12 @@ failures nobody would have seen until the day they mattered.
    needs the image size up front, and a browser upload of unknown length would
    feed the signature into the digest it signs. `logic/ota_frame.cpp` withholds
    the trailing block from `Update.write()` and the hash, requires the padding
-   to be zero, verifies with the core's `UpdaterRSAVerifier`, and only then
-   calls `Update.end(true)`. `UPDATE_SIGN` comes from `build_opt.h` beside the
+   to be zero and verifies with the core's `UpdaterRSAVerifier`. **(R2-S1) The
+   commit -- `Update.end(true)`, which is what selects the boot partition -- runs
+   only in the request's done handler, for exactly one verified file part**
+   (`logic/ota_upload.cpp`, keyed by the gate's request serial). Committing at a
+   part's END let a second part in the same request rewrite the slot the first
+   had just selected, so the next reset booted an unsigned image. `UPDATE_SIGN` comes from `build_opt.h` beside the
    `.ino`; `svc/ota.cpp` refuses to compile without it. The public key is
    `svc/ota_pubkey.h` (`tools/ota-keygen.sh --header` rewrites it). A key change
    needs a release that devices accept under the old key, and **a lost key

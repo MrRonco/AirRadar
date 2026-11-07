@@ -27,6 +27,7 @@
 #include "../core/state.h"
 #include "../logic/ota_confirm.h"
 #include "../logic/ota_frame.h"
+#include "../logic/ota_upload.h"
 
 #ifndef UPDATE_SIGN
 #error "UPDATE_SIGN is not defined: build_opt.h must sit beside AirRadar.ino"
@@ -78,71 +79,64 @@ void otaLoop(uint32_t nowMs) {
 }
 
 // ---- signed upload ----------------------------------------------------------
-static OtaFrame      s_frame;          // 512-byte holdback: static, not stack
+// The transaction logic is logic/ota_upload.cpp; these are its hands.
+static OtaReq        s_req;            // holds the 512-byte holdback: static, not stack
 static SHA256Builder s_sha;
-static bool          s_upActive = false;
-static const char*   s_upErr = "no upload";
 
-static bool emitImage(void*, const uint8_t* p, size_t n) {
+static bool opBegin(void*) {
+  if (Update.isRunning()) Update.abort();
+  s_sha.begin();
+  return Update.begin(UPDATE_SIZE_UNKNOWN);
+}
+
+static bool opWrite(void*, const uint8_t* p, size_t n) {
   if (Update.write(const_cast<uint8_t*>(p), n) != n) return false;
   s_sha.add(p, n);
   return true;
 }
 
-static bool uploadFail(const char* why) {
-  if (Update.isRunning()) Update.abort();
-  s_upActive = false;
-  s_upErr = why;
-  Serial.printf("[ota] upload rejected: %s\n", why);
-  return false;
-}
-
-bool otaUploadBegin() {
-  if (Update.isRunning()) Update.abort();
-  otaFrameInit(&s_frame);
-  s_sha.begin();
-  s_upActive = false;
-  if (!Update.begin(UPDATE_SIZE_UNKNOWN)) return uploadFail(Update.errorString());
-  s_upActive = true;
-  s_upErr = "upload incomplete";
-  return true;
-}
-
-bool otaUploadWrite(const uint8_t* p, size_t n) {
-  if (!s_upActive) return false;
-  if (!otaFrameFeed(&s_frame, p, n, emitImage, nullptr))
-    return uploadFail(Update.hasError() ? Update.errorString() : "flash write failed");
-  return true;
-}
-
-bool otaUploadEnd() {
-  if (!s_upActive) return false;
-  const uint8_t* sig = nullptr;
-  uint64_t imageLen = 0;
-  switch (otaFrameFinish(&s_frame, kOtaSigBytes, &sig, &imageLen)) {
-    case OTA_FRAME_OK:          break;
-    case OTA_FRAME_TOO_SHORT:   return uploadFail("file too small to be a signed image");
-    case OTA_FRAME_BAD_PADDING: return uploadFail("image is not signed (sign it with tools/ota-sign.sh)");
-    default:                    return uploadFail("flash write failed");
-  }
+static bool opVerify(void*, const uint8_t* sig, size_t n) {
   s_sha.calculate();
-  {
-    // Scoped: the verifier owns an mbedTLS context, freed before the commit.
-    UpdaterRSAVerifier v(reinterpret_cast<const uint8_t*>(kOtaPubKeyPem), kOtaPubKeyPemLen,
-                         HASH_SHA256);
-    if (!v.verify(&s_sha, sig, OTA_SIG_BLOCK))
-      return uploadFail("signature does not match the release key");
-  }
-  if (!Update.end(true)) return uploadFail(Update.errorString());
-  s_upActive = false;
-  s_upErr = "";
-  Serial.printf("[ota] signed image verified and installed: %lu bytes\n",
-                (unsigned long)imageLen);
-  return true;
+  // Scoped: the verifier owns an mbedTLS context, freed before any commit.
+  UpdaterRSAVerifier v(reinterpret_cast<const uint8_t*>(kOtaPubKeyPem), kOtaPubKeyPemLen,
+                       HASH_SHA256);
+  return v.verify(&s_sha, sig, n);
 }
 
-void otaUploadAbort() {
-  if (s_upActive || Update.isRunning()) uploadFail("upload aborted");
+static bool opCommit(void*) { return Update.end(true); }   // esp_ota_set_boot_partition
+
+static void opAbort(void*) {
+  if (Update.isRunning()) Update.abort();
 }
 
-const char* otaUploadError() { return s_upErr; }
+static const OtaUploadOps kOps = {nullptr, opBegin, opWrite, opVerify, opCommit, opAbort};
+
+bool otaUploadPartStart(uint32_t serial) {
+  const bool ok = otaReqPartStart(&s_req, serial, kOps);
+  if (!ok) Serial.printf("[ota] second file part refused: %s\n", s_req.err);
+  return ok;
+}
+
+void otaUploadPartWrite(uint32_t serial, const uint8_t* p, size_t n) {
+  otaReqPartWrite(&s_req, serial, p, n, kOps);
+}
+
+void otaUploadPartEnd(uint32_t serial) {
+  otaReqPartEnd(&s_req, serial, kOtaSigBytes, kOps);
+  if (s_req.st == OTA_REQ_VERIFIED)
+    Serial.println("[ota] signature verified; installing once the request completes");
+}
+
+void otaUploadPartAborted(uint32_t serial) { otaReqPartAborted(&s_req, serial, kOps); }
+
+OtaReqResult otaUploadFinish(uint32_t serial) {
+  const OtaReqResult r = otaReqFinish(&s_req, serial, kOps);
+  if (r == OTA_REQ_COMMITTED) Serial.println("[ota] signed image installed");
+  else if (r == OTA_REQ_REJECTED) Serial.printf("[ota] upload rejected: %s\n", otaUploadError());
+  return r;
+}
+
+const char* otaUploadError() {
+  if (s_req.err) return s_req.err;
+  return Update.hasError() ? Update.errorString() : "unknown error";
+}

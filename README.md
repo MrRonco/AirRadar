@@ -401,8 +401,9 @@ image. The plain `.bin` that `arduino-cli` builds is unsigned and is refused, an
 anything signed with another key or cut short in transit. A refused upload answers
 **500** with the reason (for example *image is not signed* or *signature does not match
 the release key*), and the device keeps running the version it had: no reboot, nothing
-changed. Updating also needs a Web & API password; with none set, `/update` answers
-403.
+changed. One request carries exactly one file: a request with a second file part is
+refused as a whole (**400**, nothing installed). Updating also needs a Web & API
+password; with none set, `/update` answers 403.
 
 A good upload answers *OK, rebooting*, and the panel restarts on the new version. That
 version is **on probation** until it has proved it runs: the display has come up, the
