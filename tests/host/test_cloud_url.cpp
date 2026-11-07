@@ -74,3 +74,15 @@ TEST(cloud_url_refuses_points_off_the_globe) {
   CHECK_EQ((const char*)url, "");
   CHECK(cloudPointUrl(url, sizeof(url), AR_CLOUD_API, 90.0, 180.0, 100.0f, 250));
 }
+
+// Review L5: the fit test is exact. "https://api.adsb.lol/v2/point/" is 30
+// characters and "51.4700/-0.4543/54" 18, so the URL is 48 characters and
+// needs 49 bytes with its terminator: 49 fits, 48 must be refused, never
+// returned truncated as if it were valid.
+TEST(cloud_url_fit_is_exact_at_the_terminator) {
+  char url[49];
+  CHECK(cloudPointUrl(url, 49, AR_CLOUD_API, 51.4700, -0.4543, 100.0f, 250));
+  CHECK_EQ(strlen(url), (size_t)48);
+  CHECK(!cloudPointUrl(url, 48, AR_CLOUD_API, 51.4700, -0.4543, 100.0f, 250));
+  CHECK_EQ((const char*)url, "");
+}

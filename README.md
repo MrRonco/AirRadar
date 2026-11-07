@@ -521,7 +521,7 @@ feeder that answers but sends something the panel cannot read is reported on
 | Source | Used for | Cadence |
 |---|---|---|
 | Your feeder (readsb/tar1090) | Aircraft — **primary** | 2 s |
-| [adsb.lol](https://www.adsb.lol) | Aircraft — fallback when the feeder is unreachable. Data under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | 8 s |
+| [adsb.lol](https://www.adsb.lol) | Aircraft — fallback when the feeder is unreachable. Contains information from adsb.lol, which is made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | 8 s |
 | [adsbdb](https://www.adsbdb.com) | Airline name, origin → destination | Lazy, cached to flash |
 | [Open-Meteo](https://open-meteo.com) | Local conditions and wind | ~15 min |
 | [Esri World Dark Gray Base](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer) | Dark base map tiles, keyless. Credit: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community (the layer's own copyright text) — shown on the panel under the scope and in the web console footer | Once per {lat, lon, range}, cached to flash |
@@ -802,7 +802,9 @@ in July 2026. Nothing of that codebase remains — v7 is a ground-up LVGL applic
 different hardware — but AirRadar is released under the GPL in keeping with that origin.
 See [`docs/HISTORY.md`](docs/HISTORY.md) for the whole arc, wrong turns included.
 
-Aircraft data from your own receiver and [adsb.lol](https://www.adsb.lol) (ODbL 1.0).
+Aircraft data from your own receiver and [adsb.lol](https://www.adsb.lol); the fallback
+contains information from adsb.lol, which is made available under the
+[Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
 Routes from [adsbdb](https://www.adsbdb.com). Weather from
 [Open-Meteo](https://open-meteo.com). Base map: Esri, HERE, Garmin, ©
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, and the
