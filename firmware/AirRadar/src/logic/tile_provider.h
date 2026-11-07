@@ -15,6 +15,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// The URL buffer net/maptiles fetches with. The configured provider must fit
+// it at the deepest zoom the scope can choose (tests/host/test_tile_provider).
+static const size_t kTileUrlBytes = 192;
+
 // "https://" + host + tmpl with {z} {x} {y} replaced by decimal integers.
 // False (and out = "") when the result would not fit in cap, the template has
 // any other brace, or the tile is not on the z grid (0 <= z <= 30,

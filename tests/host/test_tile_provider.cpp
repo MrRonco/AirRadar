@@ -128,3 +128,14 @@ TEST(swap565_luma_values) {
   // (0, 7, 24) -> 0, 28, 192 -> (4200 + 5568) >> 8 = 38. Byte order matters.
   CHECK_EQ((int)swap565Luma(0xF800), 38);
 }
+
+// The provider config.h names, at the deepest zoom maptiles' chooseZoom can
+// pick (12) and the largest tile numbers there, fits the device's buffer.
+TEST(tile_url_configured_provider_fits_the_device_buffer) {
+  char url[kTileUrlBytes];
+  const int z = 12, last = (1 << z) - 1;
+  CHECK(tileUrlFormat(url, sizeof(url), AR_TILE_HOST, AR_TILE_PATH, z, last, last));
+  CHECK(strncmp(url, "https://server.arcgisonline.com/", 32) == 0);
+  CHECK(strstr(url, "/tile/12/4095/4095") != nullptr);
+  CHECK(AR_TILE_FORMAT == AR_TILE_FMT_JPEG);
+}

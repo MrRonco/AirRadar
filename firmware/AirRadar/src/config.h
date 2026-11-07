@@ -179,13 +179,21 @@
 // reporting plenty free. Field-measured: heap_largest sat at 11 KB while
 // heap_free was 30 KB. Both tests must pass before an optional TLS fetch runs.
 #define AR_TLS_BLOCK_FLOOR (20 * 1024)
-#define AR_TILE_HOST   "basemaps.cartocdn.com"
-// F1: dark_nolabels, not dark_all. CARTO's labelled tiles put place names at
-// z9-z11 under a 424 px disc that is already carrying aircraft glyphs, their
-// callsigns, three range numerals and a crosshair -- and the panel is read
-// from across a room, where a 7 px town name is not legible, only textured.
-// The scope wants a GROUND, not a map. Same tile server, same cache path.
-#define AR_TILE_STYLE  "dark_nolabels"
+// ---- Base-map provider: everything that names one is in this block ----
+// Swapping provider is an edit here and an AR_MAP_RECIPE bump (rule 24);
+// logic/tile_provider documents the pieces. v7.3.0: Esri World Dark Gray
+// Base, keyless, because the keyless CARTO endpoint began serving one
+// "API KEY REQUIRED" tile for every z/x/y (B12). Like CARTO dark_nolabels
+// before it (F1), it is a base with no labels: the scope wants a GROUND,
+// not a map -- the disc already carries glyphs, callsigns and numerals.
+// Esri has announced this layer's retirement for December 2029
+// (docs/ROADMAP.md: a key-based provider).
+#define AR_TILE_HOST   "server.arcgisonline.com"
+// {z} {x} {y}; Esri's REST order is z/y/x.
+#define AR_TILE_PATH   "/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+#define AR_TILE_FMT_PNG   0   // validated by logic/png_check, drawn by LovyanGFX
+#define AR_TILE_FMT_JPEG  1   // validated by logic/jpeg_check, decoded by logic/tile_decode
+#define AR_TILE_FORMAT AR_TILE_FMT_JPEG
 #define AR_TILE_ATTRIB "(C) OSM - CARTO"
 // Provider tone remap (logic/tile_provider), applied to each pixel's luma
 // before the tint: L' = clamp(BASE + (PIVOT - L) * NUM / DEN), C integer
