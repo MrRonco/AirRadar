@@ -11,8 +11,9 @@
 // ============================================================
 #define AR_VERSION       "7.3.0"
 // Contact URL included on purpose: several keyless APIs (Planespotters for
-// one) reject a bare product token with 403.
-#define AR_USER_AGENT    "ESP32-AirRadar/7.2 (+https://" AR_REPO_URL ")"
+// one) reject a bare product token with 403. The version is AR_VERSION, never
+// a literal: rc1 told every upstream it was 7.2 (R2-C6).
+#define AR_USER_AGENT    "ESP32-AirRadar/" AR_VERSION " (+https://" AR_REPO_URL ")"
 #define AR_REPO_URL      "github.com/MrRonco/AirRadar"
 #define AR_AUTHOR_LINE   "A hobby ADS-B radar by Franco Raso"
 #define AR_MDNS_NAME     "airradar"

@@ -33,13 +33,15 @@ test: build/run_tests build/run_core
 	./build/run_tests
 	./build/run_core
 
-build/run_tests: main.cpp minitest.h $(TESTS) $(LOGIC) $(wildcard $(SRC)/logic/*.h)
+# config.h too: the logic and the tests read its constants, and without it a
+# changed constant left a stale binary passing (or failing) the old value.
+build/run_tests: main.cpp minitest.h $(TESTS) $(LOGIC) $(wildcard $(SRC)/logic/*.h) $(SRC)/config.h
 	@mkdir -p build
 	$(CXX) $(COMMON) $(CRYPTO_I) $(SAN) -o $@ main.cpp $(TESTS) $(LOGIC) $(CRYPTO_L)
 
 build/run_core: main.cpp minitest.h core_shim.cpp core_shim.h $(CORE_TESTS) $(CORE_SRC) \
                 $(wildcard $(SRC)/core/*.h) $(wildcard $(SRC)/logic/*.h) ../../desktop/shim/Arduino.h \
-                $(SRC)/net/feed_stream.h $(SRC)/logic/json_walk.cpp
+                $(SRC)/net/feed_stream.h $(SRC)/logic/json_walk.cpp $(SRC)/config.h
 	@mkdir -p build
 	$(CXX) $(COMMON) $(CORE_INC) $(SAN) -o $@ main.cpp core_shim.cpp $(CORE_TESTS) $(CORE_SRC)
 
