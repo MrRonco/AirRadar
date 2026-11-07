@@ -1213,6 +1213,7 @@ static void handleApiConfigPost() {
   if (!guard(WR_API_CONFIG_POST)) return;
   // Field by field: the route stays open for the settings /save already
   // exposes, but nothing that moves the device or its login (S1).
+  bool applies = false;
   for (int i = 0; i < server.args(); i++) {
     const String k = server.argName(i);
     // The redacted feed GET served, posted back unchanged, is not a change
@@ -1220,6 +1221,7 @@ static void handleApiConfigPost() {
     if (k.equalsIgnoreCase("feed") &&
         feedUrlDecide(g_set.feedUrl.c_str(), server.arg(i).c_str()) == FEED_URL_KEEP)
       continue;
+    if (webConfigKeyApplies(k.c_str())) applies = true;
     if (webFieldPolicy(k.c_str(), passwordSet()) != WEB_ALLOW) {
       server.send(403, "application/json",
                   String(F("{\"ok\":false,\"err\":\"")) + k +
@@ -1232,6 +1234,12 @@ static void handleApiConfigPost() {
     Serial.printf("[web] /api/config rejected: %s\n", err.c_str());
     server.send(400, "application/json",
                 String(F("{\"ok\":false,\"err\":\"")) + err + F("\"}"));
+    return;
+  }
+  // R3-S6: a request that names no setting changes nothing, so it neither
+  // waits on the write limiter nor holds it shut for the owner.
+  if (!applies) {
+    server.send(200, "application/json", F("{\"ok\":true}"));
     return;
   }
   // R2-S3. lat, lon and rng are what make apiCfgApply() refetch the map.

@@ -201,7 +201,10 @@ MQTT is not affected.
 **Unauthenticated settings changes are spaced out.** Without a password, `/save` and
 `POST /api/config` accept a change at most every 3 s, and a change of home position
 (which refetches the map and writes it to flash) at most once a minute; sooner answers
-**429** with `Retry-After`. With a password there is no limit.
+**429** with `Retry-After`. The limit is for the whole device, not per address, so
+anyone on your LAN who keeps changing settings delays your own changes too; a
+`POST /api/config` that names no setting is answered without counting. With a
+password there is no limit.
 
 **Failed logins back off.** After 5 wrong passwords from one address, the console
 answers **429** with `Retry-After`. The lockout starts at 30 s, doubles with each

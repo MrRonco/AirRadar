@@ -96,6 +96,11 @@ down; none blocks the release.
     password; `/api/state` and `/metrics` keep aggregate counts only, and
     `/api/stalls` keeps the bounding box of each long loop pass's repaint,
     a union over the whole screen that names no aircraft.
+  - The settings write limiter is one for the device, so a LAN client that
+    changes a setting every 3 s keeps the owner's own passwordless saves at
+    429, and a home move by anyone locks home moves for a minute (R3-S6,
+    LOW, accepted). A request that changes nothing named is no longer
+    counted; a password removes the limit.
 
 ## Still parked
 

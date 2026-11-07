@@ -129,3 +129,20 @@ TEST(traffic_hidden_without_password) {
   CHECK_EQ(webRoutePolicy(WR_API_STATE, false), WEB_ALLOW);
   CHECK_EQ(webRoutePolicy(WR_METRICS, false), WEB_ALLOW);
 }
+
+// R3-S6 (partial, cheap). The write limiter is global, so one accepted write
+// every 3 s from anyone keeps the owner's passwordless console at 429 -- and
+// an /api/config POST carrying no setting at all was accepted AND counted.
+// Only a request that names a setting apiCfgApply acts on is a write; the
+// rest are answered without touching the limiter. Names are exact, as
+// WebServer::hasArg is.
+TEST(config_post_counts_as_a_write_only_with_a_setting) {
+  const char* apply[] = {"lat", "lon", "rng", "feed", "lbl", "wxen", "units", "clk24",
+                         "issen", "logoen", "mapen", "tz", "mqtten", "mqtturi", "fcls",
+                         "faltlo", "falthi", "watch"};
+  for (const char* k : apply) CHECK(webConfigKeyApplies(k));
+  const char* inert[] = {"", "x", "LAT", "lat ", "ok", "version", "ssid", "pass", "ppass",
+                         "nstat", "nip"};
+  for (const char* k : inert) CHECK(!webConfigKeyApplies(k));
+  CHECK(!webConfigKeyApplies(nullptr));
+}

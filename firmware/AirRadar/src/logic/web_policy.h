@@ -24,6 +24,11 @@ enum WebDecision { WEB_ALLOW, WEB_DENY_NO_PASSWORD };
 WebDecision webRoutePolicy(WebRoute r, bool passwordSet);
 // One POST /api/config field (exact name, ASCII case-insensitive).
 WebDecision webFieldPolicy(const char* field, bool passwordSet);
+// A POST /api/config field that apiCfgApply acts on (exact name). A request
+// with none of them changes nothing and is not counted as a write (R3-S6).
+// Guarded names that apiCfgApply never reads (ssid, ppass, ...) are not
+// here: webFieldPolicy refuses them first, or /integrations owns them.
+bool webConfigKeyApplies(const char* key);
 // /update reboots only when this request began an update and committed it.
 bool webUpdateShouldReboot(bool began, bool committed);
 
