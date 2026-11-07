@@ -28,6 +28,7 @@
 #include "../logic/feed_sanitize.h"
 #include "../logic/text_valid.h"
 #include "../logic/feed_policy.h"
+#include "../logic/validate.h"
 #include "feed_stream.h"
 #include "deadline_stream.h"
 
@@ -357,8 +358,12 @@ static FeedOutcome tryLocalUrl(const FeederJob& job, const char* url) {
   http.setTimeout(HTTP_LAN_TIMEOUT_MS);
   http.useHTTP10(true);        // no chunked encoding, ever
   http.setReuse(true);         // ...but keep the socket (useHTTP10 clears this)
+  // R2-S5: the URL may carry user:pass for an auth-fronted feeder; the log
+  // never does.
+  char shown[AR_URL_MAX + 1];
+  httpUrlRedact(url, shown, sizeof(shown));
   if (!http.begin(net, url)) {
-    Serial.printf("[feeder] bad local url %s\n", url);
+    Serial.printf("[feeder] bad local url %s\n", shown);
     return FEED_UNREACHABLE;
   }
   http.addHeader("Connection", "keep-alive");   // HTTP/1.0 needs this spelled out
@@ -378,7 +383,7 @@ static FeedOutcome tryLocalUrl(const FeederJob& job, const char* url) {
   http.end();                                   // reuse=true -> socket stays open
   const FeedOutcome o = feedOutcomeFromCode(code, perr == FPE_OK);
   if (o == FEED_BAD_BODY) noteParseFail(perr);
-  if (o != FEED_OK) Serial.printf("[feeder] local %s -> HTTP %d\n", url, code);
+  if (o != FEED_OK) Serial.printf("[feeder] local %s -> HTTP %d\n", shown, code);
   return o;
 }
 
@@ -581,7 +586,11 @@ void feederKick() {
 
 void feederUpdateSrcName() {
   // Extract host from g_set.feedUrl: after "://", up to first '/' or ':'.
-  String host = g_set.feedUrl;
+  // Userinfo first stripped (R2-S5): "u:p@host" made the source name "U",
+  // shown on the panel, in /api/state and over MQTT.
+  char red[AR_URL_MAX + 1];
+  httpUrlRedact(g_set.feedUrl.c_str(), red, sizeof(red));
+  String host = red;
   int schemeEnd = host.indexOf("://");
   if (schemeEnd >= 0) host = host.substring(schemeEnd + 3);
   int hostEnd = 0;

@@ -273,8 +273,10 @@ static void refreshNetworkRows() {
   lv_label_set_text(s_vWifi,
                     g_set.wifiSsid.length() ? g_set.wifiSsid.c_str() : "none");
   lv_label_set_text(s_vIpMode, g_set.netStatic ? "STATIC" : "DHCP");
-  // show host part of feeder url
-  String u = g_set.feedUrl;
+  // show host part of feeder url, never its user:pass (R2-S5)
+  char red[AR_URL_MAX + 1];
+  httpUrlRedact(g_set.feedUrl.c_str(), red, sizeof(red));
+  String u = red;
   int p = u.indexOf("://");
   if (p >= 0) u = u.substring(p + 3);
   p = u.indexOf('/');

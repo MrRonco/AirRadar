@@ -208,7 +208,7 @@ from the feed or the route lookup is escaped.
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/state` | Full track list + device state as JSON |
-| `GET` / `POST /api/config` | Read or write every setting. Booleans must be `1`/`0`/`true`/`false`/`on`/`off`; anything else is a 400 |
+| `GET` / `POST /api/config` | Read or write every setting. Booleans must be `1`/`0`/`true`/`false`/`on`/`off`; anything else is a 400. Secrets are never served: `mqtturi` and `feed` come back without their `user:pass`, and posting that redacted value back keeps the stored credentials |
 | `GET /metrics` | Prometheus format, including `heap_free` / `heap_min` / `heap_largest` and the series below |
 | `GET /screen.bmp` | The live 800×480 framebuffer as a BMP |
 | `POST /api/select` | Pin an aircraft on the panel by ICAO hex |

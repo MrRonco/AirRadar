@@ -217,3 +217,41 @@ TEST(static_ip_form) {
                            STATIC_IP_BAD_DNS, STATIC_IP_BAD_FORMAT})
     CHECK(strlen(staticIpResultText(r)) > 0);
 }
+
+// R2-S5: credentials in the feeder URL are never echoed, and the redacted
+// echo coming back is not a change (rule 14).
+TEST(feed_url_redaction) {
+  char out[AR_URL_MAX + 1];
+  httpUrlRedact("http://u:p@feeder.example:8080/data/aircraft.json", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("http://feeder.example:8080/data/aircraft.json"));
+  httpUrlRedact("https://user@h/x", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("https://h/x"));
+  httpUrlRedact("http://u:p@ss@h:1/x", out, sizeof(out));         // '@' in the password
+  CHECK_EQ(std::string(out), std::string("http://h:1/x"));
+  httpUrlRedact("http://h/x?to=a@b", out, sizeof(out));           // '@' after the host is not userinfo
+  CHECK_EQ(std::string(out), std::string("http://h/x?to=a@b"));
+  httpUrlRedact("http://h:8080", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("http://h:8080"));
+  httpUrlRedact("http://u:p@h", out, sizeof(out));               // no path at all
+  CHECK_EQ(std::string(out), std::string("http://h"));
+  httpUrlRedact(nullptr, out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string(""));
+  char tiny[10];
+  httpUrlRedact("http://u:p@feeder.example/x", tiny, sizeof(tiny));
+  CHECK_EQ(strlen(tiny), (size_t)9);                             // truncates, terminates
+  CHECK(!strstr(tiny, "u:p"));
+}
+
+TEST(feed_url_decision_keeps_credentials) {
+  const char* stored = "http://u:p@feeder.example:8080/data/aircraft.json";
+  CHECK_EQ(feedUrlDecide(stored, "http://feeder.example:8080/data/aircraft.json"), FEED_URL_KEEP);
+  CHECK_EQ(feedUrlDecide(stored, " http://feeder.example:8080/data/aircraft.json "), FEED_URL_KEEP);
+  CHECK_EQ(feedUrlDecide(stored, stored), FEED_URL_KEEP);
+  CHECK_EQ(feedUrlDecide(stored, "http://other:8080/data/aircraft.json"), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecide(stored, "http://x:y@feeder.example:8080/data/aircraft.json"), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecide(stored, ""), FEED_URL_INVALID);
+  CHECK_EQ(feedUrlDecide(stored, "ftp://h"), FEED_URL_INVALID);
+  CHECK_EQ(feedUrlDecide("http://h/a", "http://h/a"), FEED_URL_KEEP);
+  CHECK_EQ(feedUrlDecide(nullptr, "http://h/a"), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecide(stored, nullptr), FEED_URL_INVALID);
+}

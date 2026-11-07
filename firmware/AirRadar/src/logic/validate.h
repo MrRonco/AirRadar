@@ -77,3 +77,14 @@ enum PanelPassAction { PPASS_KEEP, PPASS_CLEAR, PPASS_SET, PPASS_INVALID };
 PanelPassAction panelPassDecideWeb(const char* submitted);
 // Touchscreen: an empty entry turns the password off, otherwise it must be valid.
 PanelPassAction panelPassDecidePanel(const char* entered);
+
+// Feeder URL credentials (review R2-S5). HTTPClient honours
+// http://user:pass@host/..., so an auth-fronted tar1090 works -- and the URL
+// was then echoed verbatim by GET /api/config, the console form, Serial and
+// (as the source name) the panel. Redact the userinfo wherever it is shown;
+// rule 14 for the way back: a submitted URL equal to the redacted form of the
+// stored one means KEEP, or saving any unrelated field of the form would
+// overwrite the stored credentials with the redacted copy.
+void httpUrlRedact(const char* url, char* out, size_t cap);   // userinfo removed
+enum FeedUrlAction { FEED_URL_KEEP, FEED_URL_SET, FEED_URL_INVALID };
+FeedUrlAction feedUrlDecide(const char* stored, const char* submitted);

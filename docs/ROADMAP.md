@@ -88,7 +88,8 @@ down; none blocks the release.
   - the feeder URL can be changed through `/save`, which chooses where the
     device fetches from;
   - `/api/state` and `GET /api/config` show the home coordinates, and
-    `GET /api/config` the feeder URL, including any credentials in it.
+    `GET /api/config` the feeder URL (since R2-S5 without any `user:pass` in
+    it).
 
 ## Still parked
 

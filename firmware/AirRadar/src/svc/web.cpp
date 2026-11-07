@@ -194,6 +194,13 @@ static bool guard(WebRoute r) {
   return false;
 }
 
+// The feeder URL as any web page or API may show it: never its user:pass.
+static String feedUrlShown() {
+  char red[AR_URL_MAX + 1];
+  httpUrlRedact(g_set.feedUrl.c_str(), red, sizeof(red));
+  return String(red);
+}
+
 static void redirectHome() {
   server.sendHeader("Location", "/");
   server.send(303);
@@ -451,7 +458,7 @@ static void htmlAppendSettings(String& h) {
          "min=-180 max=180 inputmode=decimal value='");
   h += String(g_set.homeLon, 6);
   h += F("'><label>Feeder URL</label><input name=feed value='");
-  h += htmlEscape(g_set.feedUrl);
+  h += htmlEscape(feedUrlShown());
   h += F("'><label>Target labels</label><select name=lbl><option value=1");
   if (g_set.showLabels) h += F(" selected");
   h += F(">On</option><option value=0");
@@ -712,14 +719,17 @@ static void handleSave() {
   if (server.hasArg("feed")) {
     String v = server.arg("feed");
     v.trim();
-    if (!httpUrlValid(v.c_str())) {
+    // The form shows the URL without its user:pass, so that echo coming back
+    // is not a change (rule 14, R2-S5).
+    const FeedUrlAction act = feedUrlDecide(g_set.feedUrl.c_str(), v.c_str());
+    if (act == FEED_URL_INVALID) {
       // Silently discarding this was worse than rejecting it: the field
       // reverted on reload and the owner concluded Save was broken.
       server.send(400, "text/plain",
                   "Feeder URL must start with http:// or https:// (max " AR_STR(AR_URL_MAX) " chars)");
       return;
     }
-    if (v != g_set.feedUrl) { g_set.feedUrl = v; g_prefs.putString("feed", v); locCh = true; }
+    if (act == FEED_URL_SET) { g_set.feedUrl = v; g_prefs.putString("feed", v); locCh = true; }
   }
   g_set.homeLat = lat;
   g_set.homeLon = lon;
@@ -942,7 +952,7 @@ static void handleApiConfigGet() {
   doc["lon"] = g_set.homeLon;
   doc["rng"] = g_set.rangeKm;
   doc["lbl"] = g_set.showLabels;
-  doc["feed"] = g_set.feedUrl;
+  doc["feed"] = feedUrlShown();                  // user:pass stripped (R2-S5)
   doc["tz"] = g_set.tz;
   doc["tz_name"] = tzNameOf(g_set.tz.c_str());
   doc["nstat"] = g_set.netStatic;
@@ -992,8 +1002,7 @@ static bool apiCfgValidate(String& err) {
     err = "lon must be a number between -180 and 180"; return false;
   }
   if (server.hasArg("feed")) {
-    String v = server.arg("feed"); v.trim();
-    if (!httpUrlValid(v.c_str())) {
+    if (feedUrlDecide(g_set.feedUrl.c_str(), server.arg("feed").c_str()) == FEED_URL_INVALID) {
       err = "feed must be an http(s):// URL of at most " AR_STR(AR_URL_MAX) " chars"; return false;
     }
   }
@@ -1040,8 +1049,9 @@ static void apiCfgApply() {
   if (server.hasArg("lat")) { parseLat(server.arg("lat").c_str(), &g_set.homeLat); loc = true; }
   if (server.hasArg("lon")) { parseLon(server.arg("lon").c_str(), &g_set.homeLon); loc = true; }
   if (server.hasArg("rng")) { g_set.rangeKm = (int)argIntV("rng"); loc = true; }
-  if (server.hasArg("feed")) {
-    String v = server.arg("feed"); v.trim();
+  if (server.hasArg("feed") &&
+      feedUrlDecide(g_set.feedUrl.c_str(), server.arg("feed").c_str()) == FEED_URL_SET) {
+    String v = server.arg("feed"); v.trim();   // redacted echo = KEEP (rule 14)
     g_set.feedUrl = v;
     g_prefs.putString("feed", g_set.feedUrl);
     feedCh = true;

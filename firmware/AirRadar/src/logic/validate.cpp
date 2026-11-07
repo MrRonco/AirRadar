@@ -4,6 +4,7 @@
 // rule-30 incident was a guard that looked at the first character and let a
 // conversion function decide the rest.
 #include "validate.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -238,4 +239,52 @@ const char* staticIpResultText(StaticIpResult r) {
     case STATIC_IP_BAD_FORMAT: return "every address must be four numbers 0-255, like 192.0.2.10";
   }
   return "invalid";
+}
+
+void httpUrlRedact(const char* url, char* out, size_t cap) {
+  if (!cap) return;
+  out[0] = 0;
+  if (!url) return;
+  size_t o = 0;
+  auto put = [&](const char* b, const char* e) {
+    for (const char* p = b; p < e && o + 1 < cap; p++) out[o++] = *p;
+  };
+  const char* end = url + strlen(url);
+  const char* sep = strstr(url, "://");
+  if (sep) {
+    // Userinfo can only sit in the authority: up to the first '/', '?' or
+    // '#'. An '@' later (a query parameter) is not a credential.
+    const char* auth = sep + 3;
+    const char* authEnd = auth;
+    while (authEnd < end && *authEnd != '/' && *authEnd != '?' && *authEnd != '#') authEnd++;
+    const char* at = nullptr;
+    for (const char* p = auth; p < authEnd; p++)
+      if (*p == '@') at = p;                    // the last one: a password may hold '@'
+    if (at) {
+      put(url, auth);
+      put(at + 1, end);
+      out[o] = 0;
+      return;
+    }
+  }
+  put(url, end);
+  out[o] = 0;
+}
+
+FeedUrlAction feedUrlDecide(const char* stored, const char* submitted) {
+  if (!submitted) return FEED_URL_INVALID;
+  const char *b, *e;
+  trimView(submitted, &b, &e);
+  const size_t n = (size_t)(e - b);
+  char sub[AR_URL_MAX + 2];
+  if (n == 0 || n > AR_URL_MAX) return FEED_URL_INVALID;
+  memcpy(sub, b, n);
+  sub[n] = 0;
+  if (stored && *stored) {
+    if (!strcmp(stored, sub)) return FEED_URL_KEEP;
+    char red[AR_URL_MAX + 1];
+    httpUrlRedact(stored, red, sizeof(red));
+    if (!strcmp(red, sub)) return FEED_URL_KEEP;   // the redacted echo: not a change
+  }
+  return httpUrlValid(sub) ? FEED_URL_SET : FEED_URL_INVALID;
 }
