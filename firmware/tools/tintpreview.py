@@ -374,8 +374,8 @@ def main():
               f"p25 {q(v, .25)} p75 {q(v, .75)} max {v[-1]}")
         print(f"after the tone:  mean {statistics.mean(t):.1f} median {q(t, .5)} "
               f"p25 {q(t, .25)} p75 {q(t, .75)} max {t[-1]}")
-        print("  (desktop/fakemap.cpp's synthetic ground should match the toned "
-              "values; it still holds the CARTO measurement)")
+        print("  (desktop/fakemap.cpp's synthetic ground is calibrated to these "
+              "toned values at the London demo home, range 100)")
 
     for n in a.tint:
         img = render(mos, cx_px, cy_px, step, n)
