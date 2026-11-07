@@ -11,7 +11,7 @@
 // password (the console refuses network changes until one exists, and the
 // first one can only be set on the panel) and the feeder URL. Close or cancel
 // goes BACK one step and never out; the optional steps have an explicit Skip;
-// the main screen is unreachable until Wi-Fi has connected and a location is
+// the main screen is unreachable until a network is stored and a location is
 // saved. This module decides; ui_firstrun.cpp only executes.
 //
 // Plain C++17: no Arduino, FreeRTOS or LVGL.
@@ -35,8 +35,9 @@ enum FirstRunEvent : uint8_t {
 
 // What the device has, read fresh at every decision.
 struct FirstRunFacts {
-  bool wifiStored;    // an SSID is stored -- which happens only after a
-                      //  connect to it succeeded (or a v6/v7 upgrade)
+  bool wifiStored;    // an SSID is stored: by the panel only after a connect
+                      //  to it succeeded, but also by an upgrade, or by the
+                      //  console's /wifi, which stores without connecting
   bool locationSet;   // firstRunLocationSet(lat, lon)
   bool passwordSet;   // a Web & API password exists -- during a run, as it
                       //  began (firstRunLive), so the sequence keeps its shape

@@ -415,8 +415,10 @@ it otherwise, and the failure mode is a confusing wall of missing-symbol errors.
 
 A new or erased panel walks you through setup, one screen at a time, each marked
 *SETUP 1 OF 4* and so on. The close button and the keyboard's own close key (bottom
-left) always go **back one step**, never out. The main screen opens only once Wi-Fi
-has connected and a location is saved.
+left) always go **back one step**, never out. The main screen opens only once a Wi-Fi
+network is stored (the panel stores one when it connects to it) and a location is
+saved. If the power goes after the location step, the next boot goes straight to the
+main screen; the password and feeder URL are still in Settings.
 
 1. **Wi-Fi.** Pick your network and type its password on the touch keyboard. A wrong
    password shows *Connection failed* and the network list comes back by itself, so
@@ -434,7 +436,8 @@ has connected and a location is saved.
    field blank is the same as *SKIP*; it never changes a password.
 4. **Feeder URL** (optional: *SKIP*), for example
    `http://<your-pi>:8080/data/aircraft.json`. A bare host gets `http://`. Skipping
-   keeps the default, `http://adsb.local:8080/data/aircraft.json`. It can also be
+   keeps the current one: on a new panel, the default
+   `http://adsb.local:8080/data/aircraft.json`. It can also be
    changed later on the panel (Settings → NETWORK) or, once a password is set, in the
    console at `http://airradar.local/`.
    A feeder behind Basic auth takes `http://user:pass@<your-pi>:8080/...`. The

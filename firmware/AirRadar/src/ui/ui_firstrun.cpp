@@ -21,7 +21,7 @@
 static const char* const FR_HINT_PASS =
     "Without one, the web console cannot change network settings.";
 static const char* const FR_HINT_FEED =
-    "Your tar1090 or readsb receiver. Skip to keep the default.";
+    "Your tar1090 or readsb receiver. SKIP keeps the one shown.";
 static const char* const FR_TITLE_PASS = "WEB & API PASSWORD - USER \"admin\"";
 
 static FirstRunStep s_step = FR_OFF;

@@ -241,7 +241,9 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
 
 Rules 31-38 came out of the v7.3.0 security review rather than out of a
 failure on the panel, which is the point of most of them: they are the
-failures nobody would have seen until the day they mattered.
+failures nobody would have seen until the day they mattered. Rules 39 and 40
+came out of the owner's first-run report on an erased panel, and their
+reviews.
 
 31. **(v7.3) The core confirms every OTA image before `setup()` runs unless
    `verifyRollbackLater()` is overridden.** `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`
@@ -435,11 +437,18 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
   Wi-Fi → location → optional Web & API password → optional feeder URL → main,
   reusing the settings screens' own editors. `firstRunStart()` picks the step
   at boot from what is stored, so a configured device never enters it.
-  `uiShow()` asks `uiFirstRunRefuses()` before every switch and refuses main,
-  settings and the picker while a step is active: one gate, so a close button
-  added later cannot leak out of the sequence (rule 40). Close and the
-  keyboard's close key go back one step; the optional steps have SKIP, and a
-  blank password is a skip, never a write (rule 14).
+  `uiShow()` asks `uiFirstRunRefuses()` before every switch and refuses every
+  screen but Wi-Fi, location and the text editor while a step is active: one
+  gate, and an allowlist, so a close button or a screen added later cannot
+  leak out of the sequence (rule 40). Close and the keyboard's close key go
+  back one step; the optional steps have SKIP, and a blank entry is a skip,
+  never a write (rule 14, `firstRunFieldSkips`). Every event names the step
+  that raised it (`firstRunNextFrom`), and the sequence keeps the shape it
+  started with (`firstRunLive`). The run ends once a network is STORED and a
+  location is saved -- not "connected": a stored network that is down at boot
+  must not trap the panel in setup. Nothing records that the optional steps
+  were shown, so power lost after the location step ends the run at the next
+  boot; both remain in settings.
 - **Legend overlay** (`ui/ui_help.cpp`) — the `?` beside the gear. A legend, not
   a manual: it explains only what the display *encodes* (glyph colour and size,
   dimming, rings, dot states), never what it already labels. Built once at boot
