@@ -9,7 +9,7 @@
 // ============================================================
 //  Identity
 // ============================================================
-#define AR_VERSION       "7.2.6"
+#define AR_VERSION       "7.3.0"
 // Contact URL included on purpose: several keyless APIs (Planespotters for
 // one) reject a bare product token with 403.
 #define AR_USER_AGENT    "ESP32-AirRadar/7.2 (+https://" AR_REPO_URL ")"
@@ -54,7 +54,6 @@
 #define AR_MAX_SCAN_APS       7
 #define AR_MAX_FAVS           3
 #define AR_WATCHLIST_LEN     48           // comma-separated prefixes
-#define AR_JSON_DOC_BYTES  65536          // aircraft.json parse budget
 #define AR_NET_TASK_STACK  12288          // TLS needs headroom
 
 // ============================================================
