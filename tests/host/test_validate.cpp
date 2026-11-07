@@ -379,7 +379,7 @@ TEST(home_location_set_and_moves) {
   CHECK(!homeLocationSet(-0.0, 0.0));
   CHECK(!homeLocationSet(0.0, -0.0));
   CHECK(!homeLocationSet(91.0, 12.0));      // and nothing off the globe
-  CHECK(!homeLocationSet(12.0, 1REDACTED);
+  CHECK(!homeLocationSet(12.0, 190.0));
   CHECK(homeLocationSet(0.0, 12.5));        // the equator is a place
   CHECK(homeLocationSet(12.5, 0.0));        // so is the prime meridian
   CHECK(homeLocationSet(1e-7, 0.0));
