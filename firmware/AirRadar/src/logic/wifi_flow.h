@@ -63,3 +63,12 @@ uint16_t wifiFlowPoll(WifiFlow* f, uint32_t now, int scanState, bool staConnecte
 // network is stored): leaving is never a way to store a network, and an
 // attempt left running would end in a stopped station (review S-M1).
 uint16_t wifiFlowLeave(WifiFlow* f, bool staConnected, bool haveStored);
+
+// The `staConnected` that wifiFlowPoll() is given. While a connect is in
+// flight, up means associated with the PICKED network (`staSsid` is the AP
+// record, WiFi.SSID()), not merely WL_CONNECTED: the old link can still read
+// connected on the first poll after begin(), and committing on that stored
+// the new network's unverified password over the working one (review S-L3).
+// Otherwise it is the link itself.
+bool wifiFlowStaUp(const WifiFlow* f, bool staConnected, const char* staSsid,
+                   const char* pickedSsid);

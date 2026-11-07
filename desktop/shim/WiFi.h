@@ -55,19 +55,26 @@ struct WiFiShim {
   bool connecting = false, autoRe = true, scanned = false;
   const char* goodPass = nullptr;     // null: every begin() connects at once
   int  scansRefused = 0, begins = 0;
+  String ap = "harness-net";          // the AP associated with (SSID())
+  // Review S-L3: on the device, status() can still read WL_CONNECTED for the
+  // OLD link right after begin() -- the bit is cleared by an async event.
+  // With this set, a begin() that does not connect leaves it reading so.
+  bool staleLink = false;
   int  status()                 { return st; }
   int  md = WIFI_STA;
   void mode(int m)              { md = m; }
   int  getMode()                { return md; }
   void setSleep(bool)           {}
-  void begin(const char*, const char* pass) {
+  void begin(const char* ssid, const char* pass) {
     begins++;
+    const bool wasUp = (st == WL_CONNECTED);
     st = WL_DISCONNECTED;
     connecting = !(goodPass == nullptr || (pass && !strcmp(pass, goodPass)));
-    if (!connecting) st = WL_CONNECTED;
+    if (!connecting) { st = WL_CONNECTED; ap = ssid ? ssid : ""; }
+    else if (staleLink && wasUp) st = WL_CONNECTED;     // ap still the old one
   }
   bool disconnect(bool = false, bool = false, unsigned long = 100) {
-    if (st == WL_CONNECTED) st = WL_DISCONNECTED;
+    if (st == WL_CONNECTED && !staleLink) st = WL_DISCONNECTED;
     if (!autoRe) connecting = false;
     return true;
   }
@@ -83,7 +90,7 @@ struct WiFiShim {
   }
   int  scanComplete()           { return scanned ? 5 : WIFI_SCAN_FAILED; }
   void scanDelete()             { scanned = false; }
-  String SSID()                 { return String("harness-net"); }
+  String SSID()                 { return st == WL_CONNECTED ? ap : String(); }
   String SSID(int i)            {
     static const char* n[5] = {"harness-net", "guest", "iot-vlan", "neighbour-2G", "printer"};
     return String(n[i % 5]);

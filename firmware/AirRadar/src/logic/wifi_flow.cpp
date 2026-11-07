@@ -3,6 +3,7 @@
 // wifi_flow.cpp — see wifi_flow.h.
 #include "wifi_flow.h"
 #include "../config.h"
+#include <string.h>
 
 static bool elapsed(uint32_t now, uint32_t since, uint32_t ms) {
   return (uint32_t)(now - since) >= ms;      // wrap-safe
@@ -83,4 +84,11 @@ uint16_t wifiFlowLeave(WifiFlow* f, bool staConnected, bool haveStored) {
     return WFA_NONE;
   }
   return WFA_RESUME;
+}
+
+bool wifiFlowStaUp(const WifiFlow* f, bool staConnected, const char* staSsid,
+                   const char* pickedSsid) {
+  if (f->phase != WFP_CONNECTING) return staConnected;
+  return staConnected && staSsid && pickedSsid && *pickedSsid &&
+         !strcmp(staSsid, pickedSsid);
 }

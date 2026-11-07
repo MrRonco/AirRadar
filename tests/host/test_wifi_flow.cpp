@@ -332,3 +332,31 @@ TEST(wf_idle_poll_does_nothing) {
   CHECK_EQ(wifiFlowPoll(&f, 10, WF_SCAN_FAILED, false), WFA_NONE);
   CHECK_EQ(wifiFlowPoll(&f, 10, 3, true), WFA_NONE);
 }
+
+// Review S-L3. While a connect is in flight, "up" means associated with the
+// network that was picked, not merely WL_CONNECTED: the old link can still
+// read connected on the first poll after begin(), and committing on that
+// stored the new network's unverified password over the working one.
+TEST(wf_a_connect_is_up_only_on_the_picked_network) {
+  WifiFlow f;
+  wifiFlowInit(&f);
+  wifiFlowConnect(&f, 100);
+  CHECK(!wifiFlowStaUp(&f, true, "old-net", "new-net"));    // the stale link
+  CHECK(!wifiFlowStaUp(&f, true, "", "new-net"));           // no AP record yet
+  CHECK(!wifiFlowStaUp(&f, true, nullptr, "new-net"));
+  CHECK(!wifiFlowStaUp(&f, false, "new-net", "new-net"));
+  CHECK(!wifiFlowStaUp(&f, true, "new-net", nullptr));
+  CHECK(!wifiFlowStaUp(&f, true, "new-net2", "new-net"));   // whole name
+  CHECK(!wifiFlowStaUp(&f, true, "New-net", "new-net"));    // SSIDs are bytes
+  CHECK(wifiFlowStaUp(&f, true, "new-net", "new-net"));
+  // and the poll commits only on that
+  CHECK_EQ(wifiFlowPoll(&f, 200, WF_SCAN_FAILED, wifiFlowStaUp(&f, true, "old-net", "new-net")),
+           WFA_NONE);
+  CHECK_EQ(wifiFlowPoll(&f, 300, WF_SCAN_FAILED, wifiFlowStaUp(&f, true, "new-net", "new-net")),
+           WFA_COMMIT);
+  // Not connecting, it is the link itself: a scan keeps a link that is up.
+  CHECK(wifiFlowStaUp(&f, true, "old-net", "new-net"));
+  CHECK(!wifiFlowStaUp(&f, false, "old-net", "new-net"));
+  wifiFlowScan(&f, 400, true);
+  CHECK(wifiFlowStaUp(&f, true, "", ""));
+}

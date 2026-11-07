@@ -234,6 +234,23 @@ bool checkWifi() {
          "the stored network is back after the abandoned attempt, auto-reconnect on");
   expect(g_set.wifiSsid == "harness-net" && g_set.wifiPass == "harness-pass",
          "and nothing stored was touched");
+
+  // Review S-L3. The old link still reads connected right after begin():
+  // the wrong password for another network must not be stored on that.
+  WiFi.staleLink = true;
+  wifiScreenOpen();
+  ticks(2);
+  clickLabel(SCR_WIFI, "guest");
+  editorEnter("wrong-password");
+  ticks(4);
+  expect(g_set.wifiSsid == "harness-net" && g_set.wifiPass == "harness-pass",
+         "a stale 'connected' never stores the picked network's password");
+  expect(g_screen == SCR_WIFI, "and the screen is still waiting on the connect");
+  WiFi.staleLink = false;
+  clickLabel(SCR_WIFI, LV_SYMBOL_CLOSE);
+  ticks(2);
+  expect(WiFi.st == WL_CONNECTED && WiFi.SSID() == "harness-net",
+         "closing goes back to the stored network");
   return s_bad == 0;
 }
 

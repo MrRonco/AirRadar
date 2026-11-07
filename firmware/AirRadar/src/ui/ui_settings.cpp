@@ -1321,7 +1321,8 @@ void settingsPoll(uint32_t nowMs) {
 
   if (s_wf.phase != WFP_IDLE) {
     const int n = (s_wf.phase == WFP_SCANNING) ? WiFi.scanComplete() : WF_SCAN_FAILED;
-    wifiRun(wifiFlowPoll(&s_wf, nowMs, n, staUp()), n);
+    const bool up = wifiFlowStaUp(&s_wf, staUp(), WiFi.SSID().c_str(), s_pendSsid.c_str());
+    wifiRun(wifiFlowPoll(&s_wf, nowMs, n, up), n);
   }
 
   // prefill coords when that screen becomes active
