@@ -1077,6 +1077,12 @@ static void teTyped(lv_event_t*) { teShowErr(false); }
 void texteditRefuse(const char* msg) {
   if (g_screen != SCR_TEXTEDIT || !s_teErr) { toast(msg); return; }
   s_teRefused = true;
+  // A refused SECRET does not stay on screen (security review P1): masked,
+  // it still shows its length and, for pwd_show_time, its last character,
+  // and /screen.bmp is open while no password is set. Cleared BEFORE the
+  // reason is shown, because clearing sends the VALUE_CHANGED that hides it.
+  // Anything else stays, to be corrected.
+  if (s_teTa && lv_textarea_get_password_mode(s_teTa)) lv_textarea_set_text(s_teTa, "");
   lv_label_set_text(s_teErr, msg);
   teShowErr(true);
 }

@@ -345,7 +345,7 @@ bool checkFirstRun() {
   expect(onEditor("password"), "and SAVE goes forward again");
   editorEnter("short");
   expect(onEditor("password") && g_set.panelPass == "", "a 5-character password is refused");
-  expect(refusalHolds("password", "short"), "in place, with the reason on screen");
+  expect(refusalHolds("password", ""), "in place, with the reason on screen and the field cleared");
   editorEnter("");
   expect(onEditor("feeder") && g_set.panelPass == "", "a blank one is a skip, never a write (rule 14)");
   expect(captionIs("SETUP 4 OF 4"), "captioned SETUP 4 OF 4");
@@ -701,12 +701,14 @@ bool checkRefuse() {
   expect(stripFits(AR_STR(AR_PPASS_MIN) "-"), "on one line");
   editorEnter("abcd");
   expect(g_set.panelPass == "", "a 4-character password is not stored");
-  expect(refusalHolds("password", "abcd"), "the editor stays, keeps the text and says why");
+  // Security P1: a refused SECRET is cleared, so no /screen.bmp taken while
+  // the console is open shows its length or its last character.
+  expect(refusalHolds("password", ""), "the editor stays, clears the masked field and says why");
   expect(stripFits(kRefused), "the reason fits its line");
   expect(!labelShown(SCR_TEXTEDIT, AR_STR(AR_PPASS_MIN) "-"), "the reason takes the rule's place");
   harnessAdvanceMs(5000);
   ticks(4);
-  expect(refusalHolds("password", "abcd"), "and is still there 5 s later");
+  expect(refusalHolds("password", ""), "and is still there 5 s later");
   typeKey('1');
   ticks(1);
   expect(!labelShown(SCR_TEXTEDIT, kRefused) && labelShown(SCR_TEXTEDIT, AR_STR(AR_PPASS_MIN) "-"),
@@ -756,8 +758,8 @@ bool checkRefuse() {
   memset(longPass, 'p', sizeof(longPass) - 1);
   longPass[sizeof(longPass) - 1] = 0;
   editorEnter(longPass);
-  expect(!WiFi.connecting && refusalHolds("wifipass", longPass),
-         "a 64-character Wi-Fi password is refused before any connect");
+  expect(!WiFi.connecting && refusalHolds("wifipass", ""),
+         "a 64-character Wi-Fi password is refused before any connect, field cleared");
   keyboardClose(SCR_TEXTEDIT);
   ticks(2);
   return s_bad == 0;
