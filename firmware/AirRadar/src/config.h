@@ -282,3 +282,8 @@
 #define AR_WEB_BODY_MAX         4096    // form and API bodies (brief: <= 8 KB)
 #define AR_WEB_UPLOAD_MAX  (3145728 + 8192)   // app slot + multipart framing
 #define AR_WEB_REQ_DEADLINE_MS  2000    // accept -> complete request
+// OTA rollback (svc/ota.cpp, review S7a): a new image is marked valid after
+// one loop pass with Wi-Fi up this long, or after the timeout without Wi-Fi.
+// A reset before that boots the previous image.
+#define AR_OTA_CONFIRM_SETTLE_MS   (15UL * 1000UL)
+#define AR_OTA_CONFIRM_TIMEOUT_MS  (120UL * 1000UL)
