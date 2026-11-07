@@ -118,3 +118,61 @@ TEST(flash_gate_ancient_note_is_quiet_and_replaced) {
   CHECK(!flashGateQuiet(g, 0x90000000u + 100u, 5000));  // the new note counts
   CHECK(flashGateQuiet(g, 0x90000000u + 5000u, 5000));
 }
+
+// R3-C6: the map's write starts only on a quiet bus, and once open its chunks
+// run back to back whatever the gate says.
+TEST(flash_gate_map_write_starts_on_a_quiet_bus) {
+  FlashGate g;
+  flashGateInit(g);
+  CHECK_EQ(flashGateWriteStep(g, false, 1000, 5000), FLASHW_OPEN);   // nothing yet
+  flashGateNote(g, 10000);                                         // a logo save
+  CHECK_EQ(flashGateWriteStep(g, false, 11000, 5000), FLASHW_WAIT);
+  CHECK_EQ(flashGateWriteStep(g, false, 14999, 5000), FLASHW_WAIT);
+  CHECK_EQ(flashGateWriteStep(g, false, 15000, 5000), FLASHW_OPEN);
+  flashGateNote(g, 15000);                                         // the open
+  CHECK_EQ(flashGateWriteStep(g, true, 15100, 5000), FLASHW_CHUNK);  // own chunks
+  flashGateNote(g, 15100);
+  CHECK_EQ(flashGateWriteStep(g, true, 15200, 5000), FLASHW_CHUNK);
+  // A same-pass stamp ahead of now (R3-C2) holds the start too.
+  CHECK_EQ(flashGateWriteStep(g, false, 15090, 5000), FLASHW_WAIT);
+}
+
+// All three writers honouring the gate, in the loop's pass order (map first,
+// then logos, then the route flush): no two writes of different files land
+// within the guard, and every writer still gets its turn.
+TEST(flash_gate_all_three_writers_keep_clear) {
+  FlashGate g;
+  flashGateInit(g);
+  const uint32_t guard = 5000;
+  struct Op { uint32_t t; int who; };
+  Op ops[64];
+  int n = 0, chunksLeft = 24;
+  bool mapOpen = false, mapQueued = false, logoDue = true, routeDue = true;
+  uint32_t clock = 0;
+  for (int pass = 0; pass < 2000; pass++) {
+    const uint32_t now = clock;
+    clock += 3;
+    if (pass == 30) mapQueued = true;              // a stitch finishes
+    if (mapQueued && chunksLeft > 0) {
+      const FlashWriteStep st = flashGateWriteStep(g, mapOpen, clock, guard);
+      if (st != FLASHW_WAIT) {
+        mapOpen = true;
+        chunksLeft--;
+        flashGateNote(g, clock);
+        ops[n++] = {clock, 0};
+      }
+    }
+    if (logoDue && pass >= 10 && flashGateQuiet(g, now, guard)) {
+      logoDue = false; flashGateNote(g, now); ops[n++] = {now, 1};
+    }
+    if (routeDue && pass >= 20 && flashGateQuiet(g, now, guard)) {
+      routeDue = false; flashGateNote(g, now); ops[n++] = {now, 2};
+    }
+    clock += 97;
+  }
+  CHECK(!logoDue && !routeDue && chunksLeft == 0);
+  CHECK_EQ(n, 26);
+  for (int i = 1; i < n; i++)
+    if (ops[i].who != 0 || ops[i - 1].who != 0)      // map chunk to map chunk is one write
+      CHECK((int32_t)(ops[i].t - ops[i - 1].t) >= (int32_t)guard);
+}

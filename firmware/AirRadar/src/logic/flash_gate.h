@@ -8,10 +8,12 @@
 // starves and the whole screen shakes (rule 23). Each is rate-limited on its
 // own, but nothing ordered them, so a route flush could land in the middle of
 // a map write or a second after a logo save: two stalls where one gap would
-// have done. The optional writers (routes, logos) now wait until no flash
-// operation has happened for a guard period. The map's write is the one that
-// does not wait -- it is chunked and already spaced -- but it is noted, so the
-// others stay out of its way. No extra write anywhere: only timing moves.
+// have done. Every writer now starts only after no flash operation has
+// happened for a guard period: the route flush and the logo save/evict, and
+// the map's chunked write at its open (R3-C6; rc2's map never waited, so its
+// first chunk could land right behind a logo save). Once open, the map's
+// chunks run without waiting and are noted, so the others stay out of their
+// way. No extra write anywhere: only timing moves.
 #pragma once
 #include <stdint.h>
 
@@ -35,3 +37,11 @@ void flashGateNote(FlashGate& g, uint32_t nowMs);
 // True when no operation was noted within the last guardMs, and the last
 // note is not a same-pass stamp ahead of nowMs. Wrap-safe in both directions.
 bool flashGateQuiet(const FlashGate& g, uint32_t nowMs, uint32_t guardMs);
+
+// R3-C6: a chunked write (the map's) STARTS only on a quiet bus, like every
+// other writer, so its first chunk cannot land right behind a logo save or a
+// route flush. Once open, its later chunks never wait: they are one write,
+// and a half-written file must not sit open while others take the bus.
+enum FlashWriteStep { FLASHW_WAIT, FLASHW_OPEN, FLASHW_CHUNK };
+FlashWriteStep flashGateWriteStep(const FlashGate& g, bool opened, uint32_t nowMs,
+                                  uint32_t guardMs);

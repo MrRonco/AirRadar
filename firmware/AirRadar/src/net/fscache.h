@@ -9,6 +9,7 @@
 // Loop context (boot).
 #pragma once
 #include <stdint.h>
+#include "../logic/flash_gate.h"
 
 // True if the cache filesystem is usable. On false the caller runs without
 // its persistent tier; nothing is formatted unless the partition was erased.
@@ -27,3 +28,6 @@ const char* fsCacheState();   // ok, formatted, no_partition, unmountable,
 // again on a later loop pass. Loop context only -- every writer already is.
 void fsFlashNote(uint32_t nowMs);
 bool fsFlashQuiet(uint32_t nowMs);
+// A chunked writer's next step against the same gate (R3-C6): wait for a
+// quiet bus before the open, never between its own chunks.
+FlashWriteStep fsFlashWriteStep(bool opened, uint32_t nowMs);

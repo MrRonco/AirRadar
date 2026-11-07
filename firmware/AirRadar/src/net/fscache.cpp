@@ -71,3 +71,6 @@ bool fsCacheOk() { return fsStateUsable(s_state); }
 static FlashGate s_gate = {0, false};
 void fsFlashNote(uint32_t nowMs) { flashGateNote(s_gate, nowMs); }
 bool fsFlashQuiet(uint32_t nowMs) { return flashGateQuiet(s_gate, nowMs, AR_FS_WRITE_GUARD_MS); }
+FlashWriteStep fsFlashWriteStep(bool opened, uint32_t nowMs) {
+  return flashGateWriteStep(s_gate, opened, nowMs, AR_FS_WRITE_GUARD_MS);
+}

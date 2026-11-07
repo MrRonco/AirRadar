@@ -31,3 +31,9 @@ bool flashGateQuiet(const FlashGate& g, uint32_t nowMs, uint32_t guardMs) {
   if (aheadWithin(g.lastOpMs, nowMs, kFlashGateSkewMs)) return false;
   return (uint32_t)(nowMs - g.lastOpMs) >= guardMs;
 }
+
+FlashWriteStep flashGateWriteStep(const FlashGate& g, bool opened, uint32_t nowMs,
+                                  uint32_t guardMs) {
+  if (opened) return FLASHW_CHUNK;
+  return flashGateQuiet(g, nowMs, guardMs) ? FLASHW_OPEN : FLASHW_WAIT;
+}
