@@ -25,7 +25,6 @@
 #   leaked-blob     a tracked file whose blob is a known leaked capture
 #   demo-home       the harness or tintpreview.py moved off desktop/demo_home.h,
 #                   or a firmware default stopped being neutral
-#   affiliate       a share short-link or referral parameter in Markdown
 #   internal-docs   a file that .gitignore keeps private is tracked anyway
 #
 # The private identifier list
@@ -253,8 +252,6 @@ grep -qE '^#define AR_DEFAULT_LON +0\.0' "$CFG" || fail demo-home "$CFG: AR_DEFA
 grep -qE '^#define AR_DEFAULT_TZ +"UTC0"' "$CFG" || fail demo-home "$CFG: AR_DEFAULT_TZ is not UTC0"
 grep -qE '^#define AR_DEFAULT_FEED +"http://adsb\.local[:/]' "$CFG" || fail demo-home "$CFG: AR_DEFAULT_FEED is not adsb.local"
 
-# ---- affiliate -------------------------------------------------------------------------
-grep_hits affiliate -iE 'link\.amazon|amzn\.to|amzn\.eu|a\.co/|amazon\.[a-z.]+/[^ )]*[?&](tag|ref_?|linkCode|linkId|psc|smid)=' -- '*.md' '*.html'
 
 # ---- internal-docs -----------------------------------------------------------------------
 for p in UI_UX_REVIEW.md docs/mockups docs/V6_PLAN.md docs/V6_1_PLAN.md .playwright-mcp; do
