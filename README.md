@@ -194,6 +194,11 @@ stored values), and `/screen.bmp`, which shows the map around home, answers 403.
 Once a password is set, whoever supplies it gets everything at full precision.
 MQTT is not affected.
 
+**Unauthenticated settings changes are spaced out.** Without a password, `/save` and
+`POST /api/config` accept a change at most every 3 s, and a change of home position
+(which refetches the map and writes it to flash) at most once a minute; sooner answers
+**429** with `Retry-After`. With a password there is no limit.
+
 **Failed logins back off.** After 5 wrong passwords from one address, the console
 answers **429** with `Retry-After`. The lockout starts at 30 s, doubles with each
 further failure up to 15 min, and is forgotten after a success or 15 min of quiet. The

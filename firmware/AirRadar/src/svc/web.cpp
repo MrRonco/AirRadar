@@ -38,6 +38,7 @@
 #include "../logic/auth_throttle.h"
 #include "../logic/validate.h"
 #include "../logic/web_headers.h"
+#include "../logic/write_limit.h"
 #include "../logic/web_policy.h"
 
 // Requests are parsed only once they have fully arrived (web_gate.h, S4).
@@ -718,10 +719,32 @@ static void handleRoot() {
 // redirected with no error and no confirmation. Reject rather than ignore, and
 // check the STRING before trusting the conversion. The check itself lives in
 // logic/validate.cpp so /api/config cannot drift from it again (review C5).
+// R2-S3: unauthenticated settings writes are spaced out, and home moves (a
+// map and weather refetch plus a 750 KB flash write) a minute apart. Returns
+// false after answering 429.
+static WriteLimiter s_writeLimit;
+static const WriteLimitCfg kWriteLimit = {AR_WEB_WRITE_GAP_MS, AR_WEB_HOME_MOVE_GAP_MS};
+
+static bool writeAllowed(bool movesHome) {
+  uint32_t retry = 0;
+  if (writeLimitAllow(&s_writeLimit, millis(), passwordSet(), movesHome, kWriteLimit, &retry))
+    return true;
+  server.sendHeader("Retry-After", String(retry));
+  server.send(429, "text/plain",
+              movesHome ? "Home was moved less than a minute ago - wait and retry, or set "
+                          "a Web & API password on the panel."
+                        : "Settings were changed seconds ago - wait and retry.");
+  return false;
+}
+
+static void noteWrite(bool movesHome) {
+  writeLimitNote(&s_writeLimit, millis(), passwordSet(), movesHome);
+}
+
 static void handleSave() {
   if (!guard(WR_SAVE)) return;
   double lat = g_set.homeLat, lon = g_set.homeLon;
-  bool locCh = false;
+  bool locCh = false, feedSet = false;
 
   // A blank coordinate is a keep: the console leaves both blank while no
   // password is set (R2-S6), and rejecting them would block every save.
@@ -759,7 +782,16 @@ static void handleSave() {
       server.send(403, "text/plain", kNoPassMsg);
       return;
     }
-    if (act == FEED_URL_SET) { g_set.feedUrl = v; g_prefs.putString("feed", v); locCh = true; }
+    feedSet = (act == FEED_URL_SET);
+  }
+  // Everything is validated; nothing has been applied yet.
+  if (!writeAllowed(locCh)) return;
+  noteWrite(locCh);
+  if (feedSet) {
+    g_set.feedUrl = server.arg("feed");
+    g_set.feedUrl.trim();
+    g_prefs.putString("feed", g_set.feedUrl);
+    locCh = true;
   }
   g_set.homeLat = lat;
   g_set.homeLon = lon;
@@ -1157,6 +1189,10 @@ static void handleApiConfigPost() {
                 String(F("{\"ok\":false,\"err\":\"")) + err + F("\"}"));
     return;
   }
+  // R2-S3. lat, lon and rng are what make apiCfgApply() refetch the map.
+  const bool moves = server.hasArg("lat") || server.hasArg("lon") || server.hasArg("rng");
+  if (!writeAllowed(moves)) return;
+  noteWrite(moves);
   apiCfgApply();
   server.send(200, "application/json", F("{\"ok\":true}"));
 }
@@ -1513,6 +1549,7 @@ static int uploadPreAuth(uint32_t ip, const char* auth, size_t len) {
 void webBegin() {
   if (s_serverUp) return;
   authThrottleInit(&s_authThrottle);
+  writeLimitInit(&s_writeLimit);
   server.setUploadAuth(uploadPreAuth);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);

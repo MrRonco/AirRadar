@@ -293,6 +293,12 @@
 #define AR_AUTH_LOCK_MS        (30UL * 1000UL)
 #define AR_AUTH_LOCK_MAX_MS    (15UL * 60UL * 1000UL)
 #define AR_AUTH_FORGET_MS      (15UL * 60UL * 1000UL)
+// Unauthenticated settings writes (logic/write_limit.cpp, review R2-S3): any
+// two at least this far apart, and two home moves (map + weather refetch, a
+// 750 KB flash write) at least a minute apart. Never applied once a password
+// exists, since every request is then authenticated.
+#define AR_WEB_WRITE_GAP_MS     (3UL * 1000UL)
+#define AR_WEB_HOME_MOVE_GAP_MS (60UL * 1000UL)
 
 // --- security review 2026-11 (WP-B) ---
 // Largest airline logo PNG we will hand to the decoder. The pack ships 90x90;
