@@ -117,11 +117,14 @@ FAILS=0
 fail() { echo "FAIL [$1] $2"; FAILS=$((FAILS + 1)); }
 note() { echo "     $*"; }
 
-# Tracked text files, minus the vendored bundle and the lockfile. The bundle is
-# third-party code pinned by SHA256SUMS (checked below) and is mostly base64
+# The identifier check skips the vendored bundle and the lockfile. The bundle
+# is third-party code pinned by SHA256SUMS (checked below) and is mostly base64
 # stub-flasher images, where a short identifier pattern matches by coincidence;
-# the lockfile holds registry URLs only. git grep -I skips binaries by itself.
-EXCL=(':!flasher/vendor/*' ':!tests/web/package-lock.json')
+# the lockfile holds registry URLs only. That coincidence does not exist for
+# the private-ip and host-path rules, so those scan everything (leak review
+# r2: the exclusion was wider than it needed to be). git grep -I skips
+# binaries by itself.
+EXCL_ID=(':!flasher/vendor/*' ':!tests/web/package-lock.json')
 
 TMPD=$(mktemp -d) || { echo "policy-check: mktemp failed" >&2; exit 2; }
 trap 'rm -rf "$TMPD"' EXIT
@@ -155,7 +158,7 @@ grep_hits() {
 PRIV='(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3})([^0-9]|$)'
 S='[[:space:]]*'   # POSIX ERE has no \s, and git grep -E is POSIX ERE
 PRIVC="IPAddress\\($S(10$S,|172$S,$S(1[6-9]|2[0-9]|3[01])$S,|192$S,${S}168$S,)"
-run_grep private-ip "the dotted-address rule" -nIE "$PRIV" -- . "${EXCL[@]}"
+run_grep private-ip "the dotted-address rule" -nIE "$PRIV" -- .
 while IFS= read -r hit; do
   [ -z "$hit" ] && continue
   loc=$(echo "$hit" | cut -d: -f1,2); line=$(echo "$hit" | cut -d: -f3-)
@@ -166,13 +169,13 @@ while IFS= read -r hit; do
   done
   [ $allowed -eq 1 ] || fail private-ip "$loc"
 done < "$GG_OUT"
-grep_hits private-ip "the IPAddress() rule" -E "$PRIVC" -- . "${EXCL[@]}"
+grep_hits private-ip "the IPAddress() rule" -E "$PRIVC" -- .
 
 # ---- host-path ------------------------------------------------------------------
 # A concrete account name after the prefix. "/Users/" alone, or a "/Users/*"
 # glob in documentation, names no one and passes.
-grep_hits host-path "the Unix rule" -E '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+' -- . "${EXCL[@]}"
-grep_hits host-path "the Windows rule" -E '[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+' -- . "${EXCL[@]}"
+grep_hits host-path "the Unix rule" -E '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+' -- .
+grep_hits host-path "the Windows rule" -E '[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+' -- .
 
 # ---- private-id -------------------------------------------------------------------
 IDS=${AR_PRIVATE_IDENTIFIERS:-$HOME/.config/airradar/private-identifiers.txt}
@@ -208,7 +211,7 @@ elif [ -f "$IDS" ]; then
   for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
     n=$((n + 1))
     if [[ $p == re:* ]]; then args=(-iE -e "${p#re:}"); else args=(-iF -e "$p"); fi
-    run_grep private-id "entry #$n" -nI "${args[@]}" -- . "${EXCL[@]}"
+    run_grep private-id "entry #$n" -nI "${args[@]}" -- . "${EXCL_ID[@]}"
     while IFS= read -r hit; do
       [ -n "$hit" ] && fail private-id "$hit (entry #$n)"
     done < <(cut -d: -f1,2 "$GG_OUT")

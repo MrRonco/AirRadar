@@ -154,6 +154,22 @@ for SH in $BASHES; do
     bad "$tag an invalid regex entry (rc $rc): $(grep FAIL "$T/out" | head -2)"
   fi
   grep -qF "okapi-([a-z" "$T/out" && bad "$tag the invalid entry was printed"
+
+  # -- the vendor bundle is excluded from the identifier check only ----------------
+  F="$T/vendor-$RANDOM"; mkfixture "$F"
+  mkdir -p "$F/flasher/vendor/pkg"
+  printf 'var a="%s";\nvar b="%s";\nvar c="%s";\n' "$PRIV_IP" "$HOST_PATH" "$ID1" > "$F/flasher/vendor/pkg/x.js"
+  (cd "$F/flasher/vendor/pkg" && shasum -a 256 x.js > SHA256SUMS)
+  commit_all "$F" "vendor"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  grep -q "FAIL \[private-ip\] flasher/vendor/pkg/x.js:1" "$T/out" &&
+    ok "$tag a private address in the vendor bundle fails" || bad "$tag a private address in vendor passed"
+  grep -q "FAIL \[host-path\] flasher/vendor/pkg/x.js:2" "$T/out" &&
+    ok "$tag a host path in the vendor bundle fails" || bad "$tag a host path in vendor passed"
+  grep -q "FAIL \[private-id\] flasher/vendor" "$T/out" &&
+    bad "$tag the identifier check scanned the vendor bundle" ||
+    ok "$tag the identifier check still skips the vendor bundle"
+  leaks && bad "$tag the vendor case printed a matched value"
 done
 
 [ $fails -eq 0 ] && echo "policy-check tests: all passed" || echo "policy-check tests: $fails failed"
