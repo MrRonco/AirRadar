@@ -428,3 +428,108 @@ false lead on a page whose entire job is diagnosis. The fix is to declare an
 icon so the request is never made, rather than add a route to answer it: a
 route would cost a handler and a payload on every tab. It is an inline SVG data
 URI, three circles and a dot, 363 bytes, no flash and no second request.
+
+## v7.3.0 — the security review
+
+Every release before this one was reviewed for how it looked and how it
+behaved on the panel. None had been reviewed by someone trying to break it.
+This one was, and it is the first release built entirely to an outside
+reviewer's findings rather than to a symptom on the desk.
+
+**Three passes, independent of each other and of the builders.** A security
+reviewer, a code reviewer and a leak hunter each read v7.2.6 on their own,
+without touching the device. In the firmware and the flasher they returned
+three HIGH findings and about sixteen MEDIUM ones once duplicates were merged.
+The three HIGH were these. The web console was open by default, so any client
+on the LAN could flash firmware, forget the Wi-Fi or rewrite the network
+settings. A 68-byte PNG made LovyanGFX's decoder read out of bounds, reachable
+from a forged map tile or airline logo. And a failing map fetch respawned its
+TLS task on every pass of the loop, 40 spawns a minute. The MEDIUM findings
+were the quieter kind: console XSS from feeder and route strings, which the
+route cache then kept; a slow client able to freeze the panel before
+authentication ever ran; a heap-dump endpoint that could return secrets; OTA
+with no authenticity check; and caches that trusted whatever they were
+handed, forever. The leak hunt was a separate track. It found personal data
+in published images and in the repository's history, three findings of it
+HIGH, some at HEAD and some only in old commits.
+
+**What the owner decided.** The console stays usable without a password, but
+everything that changes what the device runs, where it connects or who can log
+in is refused until one is set, and the first password can only be set on the
+touchscreen. A web route that could set it would let whoever found the
+console first lock the owner out. Read-only pages, `/save` and pinning an
+aircraft stay open, as before. OTA gets both fixes now, rollback and signing,
+rather than one per release. History is to be rewritten, but only after this
+release has merged and soaked, and only with the owner's go-ahead.
+
+**What changed.** The work ran as three parallel packages in separate
+worktrees, each test-first: every fix began with a test that failed against
+v7.2.6. The decisions moved into a new host-testable layer, `src/logic/`,
+which ends at 132 tests and 25 files, each above 93% line coverage, under ASan
+and UBSan.
+
+- *The console.* A panel banner, WEB CONSOLE OPEN · SET A PASSWORD IN SETTINGS,
+  stays up until a password exists, and passwords are 8–64 characters. Failed
+  logins back off per address, from 30 s to 15 minutes; the touchscreen is
+  never locked out. Every upstream string is escaped, the page runs under a
+  nonce CSP, and every response carries frame and sniffing headers.
+  `/api/probe` is POST-only, cross-site fetch metadata is refused, and
+  `/api/heapwalk` exists only in bench builds. A request is handed to the
+  core's parser only once it has fully arrived, within size limits and 2 s,
+  so a slow client no longer holds the loop. `/api/config` now uses the same
+  whole-string validation as `/save` (rule 30), and saving it no longer
+  erases the MQTT credentials.
+- *OTA.* Images must be signed with the release key, and the device withholds
+  the signature from the hash it checks (rule 32). Rollback works for the
+  first time: the core had been confirming every image before `setup()` ran,
+  so a broken update was always the only update (rule 31).
+- *Network input.* Every PNG is validated before it reaches the decoder. Feed
+  numbers must be finite and on the globe, and strings are held to their
+  alphabets at parse, so a hostile callsign or airline name never reaches
+  the console or the route cache. The feed is streamed one aircraft at a
+  time, so a busy sky no longer overflows into the cloud fallback and sends
+  the home position to a third party (rule 36). Every upstream body has an
+  overall deadline, and the map task hands the TLS slot to the feed between
+  tiles.
+- *Caches.* Map and logo files carry a record of what they hold, written in
+  the same pass (rule 37); a failed decode is never stored; `/lg` is capped
+  at 512 files; the route table is owned by the loop; and the cache
+  partition is formatted only when it is genuinely blank (rule 38). Map
+  fetches back off to once an hour.
+- *The public repository.* Every image in `docs/img/` was replaced. Real
+  captures came out, and harness renders on synthetic traffic at a public demo
+  location went in. Host paths were taken out of the font headers and out of
+  release binaries, which are now built by `tools/release-build.sh`. ESP Web
+  Tools is vendored into the flasher with a CSP and published SHA-256 hashes,
+  where it used to load from a CDN. A policy check, `tools/policy-check.sh`,
+  holds all of it in place. The legacy v6 sketch is marked: never flash it.
+
+**And the map went dark.** Two of the three packages ran into the same thing
+on their own. CARTO's keyless tiles had become an "API KEY REQUIRED"
+placeholder: HTTP 200, a valid PNG, the same image for every tile (rule 35).
+Before this release, a device would have stitched fifteen of them and kept
+the result forever. v7.3.0 recognises the placeholder, refuses it and never
+caches it. Because the map cache's recipe changed, devices upgraded from
+v7.2.6 discard their old map as well. So today every panel draws its scope on
+a plain dark ground, and `/metrics` says why. Which provider replaces CARTO,
+and whether that means a key, is still open.
+
+**Accepted, or still open.** None of these blocks the release, and each is
+written down so it is a decision rather than a surprise:
+
+- An authenticated `/update` still streams through the loop, so the panel
+  stalls while it uploads.
+- A client that stops reading a large response can hold a write for about
+  10 s.
+- Four connections can fill the console's slots.
+- A request head longer than one TCP segment is refused.
+- HTTPClient's header phase has no overall deadline.
+- A route that adsbdb answered with 404 is cached with no expiry.
+- A corrupted cache partition stays unmounted until it is erased by hand.
+- Without a password, the feeder URL can still be changed through `/save`,
+  and `/api/state` and `/api/config` still show the home coordinates. That
+  follows from keeping the read-only console open, and it is stated in the
+  README.
+- Airline names lose accented letters, which the panel's fonts could never
+  draw anyway.
+- The history rewrite is planned and waits for the owner.
