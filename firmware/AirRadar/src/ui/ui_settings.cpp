@@ -676,7 +676,7 @@ static void wifiBack(lv_event_t*) {
 // a stored network that was down at boot): carry on without reconnecting.
 static void wifiNext(lv_event_t*) {
   wifiLeave();
-  uiFirstRunEvent(FRE_COMPLETED);
+  uiFirstRunEvent(FR_WIFI, FRE_COMPLETED);
 }
 
 void wifiScreenFirstRun(bool inFirstRun, bool canContinue) {
@@ -874,11 +874,11 @@ static void coordSave(lv_event_t*) {
   applyNewLocation();
   refreshLocationRows();
   toast("Location saved");
-  if (uiFirstRunActive()) uiFirstRunEvent(FRE_COMPLETED);
+  if (uiFirstRunActive()) uiFirstRunEvent(FR_LOCATION, FRE_COMPLETED);
   else uiShow(SCR_SETTINGS);
 }
 static void coordCancel(lv_event_t*) {
-  if (uiFirstRunActive()) uiFirstRunEvent(FRE_BACK);   // back to Wi-Fi
+  if (uiFirstRunActive()) uiFirstRunEvent(FR_LOCATION, FRE_BACK);   // back to Wi-Fi
   else uiShow(SCR_SETTINGS);
 }
 
@@ -1301,7 +1301,8 @@ static void wifiCommit() {
   enrichKickWeather();
   refreshNetworkRows();
   toast("Connected");
-  if (uiFirstRunActive()) uiFirstRunEvent(FRE_COMPLETED);   // on to location
+  // From the Wi-Fi step only: a connect can finish after NEXT (review C-M1).
+  if (uiFirstRunActive()) uiFirstRunEvent(FR_WIFI, FRE_COMPLETED);   // on to location
   else uiShow(SCR_MAIN);
 }
 

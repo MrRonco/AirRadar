@@ -87,7 +87,9 @@ void wifiScreenFirstRun(bool inFirstRun, bool canContinue);
 void uiFirstRunBuild();              // the "SETUP n OF m" caption, hidden
 void uiFirstRunBegin();              // at boot, after uiInit, before first paint
 bool uiFirstRunActive();
-void uiFirstRunEvent(FirstRunEvent ev);
+// `from` is the step whose screen raised it; an event from any other step is
+// ignored (logic/first_run: firstRunNextFrom).
+void uiFirstRunEvent(FirstRunStep from, FirstRunEvent ev);
 bool uiFirstRunRefuses(Screen s);    // uiShow asks before every switch
 void uiFirstRunReshow();             // ...and shows the step instead
 void uiFirstRunSync();               // after every switch: caption, Wi-Fi chrome

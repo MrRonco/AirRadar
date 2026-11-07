@@ -72,8 +72,10 @@ void uiFirstRunSync() {
 }
 
 // ---- the two optional editors ----
-static void frBack() { uiFirstRunEvent(FRE_BACK); }
-static void frSkip() { uiFirstRunEvent(FRE_SKIPPED); }
+static void frPassBack() { uiFirstRunEvent(FR_PASSWORD, FRE_BACK); }
+static void frPassSkip() { uiFirstRunEvent(FR_PASSWORD, FRE_SKIPPED); }
+static void frFeedBack() { uiFirstRunEvent(FR_FEEDER, FRE_BACK); }
+static void frFeedSkip() { uiFirstRunEvent(FR_FEEDER, FRE_SKIPPED); }
 static void showPassword();
 static void showFeeder(const char* initial);
 
@@ -86,24 +88,24 @@ static void frPassSave(const char* v) {
   // Rule 14: a blank field is a Skip, never a write. On the settings screen
   // the same editor turns the password OFF for a blank; here that would be a
   // way to clear one by pressing OK.
-  if (blank(v)) { uiFirstRunEvent(FRE_SKIPPED); return; }
+  if (blank(v)) { frPassSkip(); return; }
   if (!settingsApplyPanelPass(v)) { showPassword(); return; }   // toasted; again
-  uiFirstRunEvent(FRE_COMPLETED);
+  uiFirstRunEvent(FR_PASSWORD, FRE_COMPLETED);
 }
 
 static void frFeedSave(const char* v) {
-  if (blank(v)) { uiFirstRunEvent(FRE_SKIPPED); return; }       // keep the stored one
+  if (blank(v)) { frFeedSkip(); return; }                       // keep the stored one
   if (!settingsApplyFeeder(v)) { showFeeder(v); return; }       // keep what was typed
-  uiFirstRunEvent(FRE_COMPLETED);
+  uiFirstRunEvent(FR_FEEDER, FRE_COMPLETED);
 }
 
 static void showPassword() {
-  TextEditFlow flow = {frBack, frSkip, FR_HINT_PASS};
+  TextEditFlow flow = {frPassBack, frPassSkip, FR_HINT_PASS};
   texteditOpenFlow(FR_TITLE_PASS, "", true, frPassSave, flow);
 }
 
 static void showFeeder(const char* initial) {
-  TextEditFlow flow = {frBack, frSkip, FR_HINT_FEED};
+  TextEditFlow flow = {frFeedBack, frFeedSkip, FR_HINT_FEED};
   texteditOpenFlow("FEEDER URL", initial, false, frFeedSave, flow);
 }
 
@@ -128,10 +130,17 @@ static void showStep(bool rescan) {
   uiFirstRunSync();                             // texteditOpen may skip uiShow
 }
 
-void uiFirstRunEvent(FirstRunEvent ev) {
-  const FirstRunStep from = s_step;
-  s_step = firstRunNext(s_step, ev, frFacts());
-  if (s_step != from) Serial.printf("[firstrun] step %d -> %d\n", (int)from, (int)s_step);
+void uiFirstRunEvent(FirstRunStep from, FirstRunEvent ev) {
+  const FirstRunStep was = s_step;
+  s_step = firstRunNextFrom(s_step, from, ev, frFacts());
+  if (s_step == was && from != was) {
+    // Late: its step is no longer showing (review C-M1). Nothing to redraw,
+    // and redrawing would replace an editor and what was typed in it.
+    Serial.printf("[firstrun] event %d from step %d ignored on step %d\n",
+                  (int)ev, (int)from, (int)was);
+    return;
+  }
+  if (s_step != was) Serial.printf("[firstrun] step %d -> %d\n", (int)was, (int)s_step);
   showStep(true);
 }
 

@@ -69,6 +69,11 @@ FirstRunStep firstRunNext(FirstRunStep cur, FirstRunEvent ev, const FirstRunFact
   return cur;
 }
 
+FirstRunStep firstRunNextFrom(FirstRunStep cur, FirstRunStep from, FirstRunEvent ev,
+                              const FirstRunFacts& f) {
+  return from == cur ? firstRunNext(cur, ev, f) : cur;
+}
+
 bool firstRunProgress(FirstRunStep s, const FirstRunFacts& f, int* index, int* count) {
   if (!firstRunActive(s)) return false;
   FirstRunStep seq[4];

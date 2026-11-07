@@ -130,11 +130,36 @@ TEST(fr_progress_counts_the_sequence) {
   CHECK_EQ(i, 7);
 }
 
+// Review C-M1 / S-L2. An event belongs to the step that raised it. A Wi-Fi
+// connect that completed after the user had moved on (NEXT pressed while
+// "Connecting..." was up) pushed whatever step was showing: the location step
+// to the password editor without a SAVE, the feeder step to the main screen,
+// and what had been typed was lost.
+TEST(fr_an_event_from_another_step_is_ignored) {
+  const FirstRunFacts f = facts(true, true, false);
+  for (FirstRunEvent e : {FRE_COMPLETED, FRE_SKIPPED, FRE_BACK}) {
+    CHECK_EQ(firstRunNextFrom(FR_LOCATION, FR_WIFI, e, f), FR_LOCATION);
+    CHECK_EQ(firstRunNextFrom(FR_PASSWORD, FR_WIFI, e, f), FR_PASSWORD);
+    CHECK_EQ(firstRunNextFrom(FR_FEEDER, FR_WIFI, e, f), FR_FEEDER);
+    CHECK_EQ(firstRunNextFrom(FR_FEEDER, FR_LOCATION, e, f), FR_FEEDER);
+    CHECK_EQ(firstRunNextFrom(FR_WIFI, FR_PASSWORD, e, f), FR_WIFI);
+  }
+  // From the step that is showing, it is the ordinary transition.
+  CHECK_EQ(firstRunNextFrom(FR_WIFI, FR_WIFI, FRE_COMPLETED, f), FR_LOCATION);
+  CHECK_EQ(firstRunNextFrom(FR_LOCATION, FR_LOCATION, FRE_BACK, f), FR_WIFI);
+  CHECK_EQ(firstRunNextFrom(FR_FEEDER, FR_FEEDER, FRE_SKIPPED, f), FR_DONE);
+  // And a late event outside a run starts nothing.
+  CHECK_EQ(firstRunNextFrom(FR_OFF, FR_WIFI, FRE_COMPLETED, f), FR_OFF);
+  CHECK_EQ(firstRunNextFrom(FR_DONE, FR_FEEDER, FRE_COMPLETED, f), FR_DONE);
+}
+
 // Every sequence of up to seven moves, from every start and every set of
 // facts. A move is one of the three events, or a success: the current step's
 // fact becomes true (the network connected, the location was saved) and then
-// COMPLETED, as the UI does. The run never ends without Wi-Fi and a location,
-// Back never leaves it, and it never falls out to FR_OFF.
+// COMPLETED, as the UI does -- or a late COMPLETED from the Wi-Fi step, which
+// must change nothing unless Wi-Fi is the step showing. The run never ends
+// without Wi-Fi and a location, Back never leaves it, and it never falls out
+// to FR_OFF.
 TEST(fr_no_event_sequence_reaches_main_early) {
   int walks = 0, done = 0;
   for (int fb = 0; fb < 8; fb++) {
@@ -142,18 +167,27 @@ TEST(fr_no_event_sequence_reaches_main_early) {
     const FirstRunStep start = firstRunStart(f0);
     if (!firstRunActive(start)) continue;
     int seq = 1;
-    for (int len = 0; len < 7; len++) seq *= 4;
+    for (int len = 0; len < 7; len++) seq *= 5;
     for (int code = 0; code < seq; code++) {
       FirstRunFacts f = f0;
       FirstRunStep s = start;
       int c = code;
-      for (int k = 0; k < 7 && firstRunActive(s); k++, c /= 4) {
-        FirstRunEvent e = (FirstRunEvent)(c % 4 == 3 ? FRE_COMPLETED : c % 4);
-        if (c % 4 == 3) {
+      for (int k = 0; k < 7 && firstRunActive(s); k++, c /= 5) {
+        const int m = c % 5;
+        FirstRunEvent e = (FirstRunEvent)(m >= 3 ? FRE_COMPLETED : m);
+        if (m == 3) {
           if (s == FR_WIFI) f.wifiStored = true;
           if (s == FR_LOCATION) f.locationSet = true;
         }
-        const FirstRunStep n = firstRunNext(s, e, f);
+        if (m == 4) {                    // the late connect: stores Wi-Fi
+          f.wifiStored = true;
+          const FirstRunStep n = firstRunNextFrom(s, FR_WIFI, e, f);
+          if (s != FR_WIFI && n != s)
+            minitest::fail(__FILE__, __LINE__, "a late Wi-Fi event moved another step");
+          s = n;
+          continue;
+        }
+        const FirstRunStep n = firstRunNextFrom(s, s, e, f);
         if (n == FR_OFF) minitest::fail(__FILE__, __LINE__, "fell out of the run");
         if (e == FRE_BACK && !firstRunActive(n))
           minitest::fail(__FILE__, __LINE__, "Back left the run");

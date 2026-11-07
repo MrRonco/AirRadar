@@ -220,6 +220,8 @@ bool checkWifi() {
   return s_bad == 0;
 }
 
+void lateConnectTo(const char* where);   // below
+
 // Issues 2 and 3. The guided first run on an erased panel, every button.
 bool checkFirstRun() {
   erase();
@@ -353,7 +355,52 @@ bool checkFirstRun() {
   ticks(1);
   expect(g_screen == SCR_MAIN && !uiFirstRunActive() && captionIs(nullptr),
          "a configured device boots straight to the main screen");
+
+  lateConnectTo("location");
+  lateConnectTo("feeder");
   return s_bad == 0;
+}
+
+// Review C-M1 (code) / S-L2 (security). NEXT pressed while a connect to
+// another network is in flight, and that connect succeeding late: the event
+// belongs to the Wi-Fi step, so it must not move the step now showing.
+void lateConnectTo(const char* where) {
+  erase();
+  uiShow(SCR_MAIN);
+  uiFirstRunBegin();
+  ticks(2);
+  clickLabel(SCR_WIFI, "harness-net");
+  editorEnter("harness-pass");
+  ticks(2);
+  coordsEnter("12.5", "-45.25");
+  keyboardClose(SCR_TEXTEDIT);                     // password -> location
+  ticks(1);
+  clickLabel(SCR_COORDS, LV_SYMBOL_CLOSE);         // location -> Wi-Fi
+  ticks(2);
+  clickLabel(SCR_WIFI, "guest");
+  editorEnter("wrong-password");
+  expect(WiFi.connecting, "a slow connect to another network is in flight");
+  clickLabel(SCR_WIFI, "NEXT");
+  expect(g_screen == SCR_COORDS, "NEXT while connecting moves on to the location");
+  if (!strcmp(where, "feeder")) {
+    clickLabel(SCR_COORDS, "SAVE");
+    clickLabel(SCR_TEXTEDIT, "SKIP");
+    lv_textarea_set_text(findClass(scr(SCR_TEXTEDIT), &lv_textarea_class),
+                         "receiver.example:8080");   // typed, not yet saved
+  }
+  WiFi.goodPass = "wrong-password";                // the link comes up late
+  WiFi.st = WL_CONNECTED;
+  WiFi.connecting = false;
+  ticks(2);
+  if (!strcmp(where, "feeder")) {
+    lv_obj_t* ta = findClass(scr(SCR_TEXTEDIT), &lv_textarea_class);
+    expect(onEditor("feeder") && ta &&
+               !strcmp(lv_textarea_get_text(ta), "receiver.example:8080"),
+           "a late connect leaves the feeder step and its typed text alone");
+  } else {
+    expect(g_screen == SCR_COORDS, "a late connect leaves the location step showing");
+  }
+  expect(uiFirstRunActive(), "and the run is still on");
 }
 
 // --firstrun STEP: walk an erased panel to that step through the real

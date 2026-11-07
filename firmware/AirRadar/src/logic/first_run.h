@@ -52,6 +52,11 @@ bool firstRunLocationSet(double lat, double lon);
 FirstRunStep firstRunStart(const FirstRunFacts& f);
 // Where an event on `cur` leads. FR_OFF and FR_DONE ignore events.
 FirstRunStep firstRunNext(FirstRunStep cur, FirstRunEvent ev, const FirstRunFacts& f);
+// The same, for an event raised by step `from`. The UI sends every event
+// through this: an event from a step that is no longer showing -- a Wi-Fi
+// connect that completes after the user pressed NEXT -- changes nothing.
+FirstRunStep firstRunNextFrom(FirstRunStep cur, FirstRunStep from, FirstRunEvent ev,
+                              const FirstRunFacts& f);
 
 // A first-run step is on screen: main, settings and the picker are refused.
 bool firstRunActive(FirstRunStep s);
