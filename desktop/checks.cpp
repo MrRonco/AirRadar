@@ -14,6 +14,7 @@
 #include "Arduino.h"
 #include "WiFi.h"
 #include "checks.h"
+#include "check_keys.h"
 #include "demo_home.h"
 #include "../firmware/AirRadar/src/config.h"
 #include "../firmware/AirRadar/src/core/state.h"
@@ -630,35 +631,6 @@ bool checkFeeder() {
   return s_bad == 0;
 }
 
-// The settings keys, measured: a 'Web & API password' key wrapped onto two
-// lines in the SYSTEM card with its value beside the first.
-// Settings keys are 148 px wide (SET_KEY_W) and LONG_DOT. A label whose
-// height is SIZE_CONTENT wraps instead of dotting, so a key that is taller
-// than one line is one the dots never reached.
-int wrappedKeys(lv_obj_t* o) {
-  int n = 0;
-  if (lv_obj_check_type(o, &lv_label_class) && lv_obj_get_width(o) == 148 &&
-      lv_obj_get_height(o) > lv_font_get_line_height(F_UI15))
-    n++;
-  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) n += wrappedKeys(lv_obj_get_child(o, i));
-  return n;
-}
-bool checkKeys() {
-  erase();
-  g_set.wifiSsid = "harness-net";
-  g_set.homeLat = AR_DEMO_LAT;
-  g_set.homeLon = AR_DEMO_LON;
-  g_wifiUp = true;
-  uiShow(SCR_SETTINGS);
-  ticks(1);
-  lv_obj_t* key = findLabel(scr(SCR_SETTINGS), "Web password");
-  lv_obj_update_layout(scr(SCR_SETTINGS));
-  expect(key && lv_obj_get_height(key) == lv_font_get_line_height(F_UI15) &&
-             !strstr(lv_label_get_text(key), "..."),
-         "the Web password key is one line, undotted");
-  expect(wrappedKeys(scr(SCR_SETTINGS)) == 0, "no settings key wraps onto a second line");
-  return s_bad == 0;
-}
 
 // The owner typed a 4-character web password in Settings and the banner
 // stayed: the editor named no rule, closed on the refusal, threw the text
@@ -784,7 +756,7 @@ bool runCheck(const char* name) {
   else if (!strcmp(name, "coords")) ok = checkCoords();
   else if (!strcmp(name, "firstrun")) ok = checkFirstRun();
   else if (!strcmp(name, "feeder")) ok = checkFeeder();
-  else if (!strcmp(name, "keys")) ok = checkKeys();
+  else if (!strcmp(name, "keys")) ok = checkKeys();   // check_keys.cpp
   else if (!strcmp(name, "refuse")) ok = checkRefuse();
   else { printf("  unknown check\n"); return false; }
   printf("%s %s\n", ok ? "PASS" : "FAIL", name);

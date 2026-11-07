@@ -487,6 +487,9 @@
 #define EDIT_HINT_X     EDIT_TITLE_X
 #define EDIT_HINT_DY    11                      // an 18 px line centred on SKIP
 #define EDIT_HINT_W     (EDIT_FIELD_W - EDIT_SKIP_W - 16)   // 608, 16 px short of SKIP
+// Settings: every row's key is this wide and one line high, LONG_DOT
+// (ui_settings.cpp mkRow). Here so the harness checks read the same number.
+#define SET_KEY_W       148                     // leaves ~186 px for the value cluster
 // The Wi-Fi screen's button column, right of the list: RESCAN, OTHER, NEXT.
 #define WIFI_BTN_X      610
 #define WIFI_BTN_Y      112                     // level with the list's top

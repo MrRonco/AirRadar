@@ -146,7 +146,6 @@ static lv_obj_t* mkGroup(lv_obj_t* col, const char* title) {
   return g;
 }
 
-static const int SET_KEY_W = 148;   // leaves ~186 px for the value cluster
 
 static lv_obj_t* mkRow(lv_obj_t* group, const char* key, bool divider) {
   if (divider) {
