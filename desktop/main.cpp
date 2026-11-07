@@ -29,6 +29,7 @@
 #include "../firmware/AirRadar/src/net/maptiles.h"
 #include "fakemap.h"
 #include "check_credit.h"
+#include "check_cloud_credit.h"
 #include "demo_home.h"
 
 static SDL_Window*   s_win = nullptr;
@@ -50,8 +51,17 @@ static void flushReset() {
   s_flushBox.x2 = s_flushBox.y2 = -1;
 }
 
+// The same count, narrowed to one box a check names (HarnessFb::watch).
+static lv_area_t s_watchBox = {0, 0, -1, -1};
+static long      s_watchPx = 0;
+static void watchBox(const lv_area_t& a) { s_watchBox = a; s_watchPx = 0; }
+static long watchedPx() { return s_watchPx; }
+
 static void flush_cb(lv_disp_drv_t* drv, const lv_area_t* a, lv_color_t* px) {
   s_flushPx += (long)(a->x2 - a->x1 + 1) * (a->y2 - a->y1 + 1);
+  lv_area_t in;
+  if (_lv_area_intersect(&in, a, &s_watchBox))
+    s_watchPx += (long)(in.x2 - in.x1 + 1) * (in.y2 - in.y1 + 1);
   if (a->x1 < s_flushBox.x1) s_flushBox.x1 = a->x1;
   if (a->y1 < s_flushBox.y1) s_flushBox.y1 = a->y1;
   if (a->x2 > s_flushBox.x2) s_flushBox.x2 = a->x2;
@@ -289,6 +299,10 @@ int main(int argc, char** argv) {
   uiInit();
   scenarioApply(s_scenario);
   uiTick(millis());
+  if (check && !strcmp(check, "cloudcredit")) {
+    const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx};
+    return checkCloudCredit(h) ? 0 : 1;
+  }
   if (check) return runCheck(check) ? 0 : 1;
   if (firstRun && !runFirstRunTo(firstRun)) return 1;
 

@@ -168,6 +168,17 @@
 // adsb.lol: readsb's /v2/point dialect, ODbL 1.0. airplanes.live, the
 // provider until v7.3.0, now answers every keyless request with 403.
 #define AR_CLOUD_API   "https://api.adsb.lol/v2/point/"              // lat/lon/radiusNM
+// ODbL 1.0 asks for a notice wherever adsb.lol's data is shown. Shown ONLY
+// while the cloud is the source (logic/feed_credit decides; owner decision).
+// The panel copy is one font_micro13 line in the band above the Overview
+// card: at most CARD_W / 8 px = 21 characters, 7-bit ASCII. The web footer
+// carries the full sentence README and THIRD-PARTY-NOTICES use, linked.
+// A provider swap changes all three (tests/host/test_feed_credit).
+#define AR_CLOUD_CREDIT "ADS-B: adsb.lol, ODbL"
+#define AR_CLOUD_CREDIT_HTML \
+  "Aircraft: Contains information from <a href='https://www.adsb.lol'>adsb.lol</a>, " \
+  "which is made available under the " \
+  "<a href='https://opendatacommons.org/licenses/odbl/1-0/'>Open Database License (ODbL) 1.0</a>"
 #define AR_ROUTE_API   "https://api.adsbdb.com/v0/callsign/"         // + CALLSIGN
 #define AR_WX_API      "https://api.open-meteo.com/v1/forecast"      // ?lat&lon&current=...
 // Plain HTTP on purpose: open-notify needs no TLS at all, and one less secure
@@ -333,6 +344,14 @@
 #define PW_BANNER_Y           4
 #define PW_BANNER_H          20
 #define PW_BANNER_PAD        10
+// adsb.lol's ODbL credit (AR_CLOUD_CREDIT), only while the cloud is the
+// source: one font_micro13 line in the band above the Overview card, in
+// that card's column (x 12-179, rows 7-19). Row 7 is the banner text's row,
+// PW_BANNER_Y + (PW_BANNER_H - 13) / 2, so the two read as one band. Clear
+// of the card (top 24), the disc's column (x 188) and the banner (x 209).
+// desktop's `--check cloudcredit` holds every one of those numbers.
+#define FEED_CREDIT_X  CARD_L_X
+#define FEED_CREDIT_Y  (PW_BANNER_Y + 3)
 // Diagnostic endpoints that dump raw memory (/api/heapwalk). OFF in every
 // release: the dump can contain freshly saved secrets (review S6). Define it
 // here, or as -DAR_DIAG in a local build_opt.h, only on a bench unit.

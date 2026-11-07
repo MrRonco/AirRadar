@@ -38,6 +38,7 @@
 #include "../ui/ui.h"
 #include "../hal/hal_display.h"
 #include "../logic/auth_throttle.h"
+#include "../logic/feed_credit.h"
 #include "../logic/validate.h"
 #include "../logic/web_headers.h"
 #include "../logic/write_limit.h"
@@ -612,7 +613,13 @@ static void htmlAppendFooter(String& h, const char* nonce) {
          "<a href='/metrics'>/metrics</a>"
          // The tile provider's credit (config.h): a compile-time literal,
          // never user data, so nothing to escape.
-         "<br>Base map: " AR_TILE_ATTRIB_HTML "</p></div>");
+         "<br>Base map: " AR_TILE_ATTRIB_HTML);
+  // adsb.lol's ODbL notice, owed only while the cloud is the source
+  // (logic/feed_credit). Static config.h text like the map's -- no upstream
+  // data, nothing to escape. Always in the page, hidden unless owed when it
+  // was served, so M() below can follow the source without a reload.
+  h += feedCreditOwed(g_feedIsLocal) ? F("<span id=odbl>") : F("<span id=odbl hidden>");
+  h += F("<br>" AR_CLOUD_CREDIT_HTML "</span></p></div>");
   // Polling is deliberately gentle: the web server runs inside loop() next to
   // LVGL, and every request is a fresh TCP connection against a 16-slot PCB
   // pool. Hidden tabs stop polling entirely.
@@ -644,6 +651,8 @@ static void htmlAppendFooter(String& h, const char* nonce) {
          "var lo=m.airradar_feed_local==1;"
          "$('mS').textContent=lo?'LOCAL':'CLOUD';"
          "$('mS').style.color=lo?'#54dcee':'#8e9baa';$('src').textContent=lo?'LOCAL':'CLOUD';"
+         // Only on a reading: a refused /metrics must not flip the notice.
+         "if(m.airradar_feed_local!=null)$('odbl').hidden=lo;"
          "$('mW').textContent=m.airradar_wifi_rssi;"
          "$('mF').textContent=K(m.airradar_heap_free);"
          "$('mN').textContent=K(m.airradar_heap_min);"

@@ -42,6 +42,11 @@ void cardsBuild(lv_obj_t* parent);   // overview, selected, time, settings btn,
                                      //  weather pill, range pill
 void cardsUpdate(uint32_t nowMs);
 
+// ---- main screen: adsb.lol's ODbL credit (ui_feedcredit.cpp) ----
+void feedCreditBuild(lv_obj_t* parent);   // hidden label above the Overview card
+void feedCreditUpdate();                  // shown only while !g_feedIsLocal;
+                                          //  writes only when the source flips
+
 // ---- settings + editors (ui_settings.cpp) ----
 void settingsBuild();                // SCR_SETTINGS root
 void settingsRefresh();              // re-read g_set into widgets

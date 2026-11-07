@@ -517,6 +517,10 @@ adsb.lol fallback, which asks for the aircraft around your position. The
 fallback runs only when your feeder cannot be reached or answers with an error. A
 feeder that answers but sends something the panel cannot read is reported on
 `/metrics` and never sent to the cloud instead.
+While the fallback is in use, the panel shows `ADS-B: adsb.lol, ODbL` above the
+Overview card and the web console footer carries adsb.lol's full ODbL notice. The
+credit follows the last source that supplied aircraft, so it stays up while those
+aircraft coast or go stale, and clears at the next good feeder poll.
 
 | Source | Used for | Cadence |
 |---|---|---|

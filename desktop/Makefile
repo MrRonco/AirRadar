@@ -32,7 +32,7 @@ LDLIBS   = $(SDL_LIBS)
 # Firmware sources that are pure UI or pure logic. Anything that touches the
 # network, flash or the panel is faked in fakes.cpp instead.
 FW_CXX = $(SRC)/ui/ui_nav.cpp $(SRC)/ui/ui_cards.cpp $(SRC)/ui/ui_scope.cpp \
-         $(SRC)/ui/ui_help.cpp $(SRC)/ui/ui_notice.cpp $(SRC)/ui/ui_settings.cpp \
+         $(SRC)/ui/ui_help.cpp $(SRC)/ui/ui_notice.cpp $(SRC)/ui/ui_feedcredit.cpp $(SRC)/ui/ui_settings.cpp \
          $(SRC)/ui/ui_set_widgets.cpp $(SRC)/ui/ui_set_radar.cpp $(SRC)/ui/ui_set_display.cpp \
          $(SRC)/ui/ui_set_network.cpp $(SRC)/ui/ui_set_system.cpp $(SRC)/ui/ui_wifi.cpp \
          $(SRC)/ui/ui_textedit.cpp $(SRC)/ui/ui_coords.cpp $(SRC)/ui/ui_picker.cpp $(SRC)/ui/ui_firstrun.cpp $(SRC)/ui/theme.cpp \
@@ -41,10 +41,12 @@ FW_CXX = $(SRC)/ui/ui_nav.cpp $(SRC)/ui/ui_cards.cpp $(SRC)/ui/ui_scope.cpp \
          $(SRC)/logic/validate.cpp \
          $(SRC)/logic/geo.cpp $(SRC)/logic/tls_policy.cpp \
          $(SRC)/logic/track_evict.cpp $(SRC)/logic/feed_policy.cpp \
-         $(SRC)/logic/wifi_flow.cpp $(SRC)/logic/first_run.cpp
+         $(SRC)/logic/wifi_flow.cpp $(SRC)/logic/first_run.cpp \
+         $(SRC)/logic/feed_credit.cpp
 FW_C   = $(wildcard $(SRC)/assets/*.c)
 LV_C   = $(shell find $(LVGL)/src -name '*.c')
-OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp checks.cpp check_util.cpp check_settings.cpp check_credit.cpp check_keys.cpp
+OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp checks.cpp check_util.cpp check_settings.cpp \
+         check_credit.cpp check_keys.cpp check_cloud_credit.cpp ink.cpp
 
 OBJ = $(patsubst %,$(BUILD)/%.o,$(notdir $(OWN)) $(notdir $(FW_CXX)) $(notdir $(FW_C))) \
       $(patsubst $(LVGL)/%,$(BUILD)/lv/%.o,$(LV_C))
@@ -74,7 +76,7 @@ $(BUILD)/lv/%.c.o: $(LVGL)/%.c
 # Render every scenario to a BMP without a display attached.
 shots: $(BIN)
 	@mkdir -p shots
-	@for i in 0 1 2 3 4 5 6 7 8; do ./$(BIN) --shot shots/scn$$i.bmp --scenario $$i; done
+	@for i in 0 1 2 3 4 5 6 7 8 9; do ./$(BIN) --shot shots/scn$$i.bmp --scenario $$i; done
 	@./$(BIN) --shot shots/update.bmp --screen update
 	@./$(BIN) --shot shots/credit.bmp --screen credit --scenario 8
 	@for s in wifi wifiempty ssid wifipass location password feeder; do \
@@ -83,7 +85,7 @@ shots: $(BIN)
 
 # Behaviour checks that drive the real screens through the real handlers
 # (checks.cpp). Each exits non-zero on a failed expectation.
-CHECKS = wifi coords firstrun feeder keys refuse tabs banner
+CHECKS = wifi coords firstrun feeder keys refuse cloudcredit tabs banner
 checks: $(BIN)
 	@for c in $(CHECKS); do ./$(BIN) --check $$c || exit 1; done
 

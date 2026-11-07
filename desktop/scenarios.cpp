@@ -75,6 +75,7 @@ const char* scenarioName(int n) {
     case SCN_NOTIME:    return "no NTP yet";
     case SCN_LEFTRING:  return "pinned target has left the range ring";
     case SCN_SHOWCASE:  return "showcase (busy sky, for published images)";
+    case SCN_CLOUD:     return "cloud fallback (adsb.lol, healthy)";
     default:            return "?";
   }
 }
@@ -228,6 +229,22 @@ void scenarioApply(int n) {
       g_wx.tempC = 14.0f; g_wx.windKmh = 19.0f; g_wx.windDirDeg = 240; g_wx.wmoCode = 2;
       break;
     }
+
+    case SCN_CLOUD:
+      // The feeder is unreachable and adsb.lol answers: fresh traffic, no
+      // STALE, no feeder rate (that is the local feeder's own stats). The
+      // state the ODbL credit exists for -- scenario 6 is cloud too, but
+      // stale, so it shows the credit beside a STALE status line.
+      put(0, "c04a11", "ACA184", "AIR CANADA", "B789", "C-FSYN", 33000, 472, 137, 0,   60, 147, "1200", "LHR", "YYZ");
+      put(1, "a1b2c3", "DAL298", "DELTA AIR LINES INC", "A332", "N3746H", 37000, 445, 250, -640, 240, 96, "1200", "AMS", "ATL");
+      put(2, "3c6a12", "DLH239", "Lufthansa", "A20N", "D-ASYN", 21000, 388, 95, 1200, 320, 52, "1200", "LHR", "FRA");
+      put(3, "484f2a", "KLM264", "KLM", "E195", "PH-SYN", 39000, 484, 110, -64, 285, 168);
+      strlcpy(g_selHex, "c04a11", sizeof(g_selHex));
+      g_feedIsLocal = false;
+      g_feedMsgRate = -1.0f;
+      g_lastGoodApply = millis() - 3000;       // "CLOUD · 3s"
+      g_heardCount = 4;
+      break;
 
     case SCN_TYPICAL:
     default:
