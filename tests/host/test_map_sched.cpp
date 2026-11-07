@@ -232,6 +232,54 @@ TEST(map_gate_shut_spawns_nothing) {
   CHECK_EQ(p.frontKm, 100);
 }
 
+// C2, the reviewer's scenario B: the user changes range while a prefetch is
+// failing. v7.2.6 kept the stale s_cacheOnlyRange, treated the user's fetch
+// as cache-only and wrote range-150 pixels into /mp/r50 -- permanently,
+// because cacheHas(50) was then true and the recipe key does not cover range.
+TEST(map_range_change_during_prefetch_never_cross_writes) {
+  MapSched s;
+  FakePort p;
+  MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  while (!p.inFlight) {                 // first prefetch is now in flight
+    p.now += 10;
+    p.advance();
+    mapSchedStep(s, e, p.now, p);
+  }
+  CHECK(p.jobs.back().cacheOnly);
+  const int prefetchKm = p.jobs.back().rangeKm;
+  e.rangeKm = 150;                      // user presses the range button
+  mapSchedRequestRefresh(s);
+  run(s, p, e, p.now + 1600);           // the in-flight prefetch fails
+  p.cdnUp = true;                       // later fetches succeed
+  run(s, p, e, p.now + 3u * 3600u * 1000u, 100);
+  std::printf("    prefetch r%d failed; writes:", prefetchKm);
+  for (const Write& w : p.writes) std::printf(" file r%d <- r%d", w.fileKm, w.pixelsKm);
+  std::printf("\n");
+  CHECK(!p.writes.empty());
+  for (const Write& w : p.writes) CHECK_EQ(w.fileKm, w.pixelsKm);
+  CHECK_EQ(p.frontKm, 150);             // and the screen shows what was asked
+  CHECK_EQ(s.appliedRange, 150);
+}
+
+// The fake's own invariant, for every scenario above: a published map's
+// pixels match the range the scheduler believes it shows.
+TEST(map_shown_range_matches_pixels) {
+  MapSched s;
+  FakePort p;
+  p.cdnUp = true;
+  MapEnv e = env(50);
+  mapSchedInit(s);
+  run(s, p, e, 20000);
+  CHECK_EQ(p.frontKm, 50);
+  CHECK_EQ(s.appliedRange, 50);
+  e.rangeKm = 250;
+  mapSchedRequestRefresh(s);
+  run(s, p, e, p.now + 5000);
+  CHECK_EQ(p.frontKm, 250);
+  CHECK_EQ(s.appliedRange, 250);
+}
+
 // xTaskCreate failing (fragmented internal heap) is the rule 11 case: the
 // prefetch must not retry the spawn on every loop pass.
 TEST(map_prefetch_spawn_failure_backs_off) {
@@ -245,3 +293,19 @@ TEST(map_prefetch_spawn_failure_backs_off) {
   CHECK(p.spawns <= 3);
 }
 
+// A polar home: the display fetch clamped its latitude to the Mercator band
+// but the prefetch did not (C11), so the two disagreed about where the map
+// was -- and the cache trailer records that latitude.
+TEST(map_polar_home_jobs_clamped) {
+  MapSched s;
+  FakePort p;
+  p.cdnUp = true;
+  MapEnv e = env(100);
+  e.homeLat = 89.5;
+  mapSchedInit(s);
+  run(s, p, e, 3u * 3600u * 1000u, 100);
+  CHECK(p.jobs.size() >= 4);
+  for (const MapJob& j : p.jobs) CHECK(j.lat == 85.0);
+  CHECK(mapClampLat(-91.0) == -85.0);
+  CHECK(mapClampLat(12.5) == 12.5);
+}

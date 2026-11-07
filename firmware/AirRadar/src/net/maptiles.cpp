@@ -29,6 +29,7 @@
 #include "../ui/bezel.h"
 #include "../logic/png_check.h"
 #include "../logic/map_sched.h"
+#include "../logic/cache_rec.h"
 
 // ---------- file-local constants ----------
 static const int      TILE_PX          = 256;                  // slippy tile edge
@@ -72,14 +73,19 @@ static const float VIGNETTE_STRENGTH = 0.55f;
 // was pure waste — and it ran on TLS, the one subsystem that stops working
 // when internal heap degrades. Cached blobs make the map survive reboots and
 // work with the TLS gate shut.
-//   /mp/key    "lat,lon" the cache was built for
-//   /mp/r<km>  raw RGB565, MAP_BUF_BYTES
+//   /mp/key    "lat,lon,r<recipe>" the cache was built for
+//   /mp/r<km>  raw RGB565 (MAP_BUF_BYTES) + a trailer naming the recipe, range
+//              and place it depicts (logic/cache_rec, rule 24). /mp/key alone
+//              could not tell /mp/r50 from /mp/r150, so a wrong-scale blob
+//              written by the C2 bug was trusted forever.
 static const char   kCacheDir[]   = "/mp";
 static const size_t kCacheChunk   = 32 * 1024;   // per loop pass — see below
+static const size_t kCacheFileBytes = MAP_BUF_BYTES + kMapTrailerBytes;
 static bool     s_fsOk        = false;
 static const uint16_t* s_wrSrc = nullptr;        // pending chunked write
 static size_t   s_wrOff       = 0;
 static int      s_wrRange     = 0;
+static uint8_t  s_wrTrailer[kMapTrailerBytes];   // written after the last chunk
 static File     s_wrFile;
 static double   s_keyLat = 999, s_keyLon = 999;  // coords the cache was built for
 
@@ -117,7 +123,11 @@ static void cachePath(int km, char* out, size_t cap) {
 // leaves a device that already has a cache showing the old map forever --
 // the fetch never runs, so there is nothing to notice. Bump AR_MAP_RECIPE
 // whenever the style, the tint or the resample changes.
-#define AR_MAP_RECIPE 3   // 1 = dark_all @1.6  2 = nolabels @1.1  3 = +bezel
+// 4 = per-file trailer. Bumped so every v7.2.x blob is wiped once at boot:
+// any of them may hold another range's pixels (C2), and none can prove
+// otherwise. One wipe, then the normal prefetch -- a fresh install's writes.
+#define AR_MAP_RECIPE 4   // 1 = dark_all @1.6  2 = nolabels @1.1  3 = +bezel
+                          // 4 = + per-file trailer (C2)
 static void cacheKeyNow(char* out, size_t cap) {
   snprintf(out, cap, "%.6f,%.6f,r%d", g_set.homeLat, g_set.homeLon,
            AR_MAP_RECIPE);
@@ -144,26 +154,46 @@ static void cacheValidateKey() {
   if (nf) { nf.print(keyNow); nf.close(); }
 }
 
+// What a blob for `km` at the current home must say about itself. The latitude
+// is clamped exactly as the fetch job clamps it (mapClampLat), or a polar home
+// could never match its own cache.
+static bool trailerOk(File& f, int km) {
+  uint8_t t[kMapTrailerBytes];
+  return f.size() == kCacheFileBytes && f.seek(MAP_BUF_BYTES) &&
+         f.read(t, sizeof(t)) == (int)sizeof(t) &&
+         mapTrailerMatches(t, AR_MAP_RECIPE, km, mapClampLat(g_set.homeLat),
+                           g_set.homeLon);
+}
+
 static bool cacheHas(int km) {
   if (!s_fsOk) return false;
   char path[24];
   cachePath(km, path, sizeof(path));
   File f = FFat.open(path, FILE_READ);
   if (!f) return false;
-  bool ok = (f.size() == MAP_BUF_BYTES);
+  bool ok = trailerOk(f, km);
   f.close();
   return ok;
 }
 
 // Load a cached range straight into the FRONT buffer. Loop context; ~750 KB of
 // cached flash reads, which go through the cache and do not stall the panel.
+// The trailer is checked BEFORE any pixel is read, so a foreign blob never
+// reaches the buffer the UI is showing.
 static bool cacheLoad(int km, uint16_t* dst) {
   if (!s_fsOk) return false;
   char path[24];
   cachePath(km, path, sizeof(path));
   File f = FFat.open(path, FILE_READ);
   if (!f) return false;
-  bool ok = (f.size() == MAP_BUF_BYTES) &&
+  if (!trailerOk(f, km)) {
+    // Not removed: a delete is a flash write (rule 22), and the next fetch of
+    // this range overwrites the file anyway.
+    f.close();
+    Serial.printf("[map] cache r%d stale or foreign - ignored\n", km);
+    return false;
+  }
+  bool ok = f.seek(0) &&
             (f.read((uint8_t*)dst, MAP_BUF_BYTES) == (int)MAP_BUF_BYTES);
   f.close();
   if (!ok) { FFat.remove(path); Serial.printf("[map] cache r%d corrupt\n", km); }
@@ -175,13 +205,15 @@ static bool cacheLoad(int km, uint16_t* dst) {
 // (flash and PSRAM share the MSPI bus), so a single 750 KB blocking write would
 // visibly tear the panel for over a second. Dribbling it out kCacheChunk at a
 // time across loop passes keeps each stall imperceptible.
-static bool cacheQueueWrite(int km, const uint16_t* src) {
+// lat/lon: the place the pixels depict (the job's, already clamped).
+static bool cacheQueueWrite(int km, const uint16_t* src, double lat, double lon) {
   if (!s_fsOk || s_wrSrc) return false;
   char path[24];
   cachePath(km, path, sizeof(path));
   s_wrFile = FFat.open(path, FILE_WRITE);
   if (!s_wrFile) { Serial.printf("[map] cache open failed r%d\n", km); return false; }
   s_wrSrc = src; s_wrOff = 0; s_wrRange = km;
+  mapTrailerEncode(s_wrTrailer, AR_MAP_RECIPE, km, lat, lon);
   return true;
 }
 
@@ -192,7 +224,10 @@ static MapWrite cachePumpWrite() {
   size_t w = s_wrFile.write((const uint8_t*)s_wrSrc + s_wrOff, n);
   s_wrOff += w;
   if (w != n || s_wrOff >= MAP_BUF_BYTES) {
-    bool ok = (s_wrOff >= MAP_BUF_BYTES);
+    // The trailer rides in the same pass as the last chunk: same open file,
+    // same close, so it adds bytes, not a flash operation (rule 22).
+    bool ok = (s_wrOff >= MAP_BUF_BYTES) &&
+              s_wrFile.write(s_wrTrailer, sizeof(s_wrTrailer)) == sizeof(s_wrTrailer);
     s_wrFile.close();
     if (!ok) { char p2[24]; cachePath(s_wrRange, p2, sizeof(p2)); FFat.remove(p2); }
     Serial.printf("[map] cache r%d %s\n", s_wrRange, ok ? "written" : "write failed");
@@ -529,8 +564,10 @@ class TilePort : public MapPort {
   bool cacheHas(int km) override { return ::cacheHas(km); }
   bool cacheLoadFront(int km) override { return cacheLoad(km, s_front); }
   void cacheValidateKey() override { ::cacheValidateKey(); }
+  // s_job is the job whose pixels are being published (one fetch at a time).
   bool cacheQueueWrite(int km, MapBuf src) override {
-    return ::cacheQueueWrite(km, src == MAP_BUF_FRONT ? s_front : s_back);
+    return ::cacheQueueWrite(km, src == MAP_BUF_FRONT ? s_front : s_back,
+                             s_job.lat, s_job.lon);
   }
   MapWrite cachePump() override { return cachePumpWrite(); }
   void swapBuffers() override {

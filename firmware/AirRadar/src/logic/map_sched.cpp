@@ -11,6 +11,12 @@ static const uint32_t kRetryMs      = AR_MAP_RETRY_MS;   // gate shut / spawn fa
 static const uint32_t kHealMs       = AR_MAP_HEAL_MS;
 static const double   kHomeEps      = 0.01;
 
+double mapClampLat(double lat) {
+  if (lat > kMercLatLimit) return kMercLatLimit;
+  if (lat < -kMercLatLimit) return -kMercLatLimit;
+  return lat;
+}
+
 void mapSchedInit(MapSched& s) {
   memset(&s, 0, sizeof(s));
   s.appliedRange = -1;
@@ -66,10 +72,11 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
   if (port.taskStitched() && !port.taskInFlight()) {
     port.taskClear();
     backoffReset(s.autoBackoff);           // the CDN answered: forget failures
-    if (s.cacheOnlyRange) {
-      if (port.cacheQueueWrite(s.cacheOnlyRange, MAP_BUF_BACK)) s.writeBusy = true;
+    if (s.job.cacheOnly) {
+      // Prefetched for the cache only -- persist it, leave the display alone.
+      // The file is named from the job that produced these pixels (C2).
+      if (port.cacheQueueWrite(s.job.rangeKm, MAP_BUF_BACK)) s.writeBusy = true;
       else s.prefetchOff = true;           // C1: same as a failed write
-      s.cacheOnlyRange = 0;
     } else {
       port.swapBuffers();
       s.haveImage = true;
@@ -128,17 +135,15 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
     static const int steps[] = AR_RANGE_STEPS;
     for (int km : steps) {
       if (km == env.rangeKm || port.cacheHas(km)) continue;
-      s.cacheOnlyRange = km;
-      s.job.lat = env.homeLat;
+      // Clamped like the display fetch (v7.2.6 forgot here, C11): the trailer
+      // records this latitude, and a polar home must match its own cache.
+      s.job.lat = mapClampLat(env.homeLat);
       s.job.lon = env.homeLon;
       s.job.rangeKm = km;
       s.job.cacheOnly = true;
       // A failed spawn is a heap too fragmented for a 12 KB stack. Retrying
       // it on the next pass was a spawn-fail storm at loop rate (rule 11).
-      if (!port.spawnFetch(s.job)) {
-        s.cacheOnlyRange = 0;
-        backoffFail(s.autoBackoff, nowMs);
-      }
+      if (!port.spawnFetch(s.job)) backoffFail(s.autoBackoff, nowMs);
       break;
     }
   }
@@ -170,10 +175,7 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
       return;
     }
     s.refreshWanted = false;
-    double lat = env.homeLat;
-    if (lat > kMercLatLimit) lat = kMercLatLimit;
-    if (lat < -kMercLatLimit) lat = -kMercLatLimit;
-    s.job.lat = lat;
+    s.job.lat = mapClampLat(env.homeLat);
     s.job.lon = env.homeLon;
     s.job.rangeKm = env.rangeKm;
     s.job.cacheOnly = false;

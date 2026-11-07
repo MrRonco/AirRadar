@@ -21,7 +21,9 @@
 // Everything the fetch task needs, snapshotted in loop context (threading
 // contract). The task publishes nothing about WHICH job it ran: the scheduler
 // remembers the job it spawned and publishes from that, never from a second
-// global (that second global was C2).
+// global. That second global (s_cacheOnlyRange) was set at spawn and cleared
+// only on publish, so after a failed prefetch for K it was still K when the
+// user's fetch for R landed, and range-R pixels were written to /mp/rK (C2).
 struct MapJob {
   double lat, lon;      // lat already clamped to the Mercator band
   int    rangeKm;
@@ -65,9 +67,9 @@ struct MapSched {
   uint32_t generation;
   int      appliedRange;
   double   appliedLat, appliedLon;
-  // the job most recently spawned
+  // The job most recently spawned. Its cacheOnly/rangeKm decide what a
+  // finished stitch IS -- there is deliberately no second global for it (C2).
   MapJob   job;
-  int      cacheOnlyRange;
   bool     writeBusy;
   // refresh / retry
   bool     refreshWanted, retryArmed;
@@ -80,6 +82,10 @@ struct MapSched {
   bool     keyed;                 // keyLat/keyLon hold the home last seen
   double   keyLat, keyLon;
 };
+
+// The Mercator band the tile maths is valid in. Every job's latitude, and
+// the cache trailer's, goes through this one clamp.
+double mapClampLat(double lat);
 
 void mapSchedInit(MapSched& s);
 // A cache hit in mapBegin() put `km` on screen before the first pass.
