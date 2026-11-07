@@ -30,6 +30,8 @@
 #include "../logic/png_check.h"
 #include "../logic/map_sched.h"
 #include "../logic/cache_rec.h"
+#include "../logic/crc32.h"
+#include "../logic/tile_guard.h"
 
 // ---------- file-local constants ----------
 static const int      TILE_PX          = 256;                  // slippy tile edge
@@ -108,6 +110,9 @@ static MapJob s_job;
 static volatile bool s_fetchInFlight = false;  // task alive
 static volatile bool s_stitchedReady = false;  // back buffer complete (set LAST)
 static volatile bool s_fetchFailed   = false;  // task reported failure
+// Why the last fetch ended, for mapStatusReason(). Written by the task before
+// it sets its flags; one byte, so the loop-side read cannot tear.
+static volatile uint8_t s_reason     = MAPR_NONE;
 
 // Every scheduling decision -- what the front buffer shows, when to fetch,
 // retry, prefetch or back off -- lives in logic/map_sched, where it is host
@@ -259,8 +264,9 @@ static int chooseZoom(double latDeg, int rangeKm) {
 // same pattern as the proven v6 Esri fetch). Validates the whole PNG structure
 // (logic/png_check) -- the decoder must never see a body that fails it.
 static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
-                           size_t& outLen) {
+                           size_t& outLen, char* etag, size_t etagCap) {
   outLen = 0;
+  etag[0] = '\0';
   char url[128];
   snprintf(url, sizeof(url), "https://%s/%s/%d/%d/%d.png",
            AR_TILE_HOST, AR_TILE_STYLE, z, x, y);
@@ -271,12 +277,16 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
     Serial.printf("[map] http.begin failed: %s\n", url);
     return false;
   }
+  // The ETag is how the provider marks its placeholder (B12, tile_guard.h).
+  static const char* kHdrs[] = {"ETag"};
+  http.collectHeaders(kHdrs, 1);
   const int code = http.GET();
   if (code != 200) {
     Serial.printf("[map] tile %d/%d/%d -> HTTP %d\n", z, x, y, code);
     http.end();
     return false;
   }
+  strlcpy(etag, http.header("ETag").c_str(), etagCap);
   const int clen = http.getSize();
   if (clen > (int)TILE_BUF_BYTES) {
     Serial.printf("[map] tile %d/%d/%d too big (%d B)\n", z, x, y, clen);
@@ -338,7 +348,9 @@ static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t pngLen, int gx, int gy) 
 // Fetch + stitch the 3x3 grid around home into s_mosaic. Outputs the home
 // position in mosaic pixels (fractional tile coords). False on any tile
 // failure — out-of-bounds y rows are skipped (left black), not failures.
-static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx) {
+static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
+                        MapReason& why) {
+  why = MAPR_TILE_FETCH;
   const int    n      = 1 << z;
   const double latRad = job.lat * M_PI / 180.0;
   const double xtF    = (job.lon + 180.0) / 360.0 * (double)n;
@@ -355,8 +367,12 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx) {
   spr.setPsram(true);
   if (!spr.createSprite(TILE_PX, TILE_PX)) {
     Serial.println("[map] tile sprite alloc failed");
+    why = MAPR_NO_MEMORY;
     return false;
   }
+  MosaicGuard guard;                    // B12: a provider placeholder is no map
+  mosaicGuardInit(guard);
+  char etag[48];
 
   WiFiClientSecure client;
   client.setInsecure();                 // keyless public CDN, no cert pinning
@@ -368,13 +384,31 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx) {
       int tx = (xt - GRID_W / 2 + gx) % n;   // wrap across the antimeridian
       if (tx < 0) tx += n;
       size_t len = 0;
-      if (!fetchTileToBuf(client, z, tx, ty, len) ||
-          !decodeTileToMosaic(spr, len, gx, gy)) {
+      if (!fetchTileToBuf(client, z, tx, ty, len, etag, sizeof(etag))) {
         ok = false;
+      } else if (!mosaicGuardAdd(guard, crc32Update(0, s_tileBuf, len), etag)) {
+        // Stop at the first marked tile: the other 14 would be the same image,
+        // and each is a TLS round trip.
+        ok = false;
+      } else if (!decodeTileToMosaic(spr, len, gx, gy)) {
+        ok = false;
+        why = MAPR_DECODE;
       }
     }
   }
   spr.deleteSprite();
+  const TileGuard verdict = mosaicGuardVerdict(guard);
+  if (verdict == TILEG_PLACEHOLDER || verdict == TILEG_IDENTICAL) {
+    // Never stitched, never cached (no FATFS write, rule 22), and a failure
+    // like any other, so the B2 backoff spaces the retries out to an hour.
+    // The scope shows its axes, as with the map layer off.
+    Serial.printf("[map] provider placeholder (%s) - no map until it serves tiles\n",
+                  verdict == TILEG_PLACEHOLDER ? "ETag" : "identical tiles");
+    why = MAPR_PLACEHOLDER;
+    return false;
+  }
+  if (ok && verdict != TILEG_OK) { why = MAPR_TILE_FETCH; return false; }
+  if (ok) why = MAPR_OK;
   return ok;
 }
 
@@ -449,6 +483,7 @@ static void resampleAndTint(const MapJob& job, int z, double cxPx, double cyPx) 
 static void mapFetchTask(void*) {
   if (!tlsTryAcquire()) {              // one TLS user at a time (heap budget)
     Serial.println("[map] TLS busy - fetch deferred");
+    s_reason = MAPR_TLS_BUSY;
     s_fetchFailed = true;              // existing retry path re-requests soon
     s_fetchInFlight = false;
     vTaskDelete(NULL);
@@ -460,6 +495,7 @@ static void mapFetchTask(void*) {
   if (!s_mosaic) {
     Serial.println("[map] mosaic alloc failed - skipping this refresh");
     tlsRelease();
+    s_reason = MAPR_NO_MEMORY;
     s_fetchFailed = true;
     s_fetchInFlight = false;
     vTaskDelete(NULL);
@@ -468,13 +504,15 @@ static void mapFetchTask(void*) {
   Serial.printf("[map] fetch lat=%.4f lon=%.4f range=%dkm -> z%d\n",
                 job.lat, job.lon, job.rangeKm, z);
   double cxPx = 0.0, cyPx = 0.0;
-  bool ok = buildMosaic(job, z, cxPx, cyPx);
+  MapReason why = MAPR_TILE_FETCH;
+  bool ok = buildMosaic(job, z, cxPx, cyPx, why);
   tlsRelease();
   if (ok) {
     resampleAndTint(job, z, cxPx, cyPx);
   }
   heap_caps_free(s_mosaic);            // 1.9 MB back to PSRAM immediately
   s_mosaic = nullptr;
+  s_reason = (uint8_t)why;
   if (ok) {
     Serial.println("[map] stitch complete");
     s_stitchedReady = true;
@@ -603,4 +641,17 @@ const lv_img_dsc_t* mapImage() {
 
 uint32_t mapGeneration() {
   return s_sched.generation;
+}
+
+const char* mapStatusReason() {
+  switch ((MapReason)s_reason) {
+    case MAPR_NONE:        return "none";
+    case MAPR_OK:          return "ok";
+    case MAPR_TILE_FETCH:  return "tile_fetch_failed";
+    case MAPR_DECODE:      return "tile_decode_failed";
+    case MAPR_NO_MEMORY:   return "no_memory";
+    case MAPR_TLS_BUSY:    return "tls_busy";
+    case MAPR_PLACEHOLDER: return "provider_placeholder";
+  }
+  return "?";
 }
