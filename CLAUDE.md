@@ -385,8 +385,12 @@ failures nobody would have seen until the day they mattered.
    editor's close button both went to settings, and the list's close went to
    the main screen. Nothing ever asked for a location either, so an erased
    panel could be "set up" with the radar at 0,0. The first run now lists
-   every exit in `logic/first_run`, and `uiShow()` refuses the main screen,
-   settings and the picker while a step is active. An LVGL keyboard carries
+   every exit in `logic/first_run`, and `uiShow()` refuses every screen but
+   the three the steps use (Wi-Fi, location, the text editor) while a step is
+   active: an allowlist, so a screen added later is refused without anyone
+   remembering to list it. Every event also names the step that raised it,
+   and one from a step no longer showing is ignored (a Wi-Fi connect that
+   completed after NEXT used to push the location step on). An LVGL keyboard carries
    its own close and OK keys: wire them, or they are exits (or dead keys --
    the coordinate keypad's did nothing at all).
 

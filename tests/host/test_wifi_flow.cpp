@@ -72,7 +72,10 @@ struct Rig {
   bool pickGood = false;
 
   Rig() { wifiFlowInit(&f); }
-  // The executor, in the documented bit order (ui_settings.cpp does the same).
+  // The executor, in the documented bit order. This is a COPY of wifiRun()
+  // in ui_settings.cpp (review C-L4): a reordered wifiRun() still passes
+  // here. The harness's --check wifi runs the real one and is what proves
+  // the executor; this suite proves the decisions.
   void run(uint16_t a) {
     seen |= a;
     if (a & WFA_STOP_STA) { sta.autoRe = false; sta.disconnect(); }
@@ -95,6 +98,7 @@ struct Rig {
 }  // namespace
 
 // The order of the bits IS the fix: the executor runs them low to high.
+// A tripwire against renumbering, not evidence of behaviour (review C-L4).
 TEST(wf_stop_runs_before_scan_and_begin_after) {
   CHECK(WFA_STOP_STA < WFA_SCAN);
   CHECK(WFA_SCAN_UI < WFA_SCAN);
@@ -215,6 +219,17 @@ TEST(wf_a_scan_that_never_finishes_times_out) {
   CHECK_EQ(wifiFlowPoll(&f, 101 + AR_WIFI_SCAN_TIMEOUT_MS, WF_SCAN_RUNNING, false), WFA_SCAN_FAIL);
   CHECK_EQ(f.phase, WFP_IDLE);
   CHECK_EQ(wifiFlowPoll(&f, 200 + AR_WIFI_SCAN_TIMEOUT_MS, WF_SCAN_RUNNING, false), WFA_NONE);
+}
+
+// Review C-L4: the connect timeout's exact boundary, as the scan's has. A
+// `>=` there passed all 266 tests.
+TEST(wf_a_connect_times_out_after_the_timeout_not_at_it) {
+  WifiFlow f;
+  wifiFlowInit(&f);
+  wifiFlowConnect(&f, 100);
+  CHECK_EQ(wifiFlowPoll(&f, 100 + AR_WIFI_CONNECT_TIMEOUT_MS, WF_SCAN_FAILED, false), WFA_NONE);
+  CHECK_EQ(f.phase, WFP_CONNECTING);
+  CHECK(wifiFlowPoll(&f, 101 + AR_WIFI_CONNECT_TIMEOUT_MS, WF_SCAN_FAILED, false) & WFA_CONN_FAIL);
 }
 
 TEST(wf_connect_succeeds_and_commits_once) {

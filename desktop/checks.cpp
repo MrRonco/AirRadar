@@ -270,6 +270,18 @@ bool checkFirstRun() {
   expect(g_screen == SCR_WIFI, "the main screen is refused");
   uiShow(SCR_SETTINGS);
   expect(g_screen == SCR_WIFI, "and so is settings");
+  // Review C-L4: an allowlist, so a screen added later is refused too
+  {
+    bool held = true;
+    for (int i = 0; i < SCR_COUNT; i++) {
+      const Screen s = (Screen)i;
+      if (s == SCR_WIFI || s == SCR_COORDS || s == SCR_TEXTEDIT) continue;
+      uiShow(s);
+      held = held && g_screen == SCR_WIFI;
+    }
+    expect(held, "every screen but Wi-Fi, location and the editor is refused");
+    expect(uiFirstRunRefuses((Screen)SCR_COUNT), "including one that does not exist yet");
+  }
 
   // Issue 2: the keyboard's close key on the password editor
   clickLabel(SCR_WIFI, "harness-net");

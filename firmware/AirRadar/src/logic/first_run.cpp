@@ -90,3 +90,12 @@ bool firstRunProgress(FirstRunStep s, const FirstRunFacts& f, int* index, int* c
   }
   return false;
 }
+
+bool firstRunFieldSkips(FirstRunStep s, const char* entered) {
+
+  if (!firstRunOptional(s)) return false;
+  if (!entered) return true;
+  for (const char* p = entered; *p; p++)
+    if (*p != ' ' && *p != '\t') return false;
+  return true;
+}

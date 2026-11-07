@@ -110,6 +110,26 @@ TEST(fr_the_sequence_keeps_its_shape_for_the_run) {
   CHECK(!firstRunLive(kErased, facts(true, true, true)).passwordSet);
 }
 
+// Review C-L4. Rule 14 on the optional steps, in the logic layer: a blank
+// entry is a Skip, never a write. On the settings screen the same password
+// editor turns the password OFF for a blank, so here a blank must never
+// reach the apply function. Required steps never skip.
+TEST(fr_a_blank_optional_entry_is_a_skip) {
+  for (FirstRunStep st : {FR_PASSWORD, FR_FEEDER}) {
+    CHECK(firstRunFieldSkips(st, ""));
+    CHECK(firstRunFieldSkips(st, " "));
+    CHECK(firstRunFieldSkips(st, " \t  "));
+    CHECK(firstRunFieldSkips(st, nullptr));
+    CHECK(!firstRunFieldSkips(st, "a"));
+    CHECK(!firstRunFieldSkips(st, "  a "));
+    CHECK(!firstRunFieldSkips(st, "-"));
+  }
+  for (FirstRunStep st : {FR_OFF, FR_WIFI, FR_LOCATION, FR_DONE}) {
+    CHECK(!firstRunFieldSkips(st, ""));
+    CHECK(!firstRunFieldSkips(st, nullptr));
+  }
+}
+
 // Belt and braces: even an optional step's success cannot end the run while
 // a required fact is missing; it goes to the step that supplies it.
 TEST(fr_done_needs_wifi_and_a_location) {

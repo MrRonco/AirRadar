@@ -83,22 +83,17 @@ static void frFeedSkip() { uiFirstRunEvent(FR_FEEDER, FRE_SKIPPED); }
 static void showPassword();
 static void showFeeder(const char* initial);
 
-static bool blank(const char* v) {
-  for (; *v; v++) if (*v != ' ' && *v != '\t') return false;
-  return true;
-}
-
 static void frPassSave(const char* v) {
   // Rule 14: a blank field is a Skip, never a write. On the settings screen
   // the same editor turns the password OFF for a blank; here that would be a
-  // way to clear one by pressing OK.
-  if (blank(v)) { frPassSkip(); return; }
+  // way to clear one by pressing OK. Decided in logic/first_run.
+  if (firstRunFieldSkips(FR_PASSWORD, v)) { frPassSkip(); return; }
   if (!settingsApplyPanelPass(v)) { showPassword(); return; }   // toasted; again
   uiFirstRunEvent(FR_PASSWORD, FRE_COMPLETED);
 }
 
 static void frFeedSave(const char* v) {
-  if (blank(v)) { frFeedSkip(); return; }                       // keep the stored one
+  if (firstRunFieldSkips(FR_FEEDER, v)) { frFeedSkip(); return; }  // keep the stored one
   if (!settingsApplyFeeder(v)) { showFeeder(v); return; }       // keep what was typed
   uiFirstRunEvent(FR_FEEDER, FRE_COMPLETED);
 }
@@ -162,9 +157,11 @@ void uiFirstRunBegin() {
   showStep(true);
 }
 
+// An allowlist (review C-L4): the three screens the steps use. Any other
+// screen, including one added later, is refused while a step is active.
 bool uiFirstRunRefuses(Screen s) {
   return firstRunActive(s_step) &&
-         (s == SCR_MAIN || s == SCR_SETTINGS || s == SCR_PICKER);
+         !(s == SCR_WIFI || s == SCR_COORDS || s == SCR_TEXTEDIT);
 }
 
 void uiFirstRunReshow() {

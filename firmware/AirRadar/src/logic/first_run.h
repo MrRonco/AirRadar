@@ -67,6 +67,12 @@ FirstRunStep firstRunNext(FirstRunStep cur, FirstRunEvent ev, const FirstRunFact
 FirstRunStep firstRunNextFrom(FirstRunStep cur, FirstRunStep from, FirstRunEvent ev,
                               const FirstRunFacts& f);
 
+// Rule 14 on the optional steps (review C-L4): an entry that is empty or only
+// spaces and tabs is a Skip, never a write -- on the settings screen the same
+// password editor turns the password OFF for a blank. Required steps never
+// skip.
+bool firstRunFieldSkips(FirstRunStep s, const char* entered);
+
 // A first-run step is on screen: main, settings and the picker are refused.
 bool firstRunActive(FirstRunStep s);
 bool firstRunOptional(FirstRunStep s);
