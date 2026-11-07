@@ -30,6 +30,7 @@ void uiInit() {
 
   scopeBuild(s_roots[SCR_MAIN]);      // scope first: cards float above it
   cardsBuild(s_roots[SCR_MAIN]);
+  feedCreditBuild(s_roots[SCR_MAIN]);
   helpBuild(s_roots[SCR_MAIN]);   // hidden overlay, must be built last
   settingsBuild();
   wifiScreenBuild();
@@ -63,6 +64,7 @@ void uiTick(uint32_t nowMs) {
   uiRangeCommitPoll(nowMs);            // debounced range write (rule 22)
   if (g_screen == SCR_MAIN) {
     cardsUpdate(nowMs);
+    feedCreditUpdate();                // writes only when the source flips
     scopeUpdate(nowMs);                // blip glide targets + emergency blink phase
     scopeApplyMapImage();              // picks up newly stitched map images
   }
