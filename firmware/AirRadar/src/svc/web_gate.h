@@ -15,9 +15,14 @@
 // the receive buffer. The parse then never waits. Nothing here blocks: a slow
 // or idle client costs one non-blocking recv() per pass until its deadline.
 //
-// The one body that is not buffered first is the OTA upload (megabytes). Its
-// head is checked for valid credentials before the multipart parser starts,
-// so only an authenticated client can stream through loop().
+// The one body that is not buffered first is the OTA upload (megabytes), and
+// it never reaches the stock parser at all (review R3-S1, R3-S7): _parseForm
+// waits 5 s per read and, on a body that opens correctly and then says
+// anything else, for ever. POST /update is served here instead. Its head is
+// decided by the pre-auth hook -- Host, fetch metadata, Origin, password,
+// probation -- before a byte of the body is read, and the body is then read
+// by logic/multipart under an idle and a total deadline, so even an
+// authenticated, malformed upload ends.
 //
 // The response side is bounded too (review R2-S2). Every byte the stock
 // server writes goes through _currentClientWrite, which this class overrides
@@ -28,19 +33,33 @@
 // nor indefinitely by reading a byte at a time.
 #pragma once
 #include <WebServer.h>
+#include "../config.h"
+#include "../logic/multipart.h"
 #include "../logic/req_gate.h"
 #include "../logic/send_budget.h"
 
 class GatedWebServer : public WebServer {
  public:
-  // Decides an upload head before its body is read: returns 0 to proceed or an
-  // HTTP status to refuse with. `auth` is the Authorization value ("" if none);
-  // `ip` identifies the client for the failed-login back-off.
-  typedef int (*UploadAuthFn)(uint32_t ip, const char* auth, size_t len);
+  // POST /update, served without the stock parser. `serial` is the request's
+  // requestSerial() throughout.
+  struct UploadHooks {
+    // The head, before any body: 0 to proceed or an HTTP status to refuse
+    // with. `head` is the peek the spans in `r` index; `ip` is clientKey().
+    int (*auth)(uint32_t ip, const char* head, const ReqGateResult& r);
+    bool (*partStart)(uint32_t serial, bool isFile);     // false: refuse the upload
+    void (*data)(uint32_t serial, const uint8_t* p, size_t n);
+    void (*partEnd)(uint32_t serial);
+    // The body is over (or was cut off): the status and text to answer with.
+    // `detail` names the drive result or the parse error. *reboot: restart
+    // once the answer has gone out.
+    int (*finish)(uint32_t serial, MpDriveResult r, const char* detail, String* body,
+                  bool* reboot);
+    void (*reboot)();
+  };
 
   explicit GatedWebServer(int port) : WebServer(port) {}
   void handleClient() override;
-  void setUploadAuth(UploadAuthFn fn) { _uploadAuth = fn; }
+  void setUploadHooks(const UploadHooks& h) { _upload = h; }
   // Increments once per request handed to the parser; never 0. Identifies
   // "this request" exactly, where IP and port could in principle repeat.
   uint32_t requestSerial() const { return _reqSerial; }
@@ -66,14 +85,21 @@ class GatedWebServer : public WebServer {
   };
   static const int kSlots = 4;
 
+  struct UploadMem {
+    MpScan  scan;
+    uint8_t buf[AR_WEB_UPLOAD_CHUNK];
+  };
+
   bool acceptInto();
   bool inspect(Slot& s);        // true: handed to the stock parser
+  void serveUpload(Slot& s, const ReqGateResult& r);
   void refuse(Slot& s, int status);
   void drop(Slot& s);
 
   Slot         _slots[kSlots] = {};
   char*        _peek = nullptr;
-  UploadAuthFn _uploadAuth = nullptr;
+  UploadMem*   _up = nullptr;     // PSRAM, on the first upload
+  UploadHooks  _upload = {};
   uint32_t     _reqSerial = 0;
   SendBudget   _send = {};
   uint32_t     _sendSerial = 0;   // the request _send belongs to

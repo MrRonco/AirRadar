@@ -24,6 +24,11 @@ enum WebDecision { WEB_ALLOW, WEB_DENY_NO_PASSWORD };
 WebDecision webRoutePolicy(WebRoute r, bool passwordSet);
 // One POST /api/config field (exact name, ASCII case-insensitive).
 WebDecision webFieldPolicy(const char* field, bool passwordSet);
+// A POST /api/config field that apiCfgApply acts on (exact name). A request
+// with none of them changes nothing and is not counted as a write (R3-S6).
+// Guarded names that apiCfgApply never reads (ssid, ppass, ...) are not
+// here: webFieldPolicy refuses them first, or /integrations owns them.
+bool webConfigKeyApplies(const char* key);
 // /update reboots only when this request began an update and committed it.
 bool webUpdateShouldReboot(bool began, bool committed);
 
@@ -44,10 +49,17 @@ bool webFetchAllowed(const char* site, const char* mode, const char* dest, bool 
 // (webRoutePolicy). With a password every route needs it, so whoever gets
 // this far has supplied it and sees full precision. MQTT is not the web and
 // is unaffected.
+//
+// R3-S3 (owner decision 2026-11-07) goes further: without a password the web
+// serves no per-aircraft data at all -- no list, no nearest, no selected
+// target, no /api/select -- because the in-range set with its positions puts
+// home inside the receiver's range circle however the distances are
+// rounded. Aggregate counts (/api/state, /metrics) stay.
 struct WebPrivacy {
   bool homeCoords;      // home lat/lon in JSON and in the console form
   bool exactDistance;   // false: dist_km rounded to whole kilometres
   bool bearing;         // nearest-aircraft bearing from home
+  bool traffic;         // any per-aircraft data: list, nearest, selected (R3-S3)
 };
 WebPrivacy webPrivacyFor(bool passwordSet);
 double webDistanceShown(double km, const WebPrivacy& p);

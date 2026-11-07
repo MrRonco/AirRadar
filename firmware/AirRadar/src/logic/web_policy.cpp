@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Franco Raso
 // web_policy.cpp — see web_policy.h.
 #include "web_policy.h"
+#include <string.h>
 #include <strings.h>
 #include <cmath>
 
@@ -21,6 +22,9 @@ WebDecision webRoutePolicy(WebRoute r, bool passwordSet) {
     // R2-S6: the panel mirror shows the map around home. It cannot be
     // redacted, so it is not served to an unauthenticated client.
     case WR_SCREEN:
+    // R3-S3: with no aircraft list served, its 200-or-404 would still answer
+    // "is this ICAO hex in range?" one guess at a time.
+    case WR_API_SELECT:
       return WEB_DENY_NO_PASSWORD;
     default:
       return WEB_ALLOW;
@@ -57,10 +61,23 @@ bool webFetchAllowed(const char* site, const char* mode, const char* dest, bool 
 }
 
 WebPrivacy webPrivacyFor(bool passwordSet) {
-  return passwordSet ? WebPrivacy{true, true, true} : WebPrivacy{false, false, false};
+  return passwordSet ? WebPrivacy{true, true, true, true} : WebPrivacy{false, false, false, false};
 }
 
 double webDistanceShown(double km, const WebPrivacy& p) {
   if (p.exactDistance || !std::isfinite(km)) return km;
   return std::round(km);           // 1 km steps: three of them no longer pin a house
+}
+
+// Every name apiCfgApply() reads (svc/web.cpp). Keep the two in step.
+static const char* const kConfigApplied[] = {
+    "lat", "lon", "rng", "feed", "lbl", "wxen", "units", "clk24", "issen",
+    "logoen", "mapen", "tz", "mqtten", "mqtturi", "fcls", "faltlo", "falthi", "watch",
+};
+
+bool webConfigKeyApplies(const char* key) {
+  if (!key) return false;
+  for (const char* k : kConfigApplied)
+    if (!strcmp(k, key)) return true;
+  return false;
 }

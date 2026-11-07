@@ -121,11 +121,20 @@ static void opAbort(void*) {
   if (Update.isRunning()) Update.abort();
 }
 
-static const OtaUploadOps kOps = {nullptr, opBegin, opWrite, opVerify, opCommit, opAbort};
+// R3-S2: no update while this image is on probation. s_pending stays set
+// until mark-valid succeeds, so a failed mark (R2-S9) keeps refusing too.
+static bool opAllowed(void*) { return !s_pending; }
+
+static const OtaUploadOps kOps = {nullptr, opBegin, opWrite, opVerify, opCommit, opAbort, opAllowed};
+
+bool otaUploadAllowed() { return !s_pending; }
 
 bool otaUploadPartStart(uint32_t serial) {
   const bool ok = otaReqPartStart(&s_req, serial, kOps);
-  if (!ok) Serial.printf("[ota] second file part refused: %s\n", s_req.err);
+  if (!ok && s_req.probation)
+    Serial.println("[ota] upload refused: previous image not yet confirmed");
+  else if (!ok)
+    Serial.printf("[ota] second file part refused: %s\n", s_req.err);
   return ok;
 }
 

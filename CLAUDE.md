@@ -252,7 +252,11 @@ failures nobody would have seen until the day they mattered.
    Wi-Fi has held for 15 s (or 120 s have passed without it). **Never remove the
    override**, and never confirm earlier. Corollary: a deliberate reboot inside
    that window (a Wi-Fi save seconds after an OTA) also rolls back. USB-flashed
-   images are never on probation.
+   images are never on probation. **(R3-S2) Second corollary: no upload may
+   start during probation.** `Update.begin()` writes the slot the image came
+   from, which is what a reset in the window boots, and the signature gates
+   only the commit -- so an unsigned image written there and then "rejected"
+   would run after the rollback. `/update` answers 409 until confirmed.
 32. **(v7.3) A signed OTA image is `image ‖ RSA-PSS-SHA256 ‖ zeros to 512`, and
    the device holds back the last 512 bytes.** Until v7.3.0, `/update`
    installed anything that passed ESP-IDF's format check, and with the default
@@ -286,7 +290,12 @@ failures nobody would have seen until the day they mattered.
    only once its head, and a bounded body, has fully arrived; limits are in
    `logic/req_gate.cpp`. lwIP peeks a single segment, so a head split across
    two is refused with 431. **Do not raise `AR_WEB_HEAD_MAX` above the MSS
-   (1436).** An authenticated `/update` still streams through `loop()`.
+   (1436).** `/update` never reaches the stock parser (R3-S1, R3-S7):
+   `_parseForm` waits 5 s per read, and for ever on a body that opens with a
+   good boundary and then says anything else, before any handler runs. The
+   gate serves `POST /update` itself, with `logic/multipart` under a 5 s idle
+   and a 2 min total deadline, and refuses `multipart/*` with 415 everywhere
+   else. An authenticated upload still holds `loop()` while it lasts.
 35. **(v7.3) A provider can answer 200 with a valid image that is not a map.**
    By November 2026 CARTO's keyless raster tiles all returned the same
    2,513-byte "API KEY REQUIRED" PNG: HTTP 200, a well-formed 256x256 image

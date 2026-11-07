@@ -17,6 +17,9 @@ void otaLoop(uint32_t nowMs);        // end of every loop() pass: confirm when d
 // that commits, i.e. selects the new boot partition. Anything but a single
 // verified part leaves the running image and otadata untouched.
 #include "../logic/ota_upload.h"
+// False while the running image is on rollback probation (review R3-S2):
+// /update answers 409 until it is confirmed.
+bool         otaUploadAllowed();
 bool         otaUploadPartStart(uint32_t serial);   // false: refused, close the socket
 void         otaUploadPartWrite(uint32_t serial, const uint8_t* p, size_t n);
 void         otaUploadPartEnd(uint32_t serial);

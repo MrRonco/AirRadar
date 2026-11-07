@@ -61,8 +61,10 @@ down; none blocks the release.
 - **The WebServer slow-client mitigation leaves a residue.** `GatedWebServer`
   bounds what an *unauthenticated* client can cost, but the stock server is still
   underneath:
-  - an authenticated `/update` streams through `loop()`, so the panel stalls for
-    the length of the upload;
+  - an authenticated `/update` still holds `loop()` while it uploads, so the
+    panel pauses for the length of the upload. It no longer goes through the
+    stock parser, though: the gate reads its body itself, and a stalled or
+    malformed upload ends within 5 s of its last byte and 2 minutes overall;
   - a client that reads its response slowly is cut off after 1.5 s (10 s for
     `/screen.bmp`, which needs a password). It can still request again at once,
     so a client that never reads holds `loop()` for about 1.5 s per request and
@@ -89,9 +91,16 @@ down; none blocks the release.
 - **The open console still allows some things without a password.** These are
   the owner's design, and the review's remaining gaps:
   - `GET /api/config` shows the feeder URL (since R2-S5 without any
-    `user:pass` in it), the SSID and the static addressing. The home position
-    is no longer served without a password (R2-S6); aircraft positions are,
-    and with the range ring they bound home to the scope's disc.
+    `user:pass` in it), the SSID and the static addressing. Neither the home
+    position (R2-S6) nor the traffic list (R3-S3) is served without a
+    password; `/api/state` and `/metrics` keep aggregate counts only, and
+    `/api/stalls` keeps the bounding box of each long loop pass's repaint,
+    a union over the whole screen that names no aircraft.
+  - The settings write limiter is one for the device, so a LAN client that
+    changes a setting every 3 s keeps the owner's own passwordless saves at
+    429, and a home move by anyone locks home moves for a minute (R3-S6,
+    LOW, accepted). A request that changes nothing named is no longer
+    counted; a password removes the limit.
 
 ## Still parked
 

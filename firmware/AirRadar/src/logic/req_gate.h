@@ -31,13 +31,23 @@ struct ReqGateLimits {
 
 enum ReqGateVerdict { RG_WAIT, RG_PASS, RG_REJECT };
 
+// A header value within the peek; len 0 = not sent (or sent empty).
+struct ReqSpan {
+  size_t off, len;
+};
+
 struct ReqGateResult {
   ReqGateVerdict verdict;
   int    status;          // HTTP status to send on RG_REJECT
   size_t headLen;         // bytes through the blank line (RG_PASS)
   size_t contentLength;
-  bool   upload;          // a body method on uploadPath
+  bool   upload;          // POST on uploadPath, with a multipart/form-data head
   size_t authOff, authLen;  // Authorization value within the peek (0,0 = none)
+  // R3-S7: /update bypasses the stock parser, so everything its pre-auth
+  // checks comes from here. Filled for every request; on uploadPath each
+  // of these headers may appear at most once.
+  ReqSpan host, origin, fetchSite, fetchMode, fetchDest;
+  ReqSpan boundary;       // multipart boundary (upload only)
 };
 
 // peek/n: the bytes at the front of the socket, never consumed. avail: every

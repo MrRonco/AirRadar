@@ -19,6 +19,11 @@
 //      partition) happens only in the request's done handler, after the parse
 //      completed, and only for a single verified part. Any failure aborts,
 //      so otadata is never touched.
+//   3. (R3-S2) No update starts while the running image is still on rollback
+//      probation (PENDING_VERIFY): Update.begin() writes the slot it came
+//      from, which is what a reset in the window boots. The signature gates
+//      the commit, not the writes, so an unsigned image placed there would
+//      run. OtaUploadOps::allowed says no, and begin() is never called.
 //
 // The flash, hash and verifier are reached through OtaUploadOps so the
 // state machine can be driven on the host with a model of the core's Update.
@@ -35,6 +40,7 @@ struct OtaUploadOps {
   bool (*verify)(void* ctx, const uint8_t* sigBlock, size_t n);  // finalise hash, check signature
   bool (*commit)(void* ctx);                                  // Update.end(true): selects boot slot
   void (*abort)(void* ctx);                                   // Update.abort()
+  bool (*allowed)(void* ctx);  // may an update start now? null = always (R3-S2)
 };
 
 enum OtaReqState {
@@ -55,12 +61,13 @@ struct OtaReq {
   unsigned    parts;
   OtaReqState st;
   const char* err;
+  bool        probation;  // refused because the running image is not confirmed
   OtaFrame    frame;
 };
 
 void otaReqInit(OtaReq* r);
 // A file part starts in request `serial`. False = the part is refused (a
-// second part): the caller must close the connection.
+// second part, or r->probation): the caller must close the connection.
 bool otaReqPartStart(OtaReq* r, uint32_t serial, const OtaUploadOps& ops);
 void otaReqPartWrite(OtaReq* r, uint32_t serial, const uint8_t* p, size_t n,
                      const OtaUploadOps& ops);

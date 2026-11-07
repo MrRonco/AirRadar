@@ -517,8 +517,9 @@ and whether that means a key, is still open.
 **Accepted, or still open.** None of these blocks the release, and each is
 written down so it is a decision rather than a surprise:
 
-- An authenticated `/update` still streams through the loop, so the panel
-  stalls while it uploads.
+- An authenticated `/update` still holds the loop while it uploads, so the
+  panel pauses, but no longer through the stock parser: a stalled or malformed
+  upload ends within 5 s of its last byte and 2 minutes overall (R3-S7).
 - A client that stops reading a large response can hold a write for about
   10 s.
 - Four connections can fill the console's slots.
@@ -526,10 +527,11 @@ written down so it is a decision rather than a surprise:
 - HTTPClient's header phase has no overall deadline.
 - A route that adsbdb answered with 404 is cached with no expiry.
 - A corrupted cache partition stays unmounted until it is erased by hand.
-- Without a password the read-only console stays open, but since round 2 it
-  no longer gives away home: no home lat/lon, distances in whole kilometres,
-  no bearing, and no `/screen.bmp` (R2-S6). The feeder URL needs a password
-  too (R2-S4). Both are stated in the README.
+- Without a password the read-only console stays open, but it no longer
+  gives away home: no home lat/lon and no `/screen.bmp` (R2-S6), and since
+  round 3 no traffic list either, only counts, and no `/api/select` (R3-S3).
+  The feeder URL needs a password too (R2-S4). All of it is stated in the
+  README.
 - Airline names lose accented letters, which the panel's fonts could never
   draw anyway.
 - The history rewrite is planned and waits for the owner.

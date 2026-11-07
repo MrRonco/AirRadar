@@ -52,6 +52,20 @@ TEST(authenticated_writes_are_never_limited_and_not_counted) {
   CHECK(writeLimitAllow(&w, 10, false, true, kCfg, nullptr));    // nothing recorded
 }
 
+// R3-C4 / mutant M16b ("if (authenticated && false) return true"). The test
+// above starts from an empty limiter, where an authenticated call is
+// allowed either way. The owner's real sequence: unauthenticated saves, a
+// password set on the panel, then a console save inside the gap. That
+// authenticated save must not get the unauthenticated client's 429.
+TEST(authenticated_writes_pass_a_busy_limiter) {
+  WriteLimiter w;
+  writeLimitInit(&w);
+  writeLimitNote(&w, 0, false, true);                             // a home move, no password
+  CHECK(!writeLimitAllow(&w, 100, false, true, kCfg, nullptr));    // busy for the unauthenticated
+  CHECK(writeLimitAllow(&w, 100, true, true, kCfg, nullptr));
+  CHECK(writeLimitAllow(&w, 100, true, false, kCfg, nullptr));
+}
+
 TEST(millis_wrap) {
   WriteLimiter w;
   writeLimitInit(&w);

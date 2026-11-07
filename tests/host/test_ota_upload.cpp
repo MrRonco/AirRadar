@@ -17,6 +17,17 @@ struct Flash {
   bool updating = false;
   int begins = 0, commits = 0, aborts = 0;
   bool failCommit = false;
+  // Rollback probation (review R3-S2): after a commit and a reboot the new
+  // image runs PENDING_VERIFY; a reset before it is marked valid boots the
+  // slot it came from. That slot is exactly the one Update.begin() targets.
+  bool pendingVerify = false;
+  int  prevSlot = 0;
+  void reboot() {                           // reset after a commit
+    if (boot != running) { prevSlot = running; running = boot; pendingVerify = true; }
+  }
+  void resetInProbation() {                 // the bootloader's rollback
+    if (pendingVerify) { running = boot = prevSlot; pendingVerify = false; }
+  }
 };
 
 static bool fBegin(void* c) {
@@ -43,6 +54,7 @@ static bool fCommit(void* c) {
   f->commits++;
   return true;
 }
+static bool fAllowed(void* c) { return !((Flash*)c)->pendingVerify; }
 static void fAbort(void* c) {
   Flash* f = (Flash*)c;
   if (f->updating) f->aborts++;
@@ -62,7 +74,7 @@ struct Rig {
   OtaUploadOps ops;
   OtaReq r;
   Rig() {
-    ops = {&f, fBegin, fWrite, fVerify, fCommit, fAbort};
+    ops = {&f, fBegin, fWrite, fVerify, fCommit, fAbort, fAllowed};
     otaReqInit(&r);
     f.slot[0] = image('A', 100000);
   }
@@ -192,4 +204,53 @@ TEST(flash_write_failure_rejected) {
   CHECK(g.part(50, withSig(image('R', 50000), "RELEASE-SIGNED")));
   CHECK_EQ(otaReqFinish(&g.r, 50, g.ops), OTA_REQ_REJECTED);
   CHECK_EQ(g.f.commits, 0);
+}
+
+// --- review R3-S2 -------------------------------------------------------------
+// The reviewer's model, section 8: install the public signed release, then,
+// while it is still on probation, upload an unsigned image. Its bytes went
+// into the slot a reset rolls back to -- the signature check gates the
+// commit, not the writes -- and the reset then booted it.
+TEST(no_upload_while_the_running_image_is_on_probation) {
+  Rig g;
+  CHECK(g.part(1, withSig(image('R', 60000), "RELEASE-SIGNED")));
+  CHECK_EQ(otaReqFinish(&g.r, 1, g.ops), OTA_REQ_COMMITTED);
+  g.f.reboot();                                   // now running 'R' on probation, slot 0 = 'A'
+  CHECK(g.f.pendingVerify);
+  const Bytes before = g.f.slot[0];
+  const int beginsBefore = g.f.begins;
+
+  CHECK(!g.part(2, withSig(image('X', 60000), "attacker")));   // refused at START
+  CHECK(g.r.probation);
+  CHECK(g.r.err != nullptr);
+  CHECK_EQ(g.f.begins, beginsBefore);             // Update.begin never ran
+  CHECK(g.f.slot[0] == before);                   // rollback target byte-identical
+  CHECK_EQ(otaReqFinish(&g.r, 2, g.ops), OTA_REQ_REJECTED);
+
+  g.f.resetInProbation();                         // hostile reset inside the window
+  CHECK_EQ(g.f.running, 0);
+  CHECK_EQ(g.f.slot[g.f.running][1], 'A');        // the trusted build, never 'X'
+}
+
+// Even a correctly signed image waits: probation must end before the slot
+// it would roll back to may be touched.
+TEST(a_signed_upload_also_waits_for_confirmation) {
+  Rig g;
+  g.f.pendingVerify = true;
+  const Bytes before = g.f.slot[1];
+  CHECK(!g.part(5, withSig(image('S', 50000), "RELEASE-SIGNED")));
+  CHECK(g.r.probation);
+  CHECK(g.f.slot[1] == before);
+  g.f.pendingVerify = false;                      // confirmed
+  CHECK(g.part(6, withSig(image('S', 50000), "RELEASE-SIGNED")));
+  CHECK(!g.r.probation);
+  CHECK_EQ(otaReqFinish(&g.r, 6, g.ops), OTA_REQ_COMMITTED);
+}
+
+// A null precondition means "always allowed", for callers with no probation.
+TEST(no_precondition_means_allowed) {
+  Rig g;
+  g.ops.allowed = nullptr;
+  g.f.pendingVerify = true;
+  CHECK(g.part(9, withSig(image('S', 50000), "RELEASE-SIGNED")));
 }

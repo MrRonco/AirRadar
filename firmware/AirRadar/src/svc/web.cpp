@@ -129,7 +129,12 @@ static bool checkPassword() {
   return false;
 }
 
-static bool authed() {
+// The checks every request passes before its password is looked at, from
+// its head alone: authed() and the /update pre-auth (which runs before the
+// body, with no WebServer parse to read headers from) share them.
+// nullptr = pass; otherwise the reason, which is also the 403 text.
+static const char* headRefusal(const String& host, const String& origin, const String& sfs,
+                               const String& sfm, const String& sfd, bool isGet) {
   // Host FIRST, because the cross-origin test below cannot see the attack it
   // matters for. That test only ever proved Origin and Host AGREE — and both
   // are the requester's to choose. Under DNS rebinding a browser sends
@@ -137,40 +142,42 @@ static bool authed() {
   // waves through a page that can then read and write everything including
   // /update. Anchoring on a name we own is what makes the Origin check mean
   // something.
-  const String hostHdr = server.hasHeader("Host") ? server.header("Host") : "";
-  if (!hostAllowed(hostHdr)) {
-    Serial.printf("[web] rejected, unrecognised Host: %s\n", hostHdr.c_str());
-    server.send(403, "text/plain", "unrecognised Host");
-    return false;
+  if (!hostAllowed(host)) {
+    Serial.printf("[web] rejected, unrecognised Host: %s\n", host.c_str());
+    return "unrecognised Host";
   }
   // Fetch metadata next (review S5). The Origin test below only runs when an
   // Origin is sent, and a browser sends none on a GET -- so an <img> on any
   // page could drive GET /api/probe from the victim's browser, credentials
   // attached. Sec-Fetch-Site is browser-set and covers every method.
-  const String sfs = server.header("Sec-Fetch-Site");
-  if (!webFetchAllowed(sfs.c_str(), server.header("Sec-Fetch-Mode").c_str(),
-                       server.header("Sec-Fetch-Dest").c_str(),
-                       server.method() == HTTP_GET)) {
+  if (!webFetchAllowed(sfs.c_str(), sfm.c_str(), sfd.c_str(), isGet)) {
     Serial.printf("[web] rejected, Sec-Fetch-Site: %s\n", sfs.c_str());
-    server.send(403, "text/plain", "cross-site request rejected");
-    return false;
+    return "cross-site request rejected";
   }
   // Cross-site guard: browsers auto-attach Basic credentials, so a malicious
   // page could POST here from another origin. A browser always sends Origin
   // on cross-site POSTs — reject any Origin that isn't this device.
-  if (server.hasHeader("Origin")) {
-    String o = server.header("Origin");
-    // Exact match only. indexOf() accepted any Origin merely CONTAINING the
-    // host, so http://airradar.local.evil.com passed against airradar.local —
-    // and with no panel password set this guard is the only thing protecting
-    // /forget and /update.
-    bool sameOrigin = o.equalsIgnoreCase("http://" + hostHdr) ||
-                      o.equalsIgnoreCase("https://" + hostHdr);
-    if (o.length() && hostHdr.length() && !sameOrigin) {
-      Serial.printf("[web] cross-origin request blocked: %s\n", o.c_str());
-      server.send(403, "text/plain", "cross-origin request rejected");
-      return false;
-    }
+  // Exact match only. indexOf() accepted any Origin merely CONTAINING the
+  // host, so http://airradar.local.evil.com passed against airradar.local —
+  // and with no panel password set this guard is the only thing protecting
+  // /forget and /update.
+  const bool sameOrigin = origin.equalsIgnoreCase("http://" + host) ||
+                          origin.equalsIgnoreCase("https://" + host);
+  if (origin.length() && host.length() && !sameOrigin) {
+    Serial.printf("[web] cross-origin request blocked: %s\n", origin.c_str());
+    return "cross-origin request rejected";
+  }
+  return nullptr;
+}
+
+static bool authed() {
+  const String host = server.hasHeader("Host") ? server.header("Host") : "";
+  const char* why = headRefusal(host, server.header("Origin"), server.header("Sec-Fetch-Site"),
+                                server.header("Sec-Fetch-Mode"), server.header("Sec-Fetch-Dest"),
+                                server.method() == HTTP_GET);
+  if (why) {
+    server.send(403, "text/plain", why);
+    return false;
   }
   if (!g_set.panelPass.length()) return true;
   return checkPassword();
@@ -198,12 +205,20 @@ static const char kNoPassScreenMsg[] =
     "Refused: the panel mirror shows the map around your home, so it needs a "
     "Web & API password. Set one on the panel (Settings > Web & API password).";
 
+// R3-S3: what /api/state and the console say in place of the traffic list.
+static const char kTrafficHiddenMsg[] =
+    "Traffic is hidden until a Web & API password is set: the list of aircraft "
+    "in range shows where this radar is. Set one on the panel (Settings > "
+    "Web & API password).";
+
 static bool guard(WebRoute r) {
   sendSecurityHeaders();
   if (!authed()) return false;
   if (webRoutePolicy(r, passwordSet()) == WEB_ALLOW) return true;
   Serial.printf("[web] refused without a password: %s\n", server.uri().c_str());
-  server.send(403, "text/plain", r == WR_SCREEN ? kNoPassScreenMsg : kNoPassMsg);
+  server.send(403, "text/plain", r == WR_SCREEN       ? kNoPassScreenMsg
+                                 : r == WR_API_SELECT ? kTrafficHiddenMsg
+                                                      : kNoPassMsg);
   return false;
 }
 
@@ -489,7 +504,14 @@ static void htmlAppendSettings(String& h) {
   if (!passwordSet()) h += F(" disabled");
   h += F(" value='");
   h += htmlEscape(feedUrlShown());
-  h += F("'><label>Target labels</label><select name=lbl><option value=1");
+  h += F("'>");
+  // R3-S5: an edited copy of the redacted URL carries no credentials, so it
+  // would drop the stored ones; the feeder then answers 401 and the device
+  // falls back to the cloud. Say so where the edit happens.
+  if (passwordSet() && httpUrlHasUserinfo(g_set.feedUrl.c_str()))
+    h += F("<p class=hint>Its user:pass is stored but not shown. Saved as shown, it is "
+           "kept; to change this URL, re-enter user:pass in it.</p>");
+  h += F("<label>Target labels</label><select name=lbl><option value=1");
   if (g_set.showLabels) h += F(" selected");
   h += F(">On</option><option value=0");
   if (!g_set.showLabels) h += F(" selected");
@@ -629,7 +651,9 @@ static void htmlAppendFooter(String& h, const char* nonce) {
          "function D(km){var v=km*DK;return v.toFixed(v>=100?0:1)+' '+DU}"
          "function T(){fetch('/api/state').then(function(r){return r.json()}).then(function(d){"
          "var b='',f=d.flights||[];"
-         "if(!f.length){b='<tr><td colspan=7 class=n>no aircraft in range</td></tr>'}"
+         // R3-S3: no password, no list -- say so, never "no aircraft".
+         "if(d.traffic_hidden){b='<tr><td colspan=7 class=n>'+E(d.traffic_note)+'</td></tr>'}"
+         "else if(!f.length){b='<tr><td colspan=7 class=n>no aircraft in range</td></tr>'}"
          // B12, four faults in one template. No squawk column at all, so an
          // emergency was structurally invisible here. A blank callsign where
          // the panel falls back to hex. A JS slice(0,22) cutting operators
@@ -964,6 +988,8 @@ static void jsonFillFlight(JsonObject o, const Track& t, const WebPrivacy& pv) {
   o["dist_km"] = webDistanceShown(haversineKm(g_set.homeLat, g_set.homeLon, t.lat, t.lon), pv);
 }
 
+static void jsonFillTraffic(JsonDocument& doc, const WebPrivacy& pv);
+
 static void handleApiState() {
   if (!guard(WR_API_STATE)) return;
   DynamicJsonDocument doc(kStateDocBytes);
@@ -998,6 +1024,21 @@ static void handleApiState() {
   jiss["valid"] = iss.valid;
   jiss["lat"] = iss.lat;
   jiss["lon"] = iss.lon;
+  // R3-S3: counts above, and no per-aircraft field below, without a password.
+  if (!pv.traffic) {
+    doc["traffic_hidden"] = true;
+    doc["traffic_note"] = kTrafficHiddenMsg;
+  } else {
+    jsonFillTraffic(doc, pv);
+  }
+  String out;
+  out.reserve(kStateOutReserve);
+  serializeJson(doc, out);
+  server.send(200, "application/json", out);
+}
+
+// The per-aircraft half of /api/state: only ever with a password (R3-S3).
+static void jsonFillTraffic(JsonDocument& doc, const WebPrivacy& pv) {
   Track* near = tracksNearest();
   if (near) {
     JsonObject jn = doc.createNestedObject("nearest");
@@ -1013,10 +1054,6 @@ static void handleApiState() {
   JsonArray fl = doc.createNestedArray("flights");
   for (int i = 0; i < g_orderN; i++)
     jsonFillFlight(fl.createNestedObject(), g_tracks[g_orderIdx[i]], pv);
-  String out;
-  out.reserve(kStateOutReserve);
-  serializeJson(doc, out);
-  server.send(200, "application/json", out);
 }
 
 static void handleApiConfigGet() {
@@ -1176,6 +1213,7 @@ static void handleApiConfigPost() {
   if (!guard(WR_API_CONFIG_POST)) return;
   // Field by field: the route stays open for the settings /save already
   // exposes, but nothing that moves the device or its login (S1).
+  bool applies = false;
   for (int i = 0; i < server.args(); i++) {
     const String k = server.argName(i);
     // The redacted feed GET served, posted back unchanged, is not a change
@@ -1183,6 +1221,7 @@ static void handleApiConfigPost() {
     if (k.equalsIgnoreCase("feed") &&
         feedUrlDecide(g_set.feedUrl.c_str(), server.arg(i).c_str()) == FEED_URL_KEEP)
       continue;
+    if (webConfigKeyApplies(k.c_str())) applies = true;
     if (webFieldPolicy(k.c_str(), passwordSet()) != WEB_ALLOW) {
       server.send(403, "application/json",
                   String(F("{\"ok\":false,\"err\":\"")) + k +
@@ -1195,6 +1234,12 @@ static void handleApiConfigPost() {
     Serial.printf("[web] /api/config rejected: %s\n", err.c_str());
     server.send(400, "application/json",
                 String(F("{\"ok\":false,\"err\":\"")) + err + F("\"}"));
+    return;
+  }
+  // R3-S6: a request that names no setting changes nothing, so it neither
+  // waits on the write limiter nor holds it shut for the owner.
+  if (!applies) {
+    server.send(200, "application/json", F("{\"ok\":true}"));
     return;
   }
   // R2-S3. lat, lon and rng are what make apiCfgApply() refetch the map.
@@ -1461,48 +1506,100 @@ static void handleMetrics() {
 // ============================================================
 //  /update — signed OTA firmware upload (svc/ota.cpp, app slot)
 // ============================================================
-// R2-S1. One request, one file part, one commit -- and the commit happens
-// HERE, in the done handler, after the parse completed: never at a part's
-// END. Committing at END let a second part rewrite the slot that the first
-// part had just selected for boot. logic/ota_upload.cpp holds the state;
-// the server's request serial ties every callback to its own request.
-static void handleUpdateUpload() {
-  HTTPUpload& up = server.upload();
-  const uint32_t serial = server.requestSerial();
-  if (up.status == UPLOAD_FILE_START) {
-    // The refusal is sent from INSIDE the multipart parse, then the socket is
-    // closed so the parser stops reading: otherwise an unauthorised client
-    // still streams megabytes through loop() before anyone says no.
-    if (!guard(WR_UPDATE)) { server.client().stop(); return; }
-    Serial.printf("[web] OTA part start: %s\n", up.filename.c_str());
-    if (!otaUploadPartStart(serial)) {
-      server.send(400, "text/plain", String(F("Update refused: ")) + otaUploadError());
-      server.client().stop();
+// R2-S1. One request, one file part, one commit -- and the commit happens in
+// uploadFinish, after the whole body parsed: never at a part's END.
+// Committing at END let a second part rewrite the slot that the first part
+// had just selected for boot. logic/ota_upload.cpp holds the state; the
+// server's request serial ties every callback to its own request.
+//
+// R3-S7: none of this goes through WebServer any more. GatedWebServer reads
+// the body with logic/multipart under deadlines and calls these hooks; the
+// stock _parseForm could hold loop() for ever on a malformed body.
+static const char* s_upRefusal = "";   // why uploadPartStart said no
+
+// Decided on the peeked head of POST /update, before a byte of the body is
+// read: the same head checks as authed(), then the password, then probation.
+static int uploadPreAuth(uint32_t ip, const char* head, const ReqGateResult& r) {
+  auto span = [head](ReqSpan sp) { return String(head + sp.off, sp.len); };
+  if (headRefusal(span(r.host), span(r.origin), span(r.fetchSite), span(r.fetchMode),
+                  span(r.fetchDest), false))
+    return 403;
+  if (webRoutePolicy(WR_UPDATE, passwordSet()) != WEB_ALLOW) return 403;   // S1 policy
+  const char* auth = r.authLen ? head + r.authOff : "";
+  const uint32_t now = millis();
+  if (authThrottleBlocked(&s_authThrottle, ip, now, kAuthLimits, nullptr)) return 429;
+  if (basicAuthMatches(auth, r.authLen, "admin", g_set.panelPass.c_str())) {
+    authThrottleSuccess(&s_authThrottle, ip);
+    // R3-S2: decided from the head, before a byte of the body is written.
+    if (!otaUploadAllowed()) {
+      Serial.println("[ota] upload refused: previous image not yet confirmed");
+      return 409;
     }
-  } else if (up.status == UPLOAD_FILE_WRITE) {
-    otaUploadPartWrite(serial, up.buf, up.currentSize);   // failures latch; Finish reports
-  } else if (up.status == UPLOAD_FILE_END) {
-    otaUploadPartEnd(serial);                             // frames + verifies, never commits
-  } else if (up.status == UPLOAD_FILE_ABORTED) {
-    otaUploadPartAborted(serial);
-    Serial.println("[web] OTA aborted by client");
+    return 0;
+  }
+  if (r.authLen)
+    authThrottleFail(&s_authThrottle, ip, now, kAuthLimits,
+                     authCredHash(auth, r.authLen, s_credKey));
+  return 401;
+}
+
+static bool uploadPartStart(uint32_t serial, bool isFile) {
+  if (!isFile) {
+    s_upRefusal = "expected one firmware file, got a form field";
+    return false;
+  }
+  Serial.println("[web] OTA part start");
+  if (otaUploadPartStart(serial)) return true;
+  s_upRefusal = otaUploadError();
+  return false;
+}
+
+static void uploadPartData(uint32_t serial, const uint8_t* p, size_t n) {
+  otaUploadPartWrite(serial, p, n);
+}
+
+static void uploadPartEnd(uint32_t serial) { otaUploadPartEnd(serial); }  // never commits
+
+// The body did not arrive whole: abort whatever part began, change nothing.
+static int uploadCutShort(uint32_t serial, MpDriveResult res, const char* detail, String* body) {
+  otaUploadPartAborted(serial);                 // a no-op if no part began
+  *body = F("Update refused, nothing was changed: ");
+  switch (res) {
+    case MPD_STOPPED:
+      *body += s_upRefusal;
+      return otaUploadAllowed() ? 400 : 409;
+    case MPD_IDLE:
+      *body += F("the upload stalled");
+      return 408;
+    case MPD_TOTAL:
+      *body += F("the upload took too long");
+      return 408;
+    default:
+      *body += F("malformed upload (");
+      *body += detail;
+      *body += ')';
+      return 400;
   }
 }
 
-static void handleUpdateDone() {
-  if (!guard(WR_UPDATE)) return;
-  const OtaReqResult r = otaUploadFinish(server.requestSerial());
+static int uploadFinish(uint32_t serial, MpDriveResult res, const char* detail, String* body,
+                        bool* reboot) {
+  if (res != MPD_OK) return uploadCutShort(serial, res, detail, body);
+  const OtaReqResult r = otaUploadFinish(serial);
   if (!webUpdateShouldReboot(r != OTA_REQ_NONE, r == OTA_REQ_COMMITTED)) {
     if (r == OTA_REQ_NONE) {
-      server.send(400, "text/plain", "No firmware received - nothing was changed.");
-    } else {
-      server.send(500, "text/plain",
-                  String(F("Update failed, still running " AR_VERSION ": ")) +
-                  otaUploadError());
+      *body = F("No firmware received - nothing was changed.");
+      return 400;
     }
-    return;
+    *body = String(F("Update failed, still running " AR_VERSION ": ")) + otaUploadError();
+    return 500;
   }
-  server.send(200, "text/plain", "OK, rebooting");
+  *body = F("OK, rebooting");
+  *reboot = true;
+  return 200;
+}
+
+static void uploadReboot() {
   delay(kRebootDelayMs);
   ESP.restart();
 }
@@ -1543,27 +1640,14 @@ static void handleNotFound() {
   server.send(404, "text/plain", "Not found");
 }
 
-// Decided on the peeked head of POST /update, before the multipart parser
-// reads a byte of the body: without it an unauthenticated client could still
-// stream megabytes through loop() before the upload callback said no.
-static int uploadPreAuth(uint32_t ip, const char* auth, size_t len) {
-  if (!passwordSet()) return 403;                       // S1 policy
-  const uint32_t now = millis();
-  if (authThrottleBlocked(&s_authThrottle, ip, now, kAuthLimits, nullptr)) return 429;
-  if (basicAuthMatches(auth, len, "admin", g_set.panelPass.c_str())) {
-    authThrottleSuccess(&s_authThrottle, ip);
-    return 0;
-  }
-  if (len) authThrottleFail(&s_authThrottle, ip, now, kAuthLimits, authCredHash(auth, len, s_credKey));
-  return 401;
-}
-
 void webBegin() {
   if (s_serverUp) return;
   authThrottleInit(&s_authThrottle);
   s_credKey = ((uint64_t)esp_random() << 32) | esp_random();
   writeLimitInit(&s_writeLimit);
-  server.setUploadAuth(uploadPreAuth);
+  static const GatedWebServer::UploadHooks kUpload = {
+      uploadPreAuth, uploadPartStart, uploadPartData, uploadPartEnd, uploadFinish, uploadReboot};
+  server.setUploadHooks(kUpload);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);
   server.on("/wifi", HTTP_POST, handleWifi);
@@ -1582,7 +1666,7 @@ void webBegin() {
   server.on("/api/probe", HTTP_POST, handleApiProbe);
   server.on("/api/probe", HTTP_GET, handleApiProbeGet);
   server.on("/api/select", HTTP_POST, handleApiSelect);
-  server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
+  // POST /update is served by the gate itself (setUploadHooks above, R3-S7).
   server.onNotFound(handleNotFound);
   // WebServer only retains headers we explicitly collect (for the CSRF guard).
   static const char* kHdrs[] = {"Origin", "Host", "Sec-Fetch-Site", "Sec-Fetch-Mode",

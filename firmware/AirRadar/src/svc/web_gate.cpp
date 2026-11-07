@@ -16,11 +16,17 @@ static const char* reasonOf(int status) {
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
     case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
     case 408: return "Request Timeout";
+    case 409: return "Conflict";
+    case 411: return "Length Required";
     case 413: return "Content Too Large";
     case 414: return "URI Too Long";
+    case 415: return "Unsupported Media Type";
     case 429: return "Too Many Requests";
     case 431: return "Request Header Fields Too Large";
+    case 500: return "Internal Server Error";
     case 501: return "Not Implemented";
     default:  return "Error";
   }
@@ -78,10 +84,11 @@ bool GatedWebServer::inspect(Slot& s) {
   ReqGateResult r = reqGateInspect(_peek, (size_t)n, (size_t)avail,
                                    millis() - s.t0, kLimits);
   if (r.verdict == RG_WAIT) return false;
-  if (r.verdict == RG_PASS && r.upload && _uploadAuth) {
-    const int st = _uploadAuth(clientKey(s.c.remoteIP()), r.authLen ? _peek + r.authOff : "",
-                               r.authLen);
-    if (st) { r.verdict = RG_REJECT; r.status = st; }
+  if (r.verdict == RG_PASS && r.upload) {
+    const int st = _upload.auth ? _upload.auth(clientKey(s.c.remoteIP()), _peek, r) : 404;
+    if (st) { refuse(s, st); return false; }
+    serveUpload(s, r);                         // never reaches the stock parser (R3-S7)
+    return false;
   }
   if (r.verdict == RG_REJECT) { refuse(s, r.status); return false; }
 
@@ -94,22 +101,105 @@ bool GatedWebServer::inspect(Slot& s) {
   return true;
 }
 
-// A short, complete response straight onto the socket. It fits the empty send
-// buffer of a fresh connection, so the write does not wait on the client.
-void GatedWebServer::refuse(Slot& s, int status) {
-  char msg[384];
-  const char* body = reasonOf(status);
+// A short, complete response straight onto the socket. Nothing has been sent
+// on it yet, so this fits the empty send buffer and does not wait on the
+// client. `body` is capped to keep it that way.
+static void writeShort(NetworkClient& c, int status, const char* body) {
+  char msg[640];
   snprintf(msg, sizeof(msg),
            "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nConnection: close\r\n"
            "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n"
-           "Referrer-Policy: no-referrer\r\n%sContent-Length: %u\r\n\r\n%s\n",
-           status, body,
+           "Referrer-Policy: no-referrer\r\n%sContent-Length: %u\r\n\r\n%.320s\n",
+           status, reasonOf(status),
            status == 401 ? "WWW-Authenticate: Basic realm=\"Login Required\"\r\n" : "",
-           (unsigned)strlen(body) + 1, body);
-  s.c.write((const uint8_t*)msg, strlen(msg));
+           (unsigned)(strnlen(body, 320) + 1), body);
+  c.write((const uint8_t*)msg, strlen(msg));
+}
+
+void GatedWebServer::refuse(Slot& s, int status) {
+  // 409 is the one refusal a person acts on, so it says what to do (R3-S2).
+  writeShort(s.c, status, status == 409
+      ? "Conflict: the newly installed firmware is not confirmed yet. Retry in a minute."
+      : reasonOf(status));
   Serial.printf("[web] gate refused %d after %lu ms\n", status,
                 (unsigned long)(millis() - s.t0));
   drop(s);
+}
+
+// --- POST /update (review R3-S7) ----------------------------------------------
+
+struct UpCtx {
+  const GatedWebServer::UploadHooks* h;
+  uint32_t serial;
+};
+static bool upStart(void* c, bool isFile) {
+  const UpCtx* u = static_cast<const UpCtx*>(c);
+  return u->h->partStart(u->serial, isFile);
+}
+static bool upData(void* c, const uint8_t* p, size_t n) {
+  const UpCtx* u = static_cast<const UpCtx*>(c);
+  u->h->data(u->serial, p, n);                 // failures latch; finish reports them
+  return true;
+}
+static void upEnd(void* c) {
+  const UpCtx* u = static_cast<const UpCtx*>(c);
+  u->h->partEnd(u->serial);
+}
+
+static int sockRecv(void* ctx, uint8_t* p, size_t cap) {
+  const int fd = *static_cast<const int*>(ctx);
+  const ssize_t r = lwip_recv(fd, p, cap, MSG_DONTWAIT);
+  if (r > 0) return (int)r;
+  if (r == 0) return -1;                       // orderly close
+  return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
+}
+
+static void sockWaitRead(void* ctx, uint32_t ms) {
+  const int fd = *static_cast<const int*>(ctx);
+  fd_set set;
+  FD_ZERO(&set);
+  FD_SET(fd, &set);
+  struct timeval tv = {(time_t)(ms / 1000), (suseconds_t)((ms % 1000) * 1000)};
+  lwip_select(fd + 1, &set, nullptr, nullptr, &tv);
+}
+
+static uint32_t upNow(void*) { return millis(); }
+
+// The head is authorised. Consume it (it is already queued: the peek saw it
+// whole), then read the body under deadlines. This holds loop() for the
+// upload, as the stock parser did, but now for at most AR_WEB_UPLOAD_TOTAL_MS.
+void GatedWebServer::serveUpload(Slot& s, const ReqGateResult& r) {
+  if (!_up) _up = (UploadMem*)heap_caps_malloc(sizeof(UploadMem), MALLOC_CAP_SPIRAM);
+  if (!_up || !_upload.partStart || !_upload.data || !_upload.partEnd || !_upload.finish) {
+    refuse(s, 500);
+    return;
+  }
+  // mpInit copies the boundary out of _peek before the recv below reuses it.
+  int fd = s.c.fd();
+  if (fd < 0 || !mpInit(&_up->scan, _peek + r.boundary.off, r.boundary.len) ||
+      lwip_recv(fd, _peek, r.headLen, MSG_DONTWAIT) != (ssize_t)r.headLen) {
+    refuse(s, 400);
+    return;
+  }
+  if (++_reqSerial == 0) _reqSerial = 1;
+  const uint32_t t0 = millis();
+  UpCtx ctx = {&_upload, _reqSerial};
+  const MpSink sink = {&ctx, upStart, upData, upEnd};
+  const MpRecvOps io = {&fd, sockRecv, sockWaitRead, upNow};
+  const MpDriveLimits lim = {AR_WEB_UPLOAD_TOTAL_MS, AR_WEB_UPLOAD_IDLE_MS,
+                             AR_WEB_UPLOAD_SLICE_MS};
+  const MpDriveResult res =
+      mpDrive(&_up->scan, sink, io, r.contentLength, lim, _up->buf, sizeof(_up->buf));
+  const char* detail = res == MPD_MALFORMED && _up->scan.err ? _up->scan.err
+                                                             : mpDriveResultName(res);
+  Serial.printf("[web] upload %s after %lu ms (%s)\n", mpDriveResultName(res),
+                (unsigned long)(millis() - t0), detail);
+  String body;
+  bool reboot = false;
+  const int status = _upload.finish(_reqSerial, res, detail, &body, &reboot);
+  if (res != MPD_CLOSED) writeShort(s.c, status, body.c_str());
+  drop(s);
+  if (reboot && _upload.reboot) _upload.reboot();
 }
 
 uint32_t GatedWebServer::clientKey(const IPAddress& a) {

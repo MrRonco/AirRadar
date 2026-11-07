@@ -3,12 +3,15 @@
 // req_gate.cpp — see req_gate.h. Reads only within [peek, peek+n); never
 // assumes a terminator.
 #include "req_gate.h"
+#include "multipart.h"
 #include <stdint.h>
 #include <string.h>
 #include <strings.h>
 
 static ReqGateResult verdict(ReqGateVerdict v, int status) {
-  ReqGateResult r = {v, status, 0, 0, false, 0, 0};
+  ReqGateResult r = {};
+  r.verdict = v;
+  r.status = status;
   return r;
 }
 
@@ -26,6 +29,35 @@ static bool isBodyMethod(const char* m, size_t len) {
 
 static bool nameIs(const char* p, size_t len, const char* name) {
   return strlen(name) == len && !strncasecmp(p, name, len);
+}
+
+// A Content-Type value the stock parser would hand to _parseForm. The core
+// tests "multipart/" case-sensitively; this matches any case, the stricter
+// reading (review R3-S1).
+static bool isMultipart(const char* v, size_t len) {
+  static const char kMp[] = "multipart/";
+  return len >= sizeof(kMp) - 1 && !strncasecmp(v, kMp, sizeof(kMp) - 1);
+}
+
+// Host, Origin and the Sec-Fetch-* trio: the first copy is kept, and the
+// return value counts a repeat (1) so the upload route can refuse it.
+static unsigned noteSpan(const char* line, size_t nameLen, size_t off, size_t len,
+                         ReqGateResult* r) {
+  static const struct { const char* name; ReqSpan ReqGateResult::*field; } kSpans[] = {
+      {"Host", &ReqGateResult::host},
+      {"Origin", &ReqGateResult::origin},
+      {"Sec-Fetch-Site", &ReqGateResult::fetchSite},
+      {"Sec-Fetch-Mode", &ReqGateResult::fetchMode},
+      {"Sec-Fetch-Dest", &ReqGateResult::fetchDest},
+  };
+  for (const auto& k : kSpans) {
+    if (!nameIs(line, nameLen, k.name)) continue;
+    ReqSpan& s = r->*k.field;
+    if (s.off) return 1;
+    s = {off, len};
+    return 0;
+  }
+  return 0;
 }
 
 // Request line: METHOD SP /target SP HTTP/x.y. Sets the method and the path
@@ -103,7 +135,11 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
   ReqGateResult r = verdict(RG_PASS, 0);
   r.headLen = headLen;
   bool haveLen = false;
+  bool multipart = false;
   unsigned count = 0;
+  unsigned repeats = 0;         // a second copy of a header the upload pre-auth reads
+  unsigned types = 0;
+  ReqSpan type = {0, 0};
   size_t pos = (size_t)le + 2;
   while (pos + 2 <= headLen - 2) {
     const long e = findCrlf(peek, pos, headLen);
@@ -126,9 +162,16 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
       r.contentLength = v;
     } else if (nameIs(line, nameLen, "Transfer-Encoding")) {
       return verdict(RG_REJECT, 501);                 // WebServer cannot read chunked bodies
+    } else if (nameIs(line, nameLen, "Content-Type")) {
+      // Any of them: with two, the core keeps the last, so none may be multipart.
+      if (isMultipart(val, valLen)) multipart = true;
+      if (!types++) type = {(size_t)(val - peek), valLen};
     } else if (nameIs(line, nameLen, "Authorization")) {
+      if (r.authOff) repeats++;
       r.authOff = (size_t)(val - peek);
       r.authLen = valLen;
+    } else {
+      repeats += noteSpan(line, nameLen, (size_t)(val - peek), valLen, &r);
     }
     pos = (size_t)e + 2;
   }
@@ -138,11 +181,24 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
   const size_t upLen = strlen(lim.uploadPath);
   r.upload = pathLen == upLen && !memcmp(path, lim.uploadPath, upLen);
   if (r.upload) {
-    // The OTA body streams through the multipart parser; the server checks
-    // the credentials in this head before letting it start (web_gate.cpp).
+    // R3-S7: the body is read by logic/multipart under deadlines, after the
+    // pre-auth has passed this head (web_gate.cpp), never by _parseForm.
+    if (mLen != 4 || memcmp(peek, "POST", 4)) return verdict(RG_REJECT, 405);
+    if (!haveLen) return verdict(RG_REJECT, 411);
     if (r.contentLength > lim.uploadMax) return verdict(RG_REJECT, 413);
+    if (repeats || types > 1) return verdict(RG_REJECT, 400);
+    const char* tv = peek + type.off;
+    if (!types || !mpIsFormData(tv, type.len)) return verdict(RG_REJECT, 415);
+    size_t bOff = 0, bLen = 0;
+    if (!mpBoundaryOf(tv, type.len, &bOff, &bLen) || !mpBoundaryValid(tv + bOff, bLen))
+      return verdict(RG_REJECT, 400);
+    r.boundary = {type.off + bOff, bLen};
     return r;
   }
+  // R3-S1: _parseForm runs before any handler or guard() and can wait 5 s per
+  // read, forever, on a body it does not understand. Only /update takes one,
+  // and that route's head is authenticated before its body is read.
+  if (multipart) return verdict(RG_REJECT, 415);
   if (r.contentLength > lim.bodyMax) return verdict(RG_REJECT, 413);
   if (avail >= headLen + r.contentLength) return r;
   return late ? verdict(RG_REJECT, 408) : verdict(RG_WAIT, 0);

@@ -312,6 +312,15 @@
 #define AR_WEB_SEND_BUDGET_MS   1500
 #define AR_WEB_BMP_BUDGET_MS    (10UL * 1000UL)
 #define AR_WEB_SEND_SLICE_MS      20
+// /update body (svc/web_gate.cpp, logic/multipart, review R3-S7). The stock
+// multipart parser could hold loop() for ever on a malformed body; ours stops
+// after IDLE without a byte or TOTAL overall, whichever comes first. TOTAL
+// still allows a full 3 MB slot at ~26 KB/s; a LAN upload of today's 1.7 MB
+// image takes well under 20 s. CHUNK is the PSRAM read buffer.
+#define AR_WEB_UPLOAD_IDLE_MS   5000    // = the core's HTTP_MAX_POST_WAIT
+#define AR_WEB_UPLOAD_TOTAL_MS  (120UL * 1000UL)
+#define AR_WEB_UPLOAD_SLICE_MS    50
+#define AR_WEB_UPLOAD_CHUNK     4096
 
 // --- security review 2026-11 (WP-B) ---
 // Largest airline logo PNG we will hand to the decoder. The pack ships 90x90;

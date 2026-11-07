@@ -185,19 +185,26 @@ reached the console first could set one and lock you out. After that it can also
 changed from the console. It must be **8–64 printable ASCII characters**. A shorter
 password set before v7.3.0 keeps working; it just cannot be set again.
 
-Without a password, the read-only routes, `/save` (location, labels, units and
-clock) and `/api/select` stay open on your LAN, as they always have, but they do
-not give away where the panel is: `/api/state` and `/api/config` leave out the
-home `lat`/`lon`, distances are rounded to whole kilometres, the nearest aircraft
-has no bearing, the console's location fields are blank (left blank, they keep the
-stored values), and `/screen.bmp`, which shows the map around home, answers 403.
+Without a password, the read-only routes and `/save` (location, labels, units and
+clock) stay open on your LAN, but they do not give away where the panel is.
+`/api/state` and `/api/config` leave out the home `lat`/`lon`, and the console's
+location fields are blank (left blank, they keep the stored values). **The traffic
+list is hidden too**: aircraft in range, with their positions, would put home inside
+the radar's range circle. `/api/state` carries the counts (`in_range`, `heard`,
+`coasting`, `in_range_total`) with `traffic_hidden: true` and a note in place of the
+`flights`, `nearest` and `selected` fields, the console's traffic table shows that
+note, and `/api/select`, which would confirm whether a given aircraft is in range,
+answers 403. `/screen.bmp`, which shows the map around home, answers 403 as well.
 Once a password is set, whoever supplies it gets everything at full precision.
 MQTT is not affected.
 
 **Unauthenticated settings changes are spaced out.** Without a password, `/save` and
 `POST /api/config` accept a change at most every 3 s, and a change of home position
 (which refetches the map and writes it to flash) at most once a minute; sooner answers
-**429** with `Retry-After`. With a password there is no limit.
+**429** with `Retry-After`. The limit is for the whole device, not per address, so
+anyone on your LAN who keeps changing settings delays your own changes too; a
+`POST /api/config` that names no setting is answered without counting. With a
+password there is no limit.
 
 **Failed logins back off.** After 5 wrong passwords from one address, the console
 answers **429** with `Retry-After`. The lockout starts at 30 s, doubles with each
@@ -208,8 +215,11 @@ change cannot lock its own machine out. The touchscreen is never locked out.
 **Requests are bounded,** so a slow or oversized request cannot hold up the display.
 The request line is at most 1,024 bytes, the head at most 1,436 bytes (one TCP
 segment) with up to 32 headers, and a body at most 4 KB (except `/update`). Chunked
-encoding is not accepted, and a request has 2 s to arrive. Anything else is refused
-with 400, 408, 413, 414, 431 or 501. Responses are bounded the same way: a client
+encoding is not accepted, a `multipart/*` body only on `/update`, and a request has
+2 s to arrive. `/update` takes only a `POST` with a `Content-Length` and a
+`multipart/form-data` boundary, and its body may pause at most 5 s and take at most
+2 minutes in all. Anything else is refused with 400, 405, 408, 411, 413, 414, 415, 431
+or 501. Responses are bounded the same way: a client
 that reads slowly or not at all gets 1.5 s to take the whole response, and is then
 cut off. `/screen.bmp` (1.15 MB) gets 10 s.
 
@@ -222,11 +232,11 @@ from the feed or the route lookup is escaped.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/state` | Full track list + device state as JSON |
+| `GET /api/state` | Device state and counts as JSON, plus the full track list (`flights`, `nearest`, `selected`) once a password is set |
 | `GET` / `POST /api/config` | Read or write every setting. Booleans must be `1`/`0`/`true`/`false`/`on`/`off`; anything else is a 400. Secrets are never served: `mqtturi` and `feed` come back without their `user:pass`, and posting that redacted value back keeps the stored credentials |
 | `GET /metrics` | Prometheus format, including `heap_free` / `heap_min` / `heap_largest` and the series below |
 | `GET /screen.bmp` | The live 800×480 framebuffer as a BMP. Needs a password: it shows the map around home |
-| `POST /api/select` | Pin an aircraft on the panel by ICAO hex |
+| `POST /api/select` | Pin an aircraft on the panel by ICAO hex. Needs a password, like the track list |
 | `POST /api/probe` | Device-side fetch test — settles "is it my firewall or your firmware?" POST only; a GET answers 405 |
 | `GET /api/stalls` | Per-stage loop timing, flushed pixels and their bounding box |
 | `GET /api/heapwalk` | Live heap blocks *with their contents*. **Bench builds only**: compiled in only when `AR_DIAG` is defined, never in a release |
@@ -255,7 +265,7 @@ The reason labels are fixed firmware tokens, never upstream text.
 history:
 
 ```bash
-curl -s -u admin http://airradar.local/api/state | jq '.tracks[0]'
+curl -s -u admin http://airradar.local/api/state | jq '.flights[0]'
 curl -u admin --data-urlencode url=http://<your-pi>:8080/data/aircraft.json \
      http://airradar.local/api/probe
 curl -u admin -F "update=@airradar-ota.bin" http://airradar.local/update
@@ -399,6 +409,10 @@ it otherwise, and the failure mode is a confusing wall of missing-symbol errors.
    ([why](#access-and-the-web--api-password)).
 4. Set your **Feeder URL** (`http://<your-pi>:8080/data/aircraft.json`), either on the
    panel (Settings → NETWORK) or in the console at `http://airradar.local/`.
+   A feeder behind Basic auth takes `http://user:pass@<your-pi>:8080/...`. The
+   console, the API and the logs never show that `user:pass`, so to change such a
+   URL in the console, type the credentials into it again. Only the `user:pass`
+   part is hidden: a key in the query string (`?key=...`) is shown as stored.
 
 That is the whole setup. Everything else has a working default.
 
@@ -417,9 +431,11 @@ image. The plain `.bin` that `arduino-cli` builds is unsigned and is refused, an
 anything signed with another key or cut short in transit. A refused upload answers
 **500** with the reason (for example *image is not signed* or *signature does not match
 the release key*), and the device keeps running the version it had: no reboot, nothing
-changed. One request carries exactly one file: a request with a second file part is
-refused as a whole (**400**, nothing installed). Updating also needs a Web & API
-password; with none set, `/update` answers 403.
+changed. One request carries exactly one file and nothing else: a request with a
+second file part, or with a plain form field, is refused as a whole (**400**, nothing
+installed). An upload that stalls for 5 s, or takes more than 2 minutes, is refused
+with **408** and also changes nothing. Updating also needs a Web & API password; with
+none set, `/update` answers 403.
 
 A good upload answers *OK, rebooting*, and the panel restarts on the new version. That
 version is **on probation** until it has proved it runs: the display has come up, the
@@ -428,7 +444,10 @@ passed without Wi-Fi). If it crashes or resets before then, the next boot goes b
 to the previous version on its own. One side effect: a reboot you cause inside that
 window, such as saving Wi-Fi settings seconds after an update, also counts as a
 failure and returns you to the previous version. Upload again and wait a minute
-before changing settings. Images flashed over USB are never on probation.
+before changing settings. Images flashed over USB are never on probation. **No new
+upload is accepted during probation:** `/update` answers **409** (*not confirmed yet,
+retry in a minute*) until the running version is confirmed, because the upload would
+overwrite the very version a reset inside the window returns to.
 
 **Coming from v7.2.6 or earlier:** older versions accept any image, and they ignore
 the signature block on a signed one, so v7.3.0's `airradar-ota.bin` installs on them

@@ -244,11 +244,32 @@ TEST(feed_url_redaction) {
   CHECK(!strstr(tiny, "u:p"));
 }
 
+// R3-S5. HTTPClient::beginInternal ends the authority at the first '/' only
+// and takes everything before the first '@' in it as credentials. The
+// redaction ended it at '?' or '#' as well, so a password holding either was
+// SENT as credentials and SHOWN verbatim. Redact what the consumer sends.
+TEST(feed_url_redaction_ends_the_authority_where_httpclient_does) {
+  char out[AR_URL_MAX + 1];
+  httpUrlRedact("http://u:p?x@h/x", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("http://h/x"));
+  httpUrlRedact("http://u:p#x@h/x", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("http://h/x"));
+  // With no '/' at all the whole rest is authority to HTTPClient, '?' or not.
+  httpUrlRedact("http://h?to=a@b", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("http://b"));
+  // The console's "re-enter user:pass" hint shows exactly when this hides some.
+  CHECK(httpUrlHasUserinfo("http://u:p@h/x"));
+  CHECK(httpUrlHasUserinfo("http://u:p?x@h/x"));
+  CHECK(!httpUrlHasUserinfo("http://h/x?to=a@b"));
+  CHECK(!httpUrlHasUserinfo("http://h:8080"));
+  CHECK(!httpUrlHasUserinfo(""));
+  CHECK(!httpUrlHasUserinfo(nullptr));
+}
+
 TEST(feed_url_decision_keeps_credentials) {
   const char* stored = "http://u:p@feeder.example:8080/data/aircraft.json";
   CHECK_EQ(feedUrlDecide(stored, "http://feeder.example:8080/data/aircraft.json"), FEED_URL_KEEP);
   CHECK_EQ(feedUrlDecide(stored, " http://feeder.example:8080/data/aircraft.json "), FEED_URL_KEEP);
-  CHECK_EQ(feedUrlDecide(stored, stored), FEED_URL_KEEP);
   CHECK_EQ(feedUrlDecide(stored, "http://other:8080/data/aircraft.json"), FEED_URL_SET);
   CHECK_EQ(feedUrlDecide(stored, "http://x:y@feeder.example:8080/data/aircraft.json"), FEED_URL_SET);
   CHECK_EQ(feedUrlDecide(stored, ""), FEED_URL_INVALID);
@@ -256,6 +277,19 @@ TEST(feed_url_decision_keeps_credentials) {
   CHECK_EQ(feedUrlDecide("http://h/a", "http://h/a"), FEED_URL_KEEP);
   CHECK_EQ(feedUrlDecide(nullptr, "http://h/a"), FEED_URL_SET);
   CHECK_EQ(feedUrlDecide(stored, nullptr), FEED_URL_INVALID);
+}
+
+// R3-S4. Only the redacted echo may mean KEEP. An exact match WITH the
+// credentials used to keep too, and since KEEP and SET answer differently
+// without a password (303 against 403, unthrottled), the console was an
+// oracle for the feeder's user:pass. A submission carrying credentials is a
+// change like any other, right or wrong, so both answers must be the same.
+TEST(feed_url_exact_credentials_are_not_an_oracle) {
+  const char* stored = "http://u:p@h/x";
+  CHECK_EQ(feedUrlDecide(stored, "http://u:p@h/x"), feedUrlDecide(stored, "http://u:q@h/x"));
+  CHECK_EQ(feedUrlDecide(stored, "http://u:p@h/x"), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecide(stored, " http://u:p@h/x "), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecide(stored, "http://h/x"), FEED_URL_KEEP);    // the echo still keeps
 }
 
 // --- review R2-S11: the touchscreen path ------------------------------------

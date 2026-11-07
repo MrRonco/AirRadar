@@ -13,7 +13,7 @@ TEST(dangerous_routes_refused_without_password) {
 }
 
 TEST(read_only_and_save_routes_unchanged) {
-  const WebRoute allow[] = {WR_ROOT, WR_SAVE, WR_API_SELECT, WR_API_STATE,
+  const WebRoute allow[] = {WR_ROOT, WR_SAVE, WR_API_STATE,
                             WR_API_CONFIG_GET, WR_API_CONFIG_POST,
                             WR_METRICS, WR_STALLS, WR_NOT_FOUND};
   for (WebRoute r : allow) {
@@ -113,4 +113,36 @@ TEST(full_precision_once_a_password_is_set) {
   CHECK(p.exactDistance);
   CHECK(p.bearing);
   CHECK_EQ(webDistanceShown(23.04, p), 23.04);
+}
+
+// R3-S3, owner decision 2026-11-07: with no password the web serves no
+// aircraft list. Rounding distances (R2-S6) was not enough: the list itself,
+// with positions, is the in-range set, and with the receiver's range it puts
+// the house inside a circle. Counts stay; every per-aircraft field goes, and
+// so does /api/select, whose 200-or-404 answers "is this hex in range?".
+TEST(traffic_hidden_without_password) {
+  CHECK(!webPrivacyFor(false).traffic);
+  CHECK(webPrivacyFor(true).traffic);
+  CHECK_EQ(webRoutePolicy(WR_API_SELECT, false), WEB_DENY_NO_PASSWORD);
+  CHECK_EQ(webRoutePolicy(WR_API_SELECT, true), WEB_ALLOW);
+  // The aggregate views stay open: the console's counters and /metrics.
+  CHECK_EQ(webRoutePolicy(WR_API_STATE, false), WEB_ALLOW);
+  CHECK_EQ(webRoutePolicy(WR_METRICS, false), WEB_ALLOW);
+}
+
+// R3-S6 (partial, cheap). The write limiter is global, so one accepted write
+// every 3 s from anyone keeps the owner's passwordless console at 429 -- and
+// an /api/config POST carrying no setting at all was accepted AND counted.
+// Only a request that names a setting apiCfgApply acts on is a write; the
+// rest are answered without touching the limiter. Names are exact, as
+// WebServer::hasArg is.
+TEST(config_post_counts_as_a_write_only_with_a_setting) {
+  const char* apply[] = {"lat", "lon", "rng", "feed", "lbl", "wxen", "units", "clk24",
+                         "issen", "logoen", "mapen", "tz", "mqtten", "mqtturi", "fcls",
+                         "faltlo", "falthi", "watch"};
+  for (const char* k : apply) CHECK(webConfigKeyApplies(k));
+  const char* inert[] = {"", "x", "LAT", "lat ", "ok", "version", "ssid", "pass", "ppass",
+                         "nstat", "nip"};
+  for (const char* k : inert) CHECK(!webConfigKeyApplies(k));
+  CHECK(!webConfigKeyApplies(nullptr));
 }
