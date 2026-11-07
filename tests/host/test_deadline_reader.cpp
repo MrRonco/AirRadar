@@ -164,3 +164,40 @@ TEST(deadline_reader_byte_cap_ends_a_long_body) {
   CHECK_EQ(o.stop, BUDGET_BYTES);
   CHECK(o.consumed <= 4096);
 }
+
+// The single-byte face the HTTP and route paths use: read(), peek() and
+// available() honour the same budget as readBytes(), and StreamByteReader's
+// bulk read counts what it took.
+TEST(deadline_stream_single_byte_interface_and_bulk_reader) {
+  g_hostMs = 0;
+  ScriptClient c;
+  c.segs.push_back({0, "abcdef"});
+  DeadlineStream ds(c, 1000, 500, 4);
+  CHECK_EQ(ds.available(), 6);
+  CHECK_EQ(ds.peek(), 'a');
+  CHECK_EQ(ds.read(), 'a');
+  StreamByteReader in(ds);
+  char b[8] = {0};
+  CHECK_EQ(in.readBytes(b, 2), (size_t)2);
+  CHECK(b[0] == 'b' && b[1] == 'c');
+  CHECK_EQ(in.consumed(), (size_t)2);
+  CHECK_EQ(ds.read(), 'd');               // 4 bytes: the cap is reached
+  CHECK_EQ(ds.read(), -1);
+  CHECK_EQ(ds.stopReason(), BUDGET_BYTES);
+  CHECK_EQ(ds.available(), 0);            // stopped: nothing more is offered
+  CHECK_EQ(ds.peek(), -1);
+  CHECK_EQ(ds.consumed(), (size_t)4);
+  CHECK_EQ(ds.write((uint8_t)'x'), (size_t)0);   // read-only
+  ds.flush();
+}
+
+// EOF on the single-byte path: the server closed with nothing buffered.
+TEST(deadline_stream_read_at_eof) {
+  g_hostMs = 0;
+  ScriptClient c;
+  c.segs.push_back({0, "z"});
+  DeadlineStream ds(c, 1000, 500, 0);
+  CHECK_EQ(ds.read(), 'z');
+  CHECK_EQ(ds.read(), -1);
+  CHECK_EQ(ds.stopReason(), BUDGET_OK);
+}

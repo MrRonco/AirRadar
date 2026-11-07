@@ -40,7 +40,7 @@ in most rows.
 |---|---|---|
 | CI | **None.** There is no workflow; `.github/` holds only `FUNDING.yml`. | Every gate below. |
 | Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **132 tests, 0 failed checks**, 25 logic files. It links OpenSSL 3's libcrypto as the oracle for the OTA framing. A second binary, `run_core`, links real firmware modules the logic suite cannot reach (`core/tracks.cpp` with `desktop/shim/`, and `net/feed_stream.h` with ArduinoJson 6.21.6 from the Arduino library folder), because the round-2 review's mutants survived exactly there. Since rc3 it also runs the production feed reader, `DeadlineStream` and `StreamByteReader` from `net/deadline_stream.h`, over a scripted client (`tests/host/net_shim/Client.h` carries the core's `Stream`/`Client` interface), so the budget stops and the no-over-read property are tested on the classes the device runs. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
-| Coverage | `make -C tests/host coverage` (clang source-based). Every logic file is at **≥ 93% lines** (lowest `feed_policy.cpp` 93.3%); total 99.2% lines, 88.2% branches. | The 80% threshold is in the Makefile's comment and in `CLAUDE.md`, not in a checked-in file that fails the run (§4.3). |
+| Coverage | `make -C tests/host coverage` (clang source-based) over **both** binaries, one merged profile. It reports every logic file plus `net/feed_stream.h` and `net/deadline_stream.h`, and `tests/host/cov_floor.sh` **fails the run** if any of them, or `tracksApplyPending` in `core/tracks.cpp`, is below 80% of lines. At rc3: lowest file `feed_policy.cpp` 89.6%, both readers 100%, `tracksApplyPending` 98.7%; total 99.1% lines. | The rest of `core/tracks.cpp` (selection, dead reckoning) is reported per function but not gated: 51.7% of the file. |
 | Browser tests | `tests/web/`: Playwright tests for the console (`console_csp`, `console_xss`, via `run.sh`) and the flasher (`flasher.test.mjs`, via `npm test`, Playwright pinned by lockfile). | Not in CI; no axe scan. |
 | Release checks | `tests/release/no-diag-endpoints.sh` (no `AR_DIAG` endpoint in a release ELF) and `ota-rollback-hook.sh` (the `verifyRollbackLater` override is linked); `tests/tools/test_ota_sign.sh` (the signer, with throwaway keys); `tests/tools/test_release_out.sh` (`release-build.sh --out` refuses anything but its own output). | Run by hand. |
 | UI harness | `desktop/` compiles the real `ui_*.cpp`, `theme.cpp`, `brandcolor.cpp`, `bezel.cpp`, `spark.cpp`, `state.cpp`, `tracks.cpp`, `units.cpp` and four `logic/` files against SDL2 and thin shims. It renders 9 scenarios and the settings, legend, time-zone and map screens, in a window or headless (`--shot`). It runs as a configured device with a password set; `--open-console` shows the no-password banner. `make shots` now renders all 9 scenarios. | Output is **not deterministic**: `millis()` and `time()` are real clocks, so the clock card and any in-flight blip glide differ between runs. There are no baselines and no comparison. |
@@ -255,8 +255,10 @@ done by hand and the result is stated in the PR or merge message.
   -fcoverage-mapping`, `llvm-cov report`). Clang is needed for libFuzzer
   anyway.
 - **At least 80% line coverage per file of `logic/`**, plus a total for the
-  layer. The threshold lives in a checked-in file, and lowering it is a
-  reviewed change with a stated reason.
+  layer. The threshold lives in a checked-in file (`tests/host/cov_floor.sh`),
+  and lowering it is a reviewed change with a stated reason. The same floor
+  holds `net/feed_stream.h`, `net/deadline_stream.h` and `tracksApplyPending`,
+  which `run_core` reaches.
 - Excluded, with reasons:
   - `hal/` (hardware only; covered by HIL);
   - `ui/ui_*.cpp` (covered by visual baselines, where line coverage would
@@ -578,7 +580,7 @@ and the result is stated in the merge message.
 | Release ELF checks | `tests/release/*.sh` | release | 1 | **Exists**: no `AR_DIAG` endpoint, rollback hook linked |
 | Harness build and headless smoke | make, SDL2 | PR, push | 1 | By hand (`make shots`, all 9 scenarios) |
 | Unit tests (64- and 32-bit), ASan + UBSan | `tests/host` (`minitest.h`) | PR, push | 2 | **Exists**, 64-bit only: 132 tests, 0 failed |
-| Coverage ≥ 80% per logic file | llvm-cov | PR, push | 2 | **Exists** as a report (lowest file 93.3%); the threshold is not enforced by the run |
+| Coverage ≥ 80% per logic file | llvm-cov | PR, push | 2 | **Exists and fails the run** locally (`cov_floor.sh`, since rc3); not yet in CI |
 | OTA signer | `tests/tools/test_ota_sign.sh` | PR, push, release | 2 | **Exists** |
 | Release output guard | `tests/tools/test_release_out.sh` | PR, push, release | 2 | **Exists** |
 | Visual baselines, repaint budgets | harness in a pinned container | PR, push | 3 | Not started |
