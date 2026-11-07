@@ -5,7 +5,7 @@
 /*******************************************************************************
  * Size: 13 px
  * Bpp: 4
- * Opts: --font jbm/fonts/ttf/JetBrainsMono-Medium.ttf --size 13 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h -r 0x20-0x7E,0xB0,0xB7,0x2039,0x203A -o /Users/user/Documents/Development/Claude/AirRadar/firmware/AirRadar/src/assets/font_micro13.c
+ * Opts: --font jbm/fonts/ttf/JetBrainsMono-Medium.ttf --size 13 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h -r 0x20-0x7E,0xB0,0xB7,0x2039,0x203A -o firmware/AirRadar/src/assets/font_micro13.c
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

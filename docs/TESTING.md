@@ -357,7 +357,7 @@ Run settings:
 **Corpus inputs are synthetic.** A real `aircraft.json` from the owner's
 feeder is a map of the sky around the owner's home: positions cluster on the
 receiver. It is personal data, and it never enters the repo. Write seeds by
-hand, or generate them around the harness's synthetic location.
+hand, or generate them around the demo location in `desktop/demo_home.h`.
 
 ### 4.9 Web flasher
 
@@ -442,7 +442,7 @@ matched text.
     today, on the six `font_*.c` headers: regenerate them with relative
     `-o` paths, or have `genassets.py` normalise the comment;
   - coordinate pairs with three or more decimals outside an allowlist (the
-    harness's round synthetic home is fine);
+    demo location in `desktop/demo_home.h` is fine);
   - real hostnames other than the public services the firmware talks to.
 - **A private identifier list kept outside the repo.** The owner's real
   location, network names, hostnames and addresses are supplied to CI as a
@@ -453,7 +453,8 @@ matched text.
   - `AR_DEFAULT_LAT`/`LON` are `0.0`;
   - `AR_DEFAULT_TZ` is `UTC0`;
   - `AR_DEFAULT_FEED` points at `adsb.local`;
-  - the harness sets only its synthetic location.
+  - the harness sets only the demo location, and `tintpreview.py`'s
+    examples use the same pair.
 - **Credentials never exist at build time.** No tracked file may define a
   Wi-Fi SSID or password, MQTT credentials or a Web & API password. If a
   bring-up convenience header is ever introduced (for example `secrets.h`),
@@ -707,15 +708,19 @@ fixture, an HIL record), a separate pass checks for personal data. It covers
 all text, fixtures and image metadata, and **what the screenshots actually
 show**:
 
-- **A device capture shows the home area.** `/screen.bmp` renders the
-  CARTO ground around the owner's location, with the bearing bezel centred
-  on it, so a panel screenshot is a map of where the owner lives. Prefer
-  harness captures, which are synthetic. If a device capture is needed,
-  it's checked for the map, the settings values, the clock's time zone and
-  the feeder name.
-- **Console screenshots** show IPs, the feeder host, the SSID and
-  coordinates. Use documentation placeholders, as `README.md` already
-  describes.
+- **Never publish a device capture.** `/screen.bmp` renders the CARTO
+  ground around the owner's location, with the bearing bezel centred on it,
+  so a panel screenshot is a map of where the owner lives. Worse, it carries
+  real traffic, a date and a time, and per-aircraft distances: anyone with
+  public ADS-B history can look up those callsigns at that minute and
+  intersect the distance circles at the receiver. Redacting the map does not
+  help. Every `docs/img/` image is a harness render on synthetic traffic at
+  the demo location (`desktop/demo_home.h`), and `desktop/README.md` has the
+  commands.
+- **Console screenshots** are rendered from the firmware's own page builders
+  with placeholder values and a mocked `/api/state`, never captured off the
+  device. Coordinates in any capture are the demo location, never rounded
+  real ones: two decimals is still about half a kilometre.
 - **Feeder captures and logs** reveal the receiver location from aircraft
   positions alone.
 - **Metadata:** EXIF/GPS, and absolute paths in generated files (the

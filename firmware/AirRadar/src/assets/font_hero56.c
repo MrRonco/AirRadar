@@ -5,7 +5,7 @@
 /*******************************************************************************
  * Size: 56 px
  * Bpp: 4
- * Opts: --font tnum/InterDisplay-Light-tnum.ttf --size 56 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h -r 0x30-0x39 -o /Users/user/Documents/Development/Claude/AirRadar/firmware/AirRadar/src/assets/font_hero56.c
+ * Opts: --font tnum/InterDisplay-Light-tnum.ttf --size 56 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h -r 0x30-0x39 -o firmware/AirRadar/src/assets/font_hero56.c
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

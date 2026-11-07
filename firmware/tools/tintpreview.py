@@ -22,6 +22,11 @@ between them.
 
     ./tintpreview.py --lat 51.4700 --lon -0.4543 --range 250 --tint 16 11
     ./tintpreview.py --lat 51.4700 --lon -0.4543 --stats
+    ./tintpreview.py --lat 51.4700 --lon -0.4543 --rgb565   # for desktop --map
+
+The example pair is desktop/demo_home.h (London Heathrow), the location every
+published image is rendered at. Anything you render at your OWN coordinates is
+your home on a map: keep it out of the repo.
 
 Requires Pillow. Tiles are cached in .tilecache/ so repeat runs are offline.
 """
@@ -135,6 +140,20 @@ def render(mos, cx_px, cy_px, step, lum_num):
     return out
 
 
+def write_rgb565(img, path):
+    """The framebuffer format, truncated the way maptiles.cpp packs a pixel, so
+    the harness shows the same quantisation the device does."""
+    px = img.load()
+    out = bytearray()
+    for y in range(MAP_H):
+        for x in range(MAP_W):
+            r, g, b = px[x, y]
+            v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+            out += v.to_bytes(2, "little")
+    with open(path, "wb") as fh:
+        fh.write(out)
+
+
 def disc_stats(img):
     px = img.convert("RGB").load()
     ocx, ocy = MAP_W // 2, MAP_H // 2
@@ -156,6 +175,9 @@ def main():
                     help="also report the raw tile luminance distribution")
     ap.add_argument("--out", default="tint",
                     help="output prefix; writes <prefix><N>.png per value")
+    ap.add_argument("--rgb565", action="store_true",
+                    help="also write <prefix><N>.rgb565, the little-endian "
+                         "800x480 dump desktop/airradar-ui --map loads")
     a = ap.parse_args()
 
     z = choose_zoom(a.lat, a.range)
@@ -180,6 +202,8 @@ def main():
         img = render(mos, cx_px, cy_px, step, n)
         path = f"{a.out}{n}.png"
         img.save(path)
+        if a.rgb565:
+            write_rgb565(img, f"{a.out}{n}.rgb565")
         mean, med, mx = disc_stats(img)
         print(f"tint {n:>3}: disc mean {mean:5.1f}  median {med:5.1f}  max {mx:5.1f}"
               f"   -> {path}")

@@ -408,6 +408,9 @@ regardless of distance, and a fingertip is 8–10 mm.
   `font_micro13` (JetBrains Mono Medium). Regenerate with
   `lv_font_conv --bpp 4`, and freeze tabular figures first with
   `pyftfeatfreeze -f tnum` or digits visibly jitter as they change.
+  `lv_font_conv` writes its whole command line into the file's `Opts:`
+  comment, so run it from the repo root with a **relative** `-o` — an
+  absolute one publishes your home directory (this happened, to all six).
   **Codepoint ranges are not uniform and dropping one breaks glyphs silently:**
   hero `0x30-0x39`, clock `0x30-0x3A`,
   id28 `0x20,0x2D,0x2E,0x30-0x39,0x41-0x5A,0xB0,0xB7`,
@@ -463,8 +466,12 @@ does, do its check by hand and say so in the PR or merge message. The rules:
 5. **Nothing personal is committed or published.** No credentials, home
    coordinates, private IPs, network names or host paths. Fixtures are
    synthetic, and real feeder captures never are, because aircraft positions
-   reveal the receiver. Prefer harness screenshots: a panel capture shows the
-   map around home. Run a leak hunt before publishing anything.
+   reveal the receiver. **Published images are harness renders at the demo
+   location** (`desktop/demo_home.h`), never panel captures: a capture shows
+   the map around home, and its clock plus per-aircraft distances let anyone
+   with public ADS-B history trilaterate the receiver. "Rounded" coordinates
+   are not a redaction — two decimals is half a kilometre. Run a leak hunt
+   before publishing anything.
 6. **`main` is production.** Pages serves `flasher/` from `main`.
    `flasher/*.bin` change only in a release commit made from CI-built,
    checksummed artefacts. No merge, tag, release, OTA or flash without the

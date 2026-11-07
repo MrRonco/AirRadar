@@ -67,7 +67,7 @@ $(BUILD)/lv/%.c.o: $(LVGL)/%.c
 # Render every scenario to a BMP without a display attached.
 shots: $(BIN)
 	@mkdir -p shots
-	@for i in 0 1 2 3 4 5 6; do ./$(BIN) --shot shots/scn$$i.bmp --scenario $$i; done
+	@for i in 0 1 2 3 4 5 6 7 8; do ./$(BIN) --shot shots/scn$$i.bmp --scenario $$i; done
 
 clean:
 	@rm -rf $(BUILD) $(BIN) shots shot.bmp
