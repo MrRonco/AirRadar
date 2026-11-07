@@ -5,6 +5,7 @@
 #include "state.h"
 #include "units.h"
 #include "../logic/geo.h"
+#include "../logic/tls_policy.h"
 
 // ---------- live state ----------
 Track    g_tracks[AR_MAX_TRACKS];
@@ -158,6 +159,7 @@ void settingsSaveFavs() {
 //  TLS gate (see state.h)
 // ============================================================
 static volatile bool s_tlsBusy = false;
+static volatile bool s_tlsYieldWanted = false;   // an essential caller waits
 
 // Both tests matter: total free covers the handshake's many small allocations,
 // largest-block covers mbedTLS's single ~16.4 KB contiguous record buffer.
@@ -180,14 +182,15 @@ uint32_t g_heapNetSamples = 0;  uint32_t g_feederRuns = 0;
 int32_t  g_heapDeltaIss    = 0;  uint32_t g_issRuns    = 0;
 
 bool tlsTryAcquire(bool essential) {
-  if (!essential && !tlsHeapOk()) {     // shed eye-candy before the feed starves
-    g_tlsShedCount++;
-    return false;
-  }
+  // The heap query stays outside the critical section (it walks the heap).
+  const bool heapOk = essential || tlsHeapOk();
   bool got = false;
+  TlsDecision d;
   portENTER_CRITICAL(&g_dataMux);
-  if (!s_tlsBusy) { s_tlsBusy = true; got = true; }
+  d = tlsDecide(s_tlsBusy, s_tlsYieldWanted, essential, heapOk);
+  if (d == TLS_GRANT) { s_tlsBusy = true; got = true; }
   portEXIT_CRITICAL(&g_dataMux);
+  if (d == TLS_DENY_HEAP) g_tlsShedCount++;   // shed eye-candy before the feed starves
   // Pair this against heap_free over time and the per-session leak falls out as
   // simple arithmetic instead of guesswork.
   if (got) g_tlsConnCount++;
@@ -195,8 +198,13 @@ bool tlsTryAcquire(bool essential) {
 }
 
 bool tlsGateOpen() {
-  return !s_tlsBusy && tlsHeapOk();
+  return !s_tlsBusy && !s_tlsYieldWanted && tlsHeapOk();
 }
+
+// One essential caller exists (the feeder task), so a plain flag suffices;
+// its wait loop lives in feeder.cpp because it sleeps (task context).
+void tlsSetYieldWanted(bool on) { s_tlsYieldWanted = on; }
+bool tlsYieldRequested() { return s_tlsYieldWanted; }
 
 void tlsRelease() {
   portENTER_CRITICAL(&g_dataMux);

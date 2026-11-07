@@ -18,6 +18,7 @@
 #include "enrich.h"
 #include "../core/tracks.h"
 #include "logos.h"                             // logosIcaoFromFlight: airline test
+#include "deadline_stream.h"
 #include "../logic/route_table.h"
 
 // ---------- file-local constants ----------
@@ -177,9 +178,15 @@ static bool httpsGetJson(const char* url, JsonDocument& doc,
       tlsRelease();
       return false;
     }
+    // C8: an overall deadline and a byte cap. Before, a drip-feeding host held
+    // this task, its busy flag and the single TLS slot for as long as it liked.
+    DeadlineStream st(http.getStream(), AR_ENRICH_BODY_MS, kHttpTimeoutMs,
+                      AR_ENRICH_BODY_MAX_BYTES);
     DeserializationError err = filter
-      ? deserializeJson(doc, http.getStream(), DeserializationOption::Filter(*filter))
-      : deserializeJson(doc, http.getStream());
+      ? deserializeJson(doc, st, DeserializationOption::Filter(*filter))
+      : deserializeJson(doc, st);
+    if (st.stopReason() != BUDGET_OK)
+      Serial.printf("[enrich] %s: body cut off: %s\n", tag, budgetStopName(st.stopReason()));
     http.end();
     if (err) Serial.printf("[enrich] %s: json parse: %s\n", tag, err.c_str());
     ok = !err;
@@ -266,8 +273,11 @@ static void issTask(void*) {
     if (http.begin(net, AR_ISS_API)) {
       http.addHeader("User-Agent", AR_USER_AGENT);
       int code = http.GET();
-      if (code == HTTP_CODE_OK)
-        fetched = !deserializeJson(doc, http.getStream());
+      if (code == HTTP_CODE_OK) {
+        DeadlineStream st(http.getStream(), AR_ISS_BODY_MS, kHttpTimeoutMs,
+                          AR_ENRICH_BODY_MAX_BYTES);
+        fetched = !deserializeJson(doc, st);
+      }
       else
         Serial.printf("[enrich] iss: http %d\n", code);
       http.end();

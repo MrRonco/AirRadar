@@ -32,6 +32,7 @@
 #include "../logic/cache_rec.h"
 #include "../logic/crc32.h"
 #include "../logic/tile_guard.h"
+#include "../logic/fetch_budget.h"
 
 // ---------- file-local constants ----------
 static const int      TILE_PX          = 256;                  // slippy tile edge
@@ -295,17 +296,19 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
   }
   WiFiClient* st = http.getStreamPtr();
   size_t total = 0;
-  uint32_t t0 = millis();
+  // C8: the stall guard as before, plus an overall deadline per tile, so one
+  // drip-fed tile cannot hold the TLS slot (and the whole mosaic) for minutes.
+  FetchBudget b;
+  budgetStart(b, millis(), AR_TILE_BODY_MS, STALL_TIMEOUT_MS, TILE_BUF_BYTES);
   while (http.connected() && (clen < 0 || (int)total < clen) &&
-         total < TILE_BUF_BYTES) {
+         budgetCheck(b, millis()) == BUDGET_OK) {
     const size_t avail = st->available();
     if (avail) {
       size_t chunk = TILE_BUF_BYTES - total;
       if (avail < chunk) chunk = avail;
       const int r = st->readBytes(s_tileBuf + total, chunk);
-      if (r > 0) { total += (size_t)r; t0 = millis(); }
+      if (r > 0) { total += (size_t)r; budgetGot(b, millis(), (size_t)r); }
     } else {
-      if (millis() - t0 > STALL_TIMEOUT_MS) break;
       delay(4);
     }
   }
@@ -348,8 +351,25 @@ static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t pngLen, int gx, int gy) 
 // Fetch + stitch the 3x3 grid around home into s_mosaic. Outputs the home
 // position in mosaic pixels (fractional tile coords). False on any tile
 // failure — out-of-bounds y rows are skipped (left black), not failures.
+// Between tiles, hand the TLS slot to a waiting essential caller (the feed's
+// cloud pass) and take it back afterwards (C8: the slot used to be held for
+// the whole mosaic). False if it could not be had back in time.
+static bool yieldTlsBetweenTiles(WiFiClientSecure& client, bool& tlsHeld) {
+  if (!tlsYieldRequested()) return true;
+  client.stop();                        // the session is torn down with the slot
+  tlsRelease();
+  tlsHeld = false;
+  Serial.println("[map] TLS slot handed to the feed between tiles");
+  const uint32_t t0 = millis();
+  while (!(tlsHeld = tlsTryAcquire())) {   // denied while the feed still waits
+    if ((uint32_t)(millis() - t0) >= AR_MAP_TLS_REACQUIRE_MS) return false;
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+  return true;
+}
+
 static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
-                        MapReason& why) {
+                        MapReason& why, bool& tlsHeld) {
   why = MAPR_TILE_FETCH;
   const int    n      = 1 << z;
   const double latRad = job.lat * M_PI / 180.0;
@@ -384,7 +404,10 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
       int tx = (xt - GRID_W / 2 + gx) % n;   // wrap across the antimeridian
       if (tx < 0) tx += n;
       size_t len = 0;
-      if (!fetchTileToBuf(client, z, tx, ty, len, etag, sizeof(etag))) {
+      if (!yieldTlsBetweenTiles(client, tlsHeld)) {
+        ok = false;
+        why = MAPR_TLS_BUSY;
+      } else if (!fetchTileToBuf(client, z, tx, ty, len, etag, sizeof(etag))) {
         ok = false;
       } else if (!mosaicGuardAdd(guard, crc32Update(0, s_tileBuf, len), etag)) {
         // Stop at the first marked tile: the other 14 would be the same image,
@@ -477,18 +500,16 @@ static void resampleAndTint(const MapJob& job, int z, double cxPx, double cyPx) 
   bezelRasterise(s_back, MAP_W, MAP_H, ocx, ocy, SCOPE_R);
 }
 
-// Core-0 task: mosaic -> back buffer -> ready flag. Flag order matters:
-// stitchedReady is set only after s_back is fully written; the in-flight
-// flag is cleared last so mapLoop never swaps under a live task.
-static void mapFetchTask(void*) {
+// Body of the fetch task, returning normally on every path so the wrapper is
+// the single place that sets the result flags and dies (rule 17), and the TLS
+// slot is released exactly once whichever tile the mosaic stopped at.
+static bool mapFetchBody() {
   if (!tlsTryAcquire()) {              // one TLS user at a time (heap budget)
     Serial.println("[map] TLS busy - fetch deferred");
     s_reason = MAPR_TLS_BUSY;
-    s_fetchFailed = true;              // existing retry path re-requests soon
-    s_fetchInFlight = false;
-    vTaskDelete(NULL);
-    return;
+    return false;                      // the scheduler's retry path re-requests
   }
+  bool tlsHeld = true;
   const MapJob job = s_job;            // snapshot was taken in loop context
   const int z = chooseZoom(job.lat, job.rangeKm);
   s_mosaic = (uint16_t*)heap_caps_malloc(MOSAIC_BUF_BYTES, MALLOC_CAP_SPIRAM);
@@ -496,30 +517,28 @@ static void mapFetchTask(void*) {
     Serial.println("[map] mosaic alloc failed - skipping this refresh");
     tlsRelease();
     s_reason = MAPR_NO_MEMORY;
-    s_fetchFailed = true;
-    s_fetchInFlight = false;
-    vTaskDelete(NULL);
-    return;
+    return false;
   }
   Serial.printf("[map] fetch lat=%.4f lon=%.4f range=%dkm -> z%d\n",
                 job.lat, job.lon, job.rangeKm, z);
   double cxPx = 0.0, cyPx = 0.0;
   MapReason why = MAPR_TILE_FETCH;
-  bool ok = buildMosaic(job, z, cxPx, cyPx, why);
-  tlsRelease();
-  if (ok) {
-    resampleAndTint(job, z, cxPx, cyPx);
-  }
+  const bool ok = buildMosaic(job, z, cxPx, cyPx, why, tlsHeld);
+  if (tlsHeld) tlsRelease();
+  if (ok) resampleAndTint(job, z, cxPx, cyPx);
   heap_caps_free(s_mosaic);            // 1.9 MB back to PSRAM immediately
   s_mosaic = nullptr;
   s_reason = (uint8_t)why;
-  if (ok) {
-    Serial.println("[map] stitch complete");
-    s_stitchedReady = true;
-  } else {
-    Serial.println("[map] fetch failed - previous image kept");
-    s_fetchFailed = true;
-  }
+  Serial.println(ok ? "[map] stitch complete" : "[map] fetch failed - previous image kept");
+  return ok;
+}
+
+// Core-0 task: mosaic -> back buffer -> ready flag. Flag order matters:
+// stitchedReady is set only after s_back is fully written; the in-flight
+// flag is cleared last so mapLoop never swaps under a live task.
+static void mapFetchTask(void*) {
+  if (mapFetchBody()) s_stitchedReady = true;
+  else s_fetchFailed = true;
   s_fetchInFlight = false;
   vTaskDelete(NULL);
 }

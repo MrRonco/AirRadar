@@ -285,3 +285,21 @@
 // so a broken or hostile file is not re-downloaded every 5 s forever.
 #define AR_LOGO_BAD_BACKOFF_MS      60000
 #define AR_LOGO_BAD_BACKOFF_CAP_MS  (60UL * 60UL * 1000UL)
+// Overall body deadlines (logic/fetch_budget, C8). The per-read timeouts stay
+// as they were; these bound the whole transfer, so a drip-feeding upstream
+// can hold a task, its in-progress flag and the TLS slot for this long and no
+// longer. Byte caps bound bodies whose content is skipped by a filter.
+#define AR_FEED_LOCAL_BODY_MS   8000
+#define AR_FEED_CLOUD_BODY_MS   15000
+#define AR_FEED_BODY_MAX_BYTES  (4UL * 1024UL * 1024UL)
+#define AR_ENRICH_BODY_MS       10000
+#define AR_ISS_BODY_MS          6000
+#define AR_ENRICH_BODY_MAX_BYTES (64UL * 1024UL)
+#define AR_LOGO_BODY_MS         15000
+#define AR_TILE_BODY_MS         10000
+// The essential feed waits this long for the TLS slot, which the map task
+// hands over at its next tile boundary (one tile is at most AR_TILE_BODY_MS).
+#define AR_TLS_ESSENTIAL_WAIT_MS 12000
+// After yielding between tiles, the map task waits this long to get the slot
+// back before it abandons the mosaic (a failure: the B2 backoff applies).
+#define AR_MAP_TLS_REACQUIRE_MS  30000

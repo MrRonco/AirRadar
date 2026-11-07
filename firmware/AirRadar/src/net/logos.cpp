@@ -21,6 +21,7 @@
 #include "../logic/logo_policy.h"
 #include "../logic/backoff.h"
 #include "../logic/crc32.h"
+#include "../logic/fetch_budget.h"
 
 // Pinned to a commit (S9): "main" let whoever controls the repository change
 // what every device decodes, at any time, with nothing on the device to show it.
@@ -228,16 +229,19 @@ static int fetchPngCode(const char* key, size_t* outLen, int* outClen) {
   if (clen >= (int)kPngMax) { http.end(); return 200; }   // verdict: too big
   WiFiClient* st = http.getStreamPtr();
   size_t total = 0;
-  uint32_t t0 = millis();
-  while (http.connected() && (clen < 0 || (int)total < clen) && total < kPngMax) {
+  // C8: 3 s idle as before, plus an overall deadline -- a drip of one byte
+  // every 2 s used to hold the TLS slot until the 96 KB cap filled.
+  FetchBudget b;
+  budgetStart(b, millis(), AR_LOGO_BODY_MS, 3000, kPngMax);
+  while (http.connected() && (clen < 0 || (int)total < clen) &&
+         budgetCheck(b, millis()) == BUDGET_OK) {
     size_t avail = st->available();
     if (avail) {
       size_t room = kPngMax - total;
       if (avail > room) avail = room;
       int r = st->readBytes(s_png + total, avail);
-      if (r > 0) { total += (size_t)r; t0 = millis(); }
+      if (r > 0) { total += (size_t)r; budgetGot(b, millis(), (size_t)r); }
     } else {
-      if (millis() - t0 > 3000) break;
       delay(4);
     }
   }

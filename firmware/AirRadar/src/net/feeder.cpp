@@ -29,6 +29,7 @@
 #include "../logic/text_valid.h"
 #include "../logic/feed_policy.h"
 #include "feed_stream.h"
+#include "deadline_stream.h"
 
 // ---------- file-local constants (no magic numbers) ----------
 static const uint32_t HTTP_LAN_CONNECT_MS  = 1500;   // LAN: fail fast
@@ -364,11 +365,15 @@ static FeedOutcome tryLocalUrl(const FeederJob& job, const char* url) {
   const int code = http.GET();
   FeedParseErr perr = FPE_OK;
   if (code == 200) {
-    Stream& st = http.getStream();
+    // C8: the body ends at a deadline, not when the server decides to stop.
+    DeadlineStream st(http.getStream(), AR_FEED_LOCAL_BODY_MS, HTTP_LAN_TIMEOUT_MS,
+                      AR_FEED_BODY_MAX_BYTES);
     StreamByteReader in(st);
     perr = fetchParse(in, true, job);
     if (perr == FPE_OK) drainLocal(st, http.getSize(), in.consumed());
     else s_lan.stop();                          // mid-body: the socket is unusable
+    if (st.stopReason() != BUDGET_OK)
+      Serial.printf("[feeder] local body cut off: %s\n", budgetStopName(st.stopReason()));
   }
   http.end();                                   // reuse=true -> socket stays open
   const FeedOutcome o = feedOutcomeFromCode(code, perr == FPE_OK);
@@ -387,8 +392,25 @@ static FeedOutcome tryLocal(const FeederJob& job) {
   return tryLocalUrl(job, alt);
 }
 
+// The feed is the one essential TLS user. If the slot is busy -- in practice
+// the map task, which holds it for a whole mosaic -- wait for it, with "yield
+// wanted" raised so the holder lets go at its next tile boundary and no
+// optional fetch takes it first (C8). Task context: this sleeps.
+static bool tlsAcquireEssentialWait(uint32_t maxMs) {
+  const uint32_t t0 = millis();
+  bool got = false;
+  for (;;) {
+    got = tlsTryAcquire(true);
+    if (got || (uint32_t)(millis() - t0) >= maxMs) break;
+    tlsSetYieldWanted(true);
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+  tlsSetYieldWanted(false);                 // on every exit, got or not
+  return got;
+}
+
 static bool tryCloud(const FeederJob& job) {
-  if (!tlsTryAcquire(true)) {              // essential: exempt from heap floor
+  if (!tlsAcquireEssentialWait(AR_TLS_ESSENTIAL_WAIT_MS)) {   // essential: floor-exempt
     Serial.println("[feeder] TLS busy - cloud pass skipped");
     return false;                           // next poll retries in 8s
   }
@@ -412,7 +434,9 @@ static bool tryCloud(const FeederJob& job) {
   int code = http.GET();
   FeedParseErr perr = FPE_OK;
   if (code == 200) {
-    StreamByteReader in(http.getStream());
+    DeadlineStream st(http.getStream(), AR_FEED_CLOUD_BODY_MS, HTTP_CLOUD_TIMEOUT_MS,
+                      AR_FEED_BODY_MAX_BYTES);
+    StreamByteReader in(st);
     perr = fetchParse(in, false, job);
     if (perr != FPE_OK) noteParseFail(perr);
   }
@@ -447,8 +471,15 @@ static void fetchStats(const FeederJob& job) {
     StaticJsonDocument<STATS_FILTER_BYTES> filt;
     filt["last1min"]["messages"] = true;
     DynamicJsonDocument doc(STATS_DOC_BYTES);
+    DeadlineStream st(http.getStream(), AR_FEED_LOCAL_BODY_MS, HTTP_LAN_TIMEOUT_MS,
+                      AR_ENRICH_BODY_MAX_BYTES);
     DeserializationError err =
-        deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filt));
+        deserializeJson(doc, st, DeserializationOption::Filter(filt));
+    // The whole-document parse reads to the root's '}'; drain any trailer (or
+    // drop the socket if the deadline cut the body short) so the next request
+    // on this keep-alive socket starts clean.
+    if (err || st.stopReason() != BUDGET_OK) s_lan.stop();
+    else drainLocal(st, http.getSize(), st.consumed());
     if (!err) {
       long m = doc["last1min"]["messages"] | (long)-1;
       if (m >= 0) {
