@@ -107,8 +107,9 @@ TEST(map_cache_classify_trailer_rules) {
   mapTrailerEncode(t, 4, 100, kLat, kLon);
   CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 100, kLat, kLon, false), MAPC_USE);
   CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 100, kLat, kLon, true), MAPC_USE);
-  // A trailer for another range, recipe or place is never "legacy": it proves
-  // the file is something else.
+  // A trailer for another range or place is never "legacy": it proves the
+  // file is something else. (An OLDER recipe with this range and place is
+  // legacy since recipe 5: map_older_recipe_file_is_kept_until_replaced.)
   CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 50, kLat, kLon, true), MAPC_REJECT);
   // A trailer from a LATER recipe than the code (a downgrade) proves nothing
   // this firmware can vouch for.
