@@ -394,3 +394,48 @@
 // poll is 16 s between fixes, inside AR_STALE_TRACK_MS (20 s): tracks stay
 // solid. Asserted in logic/tls_policy.cpp.
 #define AR_TLS_FEED_DEFER_POLLS  1
+
+// --- first run and Wi-Fi provisioning (fix/first-run) ---
+// Wi-Fi screen timings (logic/wifi_flow). The two timeouts are v7.2.6's
+// unchanged; the retry exists because the core refuses a scan while the
+// station is still connecting (esp_wifi.h: ESP_ERR_WIFI_STATE), and stopping
+// a connect is asynchronous, so the first scan after a stop can still be
+// refused. Six tries at 500 ms is 3 s, well inside the scan timeout.
+#define AR_WIFI_SCAN_TIMEOUT_MS     12000
+#define AR_WIFI_CONNECT_TIMEOUT_MS  15000
+#define AR_WIFI_SCAN_RETRY_MS         500
+#define AR_WIFI_SCAN_TRIES              6
+
+// --- first run and Wi-Fi provisioning: layout (review C-L5) ---
+// Every overlay screen's close button: 52 px square (9.9 mm), its right edge
+// 24 px in from the screen's, 22 px down.
+#define CLOSE_BTN_S     52
+#define CLOSE_BTN_DX    24
+#define CLOSE_BTN_Y     22
+// The text editor: a micro13 title, the field, then a strip between the
+// field (ends y 124) and the keyboard (starts y 180) holding a hint and SKIP.
+#define EDIT_TITLE_X    30
+#define EDIT_TITLE_Y    30
+#define EDIT_FIELD_X    28
+#define EDIT_FIELD_Y    72
+#define EDIT_FIELD_W    744                     // last column 771
+#define EDIT_FIELD_H    52
+#define EDIT_STRIP_Y    130
+#define EDIT_SKIP_W     120                     // 22.9 mm by 8.4 mm
+#define EDIT_SKIP_H     44
+#define EDIT_HINT_X     EDIT_TITLE_X
+#define EDIT_HINT_DY    11                      // an 18 px line centred on SKIP
+#define EDIT_HINT_W     (EDIT_FIELD_W - EDIT_SKIP_W - 16)   // 608, 16 px short of SKIP
+// The Wi-Fi screen's button column, right of the list: RESCAN, OTHER, NEXT.
+#define WIFI_BTN_X      610
+#define WIFI_BTN_Y      112                     // level with the list's top
+#define WIFI_BTN_W      160
+#define WIFI_BTN_H      46                      // 8.8 mm
+#define WIFI_BTN_PITCH  58                      // 12 px between buttons
+// The coordinate editor's hint, between the fields (end y 148) and the keypad.
+#define COORD_HINT_X    30
+#define COORD_HINT_Y    172
+// "SETUP n OF m": 16 px left of the close button, on the editor title's line
+// (both are micro13), so on the three editor steps the two read as one row.
+#define FR_CAP_DX       (CLOSE_BTN_DX + CLOSE_BTN_S + 16)
+#define FR_CAP_Y        EDIT_TITLE_Y

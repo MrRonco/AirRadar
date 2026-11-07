@@ -42,9 +42,13 @@ extern "C" time_t ar_harness_time(time_t* t) {
 }
 
 static const std::chrono::steady_clock::time_point kT0 = std::chrono::steady_clock::now();
+// A check can jump the clock forward (a 15 s connect timeout without waiting
+// 15 s). Every millis() reader sees the jump, LVGL included.
+static uint32_t s_skewMs = 0;
+void harnessAdvanceMs(uint32_t ms) { s_skewMs += ms; }
 extern "C" uint32_t millis(void) {
   using namespace std::chrono;
-  return (uint32_t)duration_cast<milliseconds>(steady_clock::now() - kT0).count();
+  return s_skewMs + (uint32_t)duration_cast<milliseconds>(steady_clock::now() - kT0).count();
 }
 
 int SerialShim::printf(const char* f, ...) {

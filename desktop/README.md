@@ -56,8 +56,39 @@ Mouse is touch. Clicking the range chevrons, the gear and the `?` all work.
 ./airradar-ui --shot out.bmp --screen update       # OTA notice; checks it flushes once
 ./airradar-ui --shot out.bmp --map ground.rgb565   # a real ground instead
 ./airradar-ui --shot out.bmp --open-console        # no Web & API password
-make shots                                         # every scenario, plus the update check -> shots/
+./airradar-ui --shot out.bmp --firstrun location   # a first-run step (below)
+./airradar-ui --check wifi                         # a behaviour check (below)
+make shots                                         # every scenario, plus every check -> shots/
+make checks                                        # the checks alone
 ```
+
+`--check NAME` drives the real screens through a sequence, pressing the same
+buttons and sending the same keyboard events a finger does, and exits
+non-zero on any failed expectation:
+
+| check | sequence |
+|---|---|
+| `wifi` | wrong password, connect timeout, three RESCANs, right password (CLAUDE.md rule 39); then, from settings, closing during a connect to another network, and a stale "connected" after `begin()` (review S-M1, S-L3) |
+| `coords` | malformed and out-of-range coordinate pairs, then a good one (rule 30) |
+| `firstrun` | an erased panel through every step, every close, SKIP and keyboard key; then Wi-Fi without a location, a forgotten network with a password, and a configured device (rule 40), plus layout positions whose right value is arithmetic (rules 26, 27); every other screen refused; a Wi-Fi connect that completes late; an empty scan and a hidden network by name |
+| `feeder` | a stored feeder URL with `user:pass`, on the settings row and the first run's step: never shown, kept when saved unchanged (review S-L4) |
+
+`--firstrun STEP` renders one first-run screen: `wifi`, `wifiempty` (a scan
+that found nothing), `ssid` (OTHER's network-name editor), `wifipass`,
+`location`, `password` or `feeder`. It starts from an erased state and gets
+there through the real handlers, the same path as the `firstrun` check, so
+the picture is what a finger produces. `make shots` writes all seven as
+`shots/firstrun-*.bmp`.
+
+The station underneath is a model, not a radio: `shim/WiFi.h` reproduces the
+three core behaviours rule 39 depends on (auto-reconnect retrying a wrong
+password, a scan refused while connecting, `scanComplete()` then answering
+FAILED), written from the 3.3.10 sources. It also remembers the AP it is
+associated with (`SSID()`), can hold the old link's "connected" for a moment
+after `begin()` (`staleLink`), and can report an empty scan (`aps`). A check
+passing here says the UI
+issues the right calls in the right order; the panel still has to show that
+the core behaves as modelled, so every check has a HIL item.
 
 The harness runs as a *configured* device: its fake state has a Web & API
 password, so the main screen shows no "WEB CONSOLE OPEN" banner. That banner
@@ -136,8 +167,8 @@ firmware/lv_conf.h                └─▶ this harness      (dev only)
 The same sources feed both. What differs is only the platform underneath:
 
 - `shim/` — a small `Arduino.h` (String, Serial, millis, FreeRTOS types),
-  `Preferences.h` (NVS as an in-memory map), `WiFi.h` (a fixed station and a
-  fixed scan list), `esp_heap_caps.h`, `esp32-hal-psram.h`. Kept deliberately
+  `Preferences.h` (NVS as an in-memory map), `WiFi.h` (a fixed scan list
+  and a small model of the core's station, see `--check`), `esp_heap_caps.h`, `esp32-hal-psram.h`. Kept deliberately
   thin: if a new firmware file needs more Arduino than this, that is worth
   noticing, because the UI is supposed to talk to LVGL and `g_*` state, not to
   the platform.

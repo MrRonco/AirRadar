@@ -243,7 +243,9 @@ OTA keeps NVS, so settings survive. The merged image does not — see section C.
 3. **Touch dead?** A different board sample may latch GT911 at `0x14`:
    change `TOUCH_I2C_ADDR` in `src/hal/hal_display.cpp`.
 4. **Upload fails?** Flip the UART slide switch; retry.
-5. First boot with no stored Wi-Fi opens the on-screen network picker.
+5. First boot with no stored Wi-Fi opens the guided setup: Wi-Fi, location, then the
+   optional password and feeder URL (README, *First boot*). The main screen stays
+   out of reach until a Wi-Fi network is stored and a location is saved.
 6. Weather and routes appear within ~30 s of Wi-Fi connecting. The scope shows
    the dark floor until the first map stitch lands, and **at present it stays
    that way**: CARTO's keyless tiles are an "API KEY REQUIRED" placeholder, which

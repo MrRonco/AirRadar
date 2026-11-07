@@ -85,7 +85,12 @@ void setup() {
     while (true) { Serial.println("[boot] display init failed"); delay(2000); }
   }
   themeInit();
-  uiInit();                                   // shows SCR_MAIN (or Wi-Fi setup)
+  uiInit();                                   // builds every screen, SCR_MAIN up
+  // Before the first paint, so an unconfigured panel never flashes the main
+  // screen: no stored Wi-Fi opens the network list, a stored network with no
+  // location opens the location step (logic/first_run). A configured device
+  // returns at once.
+  uiFirstRunBegin();
   lv_timer_handler();                         // first paint before net blocking
 
   connectWiFiBlocking();
@@ -100,8 +105,6 @@ void setup() {
     mapRequestRefresh();
     enrichKickWeather();
     feederKick();
-  } else if (!g_set.wifiSsid.length()) {
-    wifiScreenOpen();                         // first boot: scan + provision
   }
 
   s_lastUiTick = s_lastPosTick = millis();

@@ -20,6 +20,15 @@
 bool parseStrictDouble(const char* s, double* out);
 bool parseLat(const char* s, double* out);     // strict and -90..90
 bool parseLon(const char* s, double* out);     // strict and -180..180
+// The home location (review S-L1). 0,0 is what an erased device has
+// (AR_DEFAULT_LAT/LON, open sea), so it means "never set": the first run
+// asks for a location while it is stored. homeLocationSet() is that test,
+// and logic/first_run uses it. A MOVE to 0,0 is refused on every entry point
+// -- the panel's editor, /save and /api/config -- or a LAN client could park
+// the panel on the location step at the next boot. Leaving an unset location
+// unset is not a move, so a form that echoes it back is not refused.
+bool homeLocationSet(double lat, double lon);    // on the globe, and not 0,0
+bool homeMoveAllowed(double curLat, double curLon, double newLat, double newLon);
 // Optional sign and digits only, within int32.
 bool parseStrictInt(const char* s, long* out);
 // "1"/"true"/"on" -> 1, "0"/"false"/"off" -> 0, anything else -> -1. The old
@@ -101,6 +110,13 @@ FeedUrlAction feedUrlDecide(const char* stored, const char* submitted);
 // Feeder: trimmed, a bare host gets "http://", then httpUrlValid. False for
 // an empty or invalid entry; `out` then holds "".
 bool feedUrlFromPanel(const char* entered, char* out, size_t cap);
+// The panel's feeder editors open on httpUrlRedact(stored) (review S-L4:
+// /screen.bmp is open while no password is set). The entry is normalised as
+// above, and when the stored URL has credentials, that redacted form coming
+// back is FEED_URL_KEEP (rule 14, the console's echo rule): saving it
+// unchanged never drops them. Otherwise SET with `out` filled, or INVALID.
+FeedUrlAction feedUrlDecidePanel(const char* stored, const char* entered, char* out,
+                                 size_t cap);
 // MQTT: the editor opens on the stored URI, so an emptied field (or "-")
 // clears; anything else must be a valid mqtt:// URI.
 MqttUriAction mqttUriDecidePanel(const char* entered);

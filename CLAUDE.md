@@ -235,11 +235,15 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    character, count the digits and the decimal points, and reject on anything
    else. This one damaged live stored data during its own test, which is the
    argument for testing input guards with input that is *wrong*, not input that
-   is empty.
+   is empty. The panel's own location editor had the same bug through
+   `atof()` until v7.3 (`12.5.3` saved as 12.5); every entry point now goes
+   through `logic/validate`'s `parseLat`/`parseLon`.
 
 Rules 31-38 came out of the v7.3.0 security review rather than out of a
 failure on the panel, which is the point of most of them: they are the
-failures nobody would have seen until the day they mattered.
+failures nobody would have seen until the day they mattered. Rules 39 and 40
+came out of the owner's first-run report on an erased panel, and their
+reviews.
 
 31. **(v7.3) The core confirms every OTA image before `setup()` runs unless
    `verifyRollbackLater()` is overridden.** `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`
@@ -362,6 +366,41 @@ failures nobody would have seen until the day they mattered.
    anything else mounts without format, and a failure leaves the caches off for
    that boot. The cost is that a corrupted partition stays unmounted until it
    is erased by hand (`firmware/BUILD.md` §E).
+39. **(v7.3) Stop a connect attempt before scanning.** One wrong Wi-Fi
+   password on a freshly erased panel and RESCAN never listed a network again
+   until a power cycle. The core's station auto-reconnects by default
+   (`STA.cpp:239`) and counts a 4-way handshake timeout, which is what a wrong
+   WPA2 password produces, as reconnectable (`STA.cpp:71`, `:164`), so it
+   retries forever. `esp_wifi_scan_start()` refuses while the station is
+   connecting (`ESP_ERR_WIFI_STATE`, `esp_wifi.h:522`), `scanNetworks()`
+   returns `WIFI_SCAN_FAILED`, which v7.2.6 ignored, and `scanComplete()`
+   reports FAILED. `logic/wifi_flow` now stops a station that is not connected
+   (auto-reconnect off, then `disconnect(false, false)`, which erases nothing)
+   **before** every scan, retries a refused scan `AR_WIFI_SCAN_TRIES` times at
+   `AR_WIFI_SCAN_RETRY_MS`, and resumes the stored network when the screen is
+   left without a new connect. Without that last step, a router that was down
+   while you looked at the list would leave the panel offline until a reboot.
+   A connect still in flight when the screen is left is abandoned and the
+   stored network resumed too: left running, its timeout stopped the station
+   with auto-reconnect off and nothing ever restarted it (review S-M1). And
+   "connected" during an attempt means associated with the PICKED SSID
+   (`WiFi.SSID()`, the AP record), not `WL_CONNECTED`, which can still be the
+   old link's for a moment after `begin()` (review S-L3).
+   **A call that can answer "refused" is not fire-and-forget.**
+40. **(v7.3) Every way off a screen goes through one gate.** v7.2.6's Wi-Fi
+   setup had three exits nobody had listed: the text keyboard's lower-left key
+   (`LV_SYMBOL_KEYBOARD`, which LVGL sends as `LV_EVENT_CANCEL`) and the
+   editor's close button both went to settings, and the list's close went to
+   the main screen. Nothing ever asked for a location either, so an erased
+   panel could be "set up" with the radar at 0,0. The first run now lists
+   every exit in `logic/first_run`, and `uiShow()` refuses every screen but
+   the three the steps use (Wi-Fi, location, the text editor) while a step is
+   active: an allowlist, so a screen added later is refused without anyone
+   remembering to list it. Every event also names the step that raised it,
+   and one from a step no longer showing is ignored (a Wi-Fi connect that
+   completed after NEXT used to push the location step on). An LVGL keyboard carries
+   its own close and OK keys: wire them, or they are exits (or dead keys --
+   the coordinate keypad's did nothing at all).
 
 
 ## Threading contract
@@ -400,6 +439,22 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
 - **Selection is by ICAO hex** (`g_selHex`), so it survives refreshes and clears
   only when the track drops. `tracksRebuildOrder()` maintains the distance-sorted
   index. The selected target draws last so its label wins overlaps.
+- **First run** (`ui/ui_firstrun.cpp`; every decision in `logic/first_run`).
+  Wi-Fi → location → optional Web & API password → optional feeder URL → main,
+  reusing the settings screens' own editors. `firstRunStart()` picks the step
+  at boot from what is stored, so a configured device never enters it.
+  `uiShow()` asks `uiFirstRunRefuses()` before every switch and refuses every
+  screen but Wi-Fi, location and the text editor while a step is active: one
+  gate, and an allowlist, so a close button or a screen added later cannot
+  leak out of the sequence (rule 40). Close and the keyboard's close key go
+  back one step; the optional steps have SKIP, and a blank entry is a skip,
+  never a write (rule 14, `firstRunFieldSkips`). Every event names the step
+  that raised it (`firstRunNextFrom`), and the sequence keeps the shape it
+  started with (`firstRunLive`). The run ends once a network is STORED and a
+  location is saved -- not "connected": a stored network that is down at boot
+  must not trap the panel in setup. Nothing records that the optional steps
+  were shown, so power lost after the location step ends the run at the next
+  boot; both remain in settings.
 - **Legend overlay** (`ui/ui_help.cpp`) — the `?` beside the gear. A legend, not
   a manual: it explains only what the display *encodes* (glyph colour and size,
   dimming, rings, dot states), never what it already labels. Built once at boot
@@ -500,6 +555,17 @@ ngw nmask ndns`. v7 adds `tz` (POSIX TZ), `ppass` (panel/API password),
 `tempf` is v7.2.3's Fahrenheit boolean — read once by `settingsLoad()` to
 migrate an existing user onto `units`, never written again.
 
+**"No location" is `lat`/`lon` of exactly 0,0**, the shipped default
+(`AR_DEFAULT_LAT/LON`, open sea in the Gulf of Guinea); a NaN or out-of-range
+value is clamped to it at load. There is no "configured" key: the first run
+starts from `ssid` and this test (`homeLocationSet` in `logic/validate`, which
+`firstRunLocationSet` calls), so a v7.2.6 device with Wi-Fi and a real location
+is configured with nothing to migrate, and one with Wi-Fi and 0,0 (a range
+change wrote the default back to NVS) gets the location step at boot. A move
+to 0,0 is refused everywhere: the panel's editor, `/save` and `/api/config`
+(`homeMoveAllowed`); a request that leaves an unset location unset is not a
+move and passes.
+
 **Units are a DISPLAY layer and nothing else** (`core/units.h`). `g_wx.tempC`
 is Celsius, `g_set.rangeKm` is kilometres, and `/api/state`, MQTT, the map
 cache path `/mp/r<km>` and the track filter are all metric regardless of the
@@ -566,7 +632,9 @@ regardless of distance, and a fingertip is 8–10 mm.
 - The **desktop harness** (`desktop/`) compiles these same `ui_*.cpp` against
   SDL2 and renders every screen and nine scenarios headless in ~2 s. Use it
   for anything about layout, typography or state; it says nothing about DMA,
-  panel colour or touch. See `desktop/README.md`. It runs as a configured
+  panel colour or touch. See `desktop/README.md`. `--check` drives the real
+  screens through behaviour sequences (Wi-Fi rescan, coordinates, first run)
+  against a model of the core's station. It runs as a configured
   device, with a placeholder Web & API password, so published images carry no
   "WEB CONSOLE OPEN" banner; `--open-console` renders the banner state.
 - **The harness's ground is synthetic — never judge the MAP against it.**
