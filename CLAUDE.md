@@ -19,7 +19,7 @@ that keep the renderer from fighting the panel DMA.
 | What is shipped, parked and blocked | [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 | Tests, CI gates, review and release flow | [`docs/TESTING.md`](docs/TESTING.md) |
 
-Current version **v7.2.6**. The firmware is an LVGL 8.3 application under
+Current version **v7.3.0**. The firmware is an LVGL 8.3 application under
 `firmware/AirRadar/`; the root `AirRadar.ino` is the **legacy v6** single-sketch
 app, kept only as the reference for proven data and bring-up logic. The rules
 below apply to both.
@@ -230,6 +230,98 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    argument for testing input guards with input that is *wrong*, not input that
    is empty.
 
+Rules 31-38 came out of the v7.3.0 security review rather than out of a
+failure on the panel, which is the point of most of them: they are the
+failures nobody would have seen until the day they mattered.
+
+31. **(v7.3) The core confirms every OTA image before `setup()` runs unless
+   `verifyRollbackLater()` is overridden.** `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`
+   is set in the prebuilt bootloader, so rollback looked available. But
+   `initArduino()` calls the weak `verifyOta()` and marks the running image
+   valid before a line of ours executes (`esp32-hal-misc.c:314-325`), so an
+   image that crashed in `setup()` was already the only image. Rollback had
+   been dead since OTA landed, and only a bad update could have shown it.
+   `svc/ota.cpp` overrides `verifyRollbackLater()`, and `logic/ota_confirm.cpp`
+   confirms only after the display is up, one full loop pass has run, and
+   Wi-Fi has held for 15 s (or 120 s have passed without it). **Never remove the
+   override**, and never confirm earlier. Corollary: a deliberate reboot inside
+   that window (a Wi-Fi save seconds after an OTA) also rolls back. USB-flashed
+   images are never on probation.
+32. **(v7.3) A signed OTA image is `image ‖ RSA-PSS-SHA256 ‖ zeros to 512`, and
+   the device holds back the last 512 bytes.** Until v7.3.0, `/update`
+   installed anything that passed ESP-IDF's format check, and with the default
+   empty password that meant anything from anyone on the LAN. The format is the
+   core's own `bin_signing.py`, but not its `installSignature()` path: that
+   needs the image size up front, and a browser upload of unknown length would
+   feed the signature into the digest it signs. `logic/ota_frame.cpp` withholds
+   the trailing block from `Update.write()` and the hash, requires the padding
+   to be zero, verifies with the core's `UpdaterRSAVerifier`, and only then
+   calls `Update.end(true)`. `UPDATE_SIGN` comes from `build_opt.h` beside the
+   `.ino`; `svc/ota.cpp` refuses to compile without it. The public key is
+   `svc/ota_pubkey.h` (`tools/ota-keygen.sh --header` rewrites it). A key change
+   needs a release that devices accept under the old key, and **a lost key
+   means every v7.3.0+ device updates over USB only.**
+33. **(v7.3) The console runs under a nonce CSP: never put an `on*=` or a
+   `style=` attribute in its markup.** The CSP blocks both, and the page reports
+   nothing: the control just stops working. Turning the CSP on found eight,
+   among them the four `confirm()` guards on `/net`, `/wifi`, `/update` and
+   `/forget`, which, blocked, would have let those forms post without asking.
+   Wire handlers in the script (`data-confirm` and friends), hide with the
+   `.hid` class, and let `tests/web/console_csp.test.cjs` catch the next one.
+34. **(v7.3) A request head must fit one TCP segment.** The core's `WebServer`
+   reads a whole request, blocking `loop()`, before any handler or `authed()`
+   runs, so one client dripping a header byte a second could hold the panel.
+   `GatedWebServer` (`svc/web_gate.cpp`) peeks the socket (`MSG_PEEK` plus
+   `FIONREAD`, never consuming a byte) and hands a request to the stock parser
+   only once its head, and a bounded body, has fully arrived; limits are in
+   `logic/req_gate.cpp`. lwIP peeks a single segment, so a head split across
+   two is refused with 431. **Do not raise `AR_WEB_HEAD_MAX` above the MSS
+   (1436).** An authenticated `/update` still streams through `loop()`.
+35. **(v7.3) A provider can answer 200 with a valid image that is not a map.**
+   By November 2026 CARTO's keyless raster tiles all returned the same
+   2,513-byte "API KEY REQUIRED" PNG: HTTP 200, a well-formed 256x256 image
+   that passes every decode check. v7.2.6 would have stitched fifteen of them,
+   and because a cache file is trusted forever, shown the placeholder on that
+   device permanently. `logic/tile_guard.cpp` refuses a mosaic when a tile's
+   ETag starts with `"wm-` or when every tile has the same CRC, and a refused
+   mosaic is never resampled or written; `/metrics` reports
+   `airradar_map_status{reason="provider_placeholder"}`. Same lesson as
+   RainViewer's "Zoom Level Not Supported" tile in v7.2.3: a decodable image
+   proves nothing about what it shows. The identical-tile test assumes a
+   mosaic is never all one tile, which a receiver at sea would break.
+36. **(v7.3) A parser's buffer does not bound the body, and a parse failure is
+   not an outage.** The feed was deserialised whole into a 64 KB document; at
+   about 540 B per fully populated aircraft on the device, it overflowed
+   somewhere between ~120 and ~310 aircraft. The overflow was then handled like
+   an unreachable feeder, so a busy sky fell back to airplanes.live, whose query
+   carries the home position. The feed is now streamed one aircraft at a time
+   into a 2 KB document (`net/feed_stream.h`, `logic/json_walk.cpp`), and
+   `logic/feed_policy.cpp` allows the cloud only when the feeder could not be
+   reached or answered something other than 200. A body that arrived and could
+   not be used is a local fault: it is counted on `/metrics`
+   (`airradar_feed_parse_failures`) and never leaves the LAN.
+37. **(v7.3) A cache file must prove what it holds, in the same write that
+   stores it.** Rule 24 put the recipe in the key, but nothing checked the
+   *file*: a stale `s_cacheOnlyRange` could write a 150 km map into `/mp/r50`
+   for good, and a logo whose decode failed was stored as a white chip for
+   good. `/mp/r<km>` now ends in a 24-byte trailer (recipe, range, lat/lon,
+   CRC-32) and each `/lg/<ICAO>` starts with an 8-byte header, both written in
+   the same pass as the pixels, so they cost no extra write (rule 22). A file
+   that fails its check is **ignored, not deleted**: a delete is a flash write,
+   and the refetch overwrites it in place anyway. `/rt/tbl` is re-validated
+   record by record at load instead. Note that `AR_MAP_RECIPE` 4 rejects every
+   v7.2.6 map, so every upgraded device refetches once.
+38. **(v7.3) Format the cache partition only when it is erased, and decide
+   before the first mount.** `FFat.begin(true)` formats on `FR_NO_FILESYSTEM` or
+   `FR_INT_ERR`, and a virgin partition, a damaged boot sector and a transient
+   fault all produce those, so one bad mount could wipe every cache. The raw
+   bytes can tell them apart, but only before mounting, because wear levelling
+   writes its state sectors on mount. `net/fscache.cpp` reads the partition's
+   first 4 KB and last 12 KB once per boot: erased means first boot, so format;
+   anything else mounts without format, and a failure leaves the caches off for
+   that boot. The cost is that a corrupted partition stays unmounted until it
+   is erased by hand (`firmware/BUILD.md` §E).
+
 
 ## Threading contract
 
@@ -272,6 +364,15 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
   dimming, rings, dot states), never what it already labels. Built once at boot
   and hidden, so it costs nothing until shown. Its scrim is clickable both to
   dismiss and to stop taps falling through to the scope underneath.
+- **Web console access** (`logic/web_policy.cpp`). With no Web & API password,
+  every route that changes what the device runs, where it connects or who can
+  log in answers 403 before any side effect, `POST /api/config` refuses the same
+  fields one by one, and the panel shows a change-cached banner. The first
+  password is set **only on the touchscreen**: a web route that could set it
+  would let whoever reached the console first lock the owner out. A new route
+  or a new `/api/config` field is classified there, with a host test, in the
+  same change. `authed()` checks Host, then `Sec-Fetch-Site`, then Origin, then
+  the throttle, then the password (rule 15).
 - The v6 sprite/`restore()` model in the root sketch is superseded, but its
   *reason* carries forward unchanged: the panel DMA owns the PSRAM bus, so the
   renderer must repaint only what actually changed.
@@ -283,11 +384,20 @@ README lists the sources; these are the details that matter in the code.
 - **Feeder** — readsb/tar1090 dialect, top-level `aircraft` key. Auto-retries on
   the alternate `/tar1090/data/` ↔ `/data/` path. Entries with `seen_pos > 15 s`
   are skipped so *our* coast logic owns stale positions rather than the feeder's.
-  Local and cloud share one `fetchParse()` and one ArduinoJson filter.
+  The body is streamed one aircraft at a time through one ArduinoJson element
+  filter (rule 36); every string is held to its alphabet at parse
+  (`logic/text_valid.cpp`) and every number must be finite and on the globe
+  (`logic/geo.cpp`, `logic/feed_sanitize.cpp`). The cloud is tried only when
+  the feeder is unreachable or not 200. Every body read has an overall deadline
+  (`net/deadline_stream.h`), not just per-read timeouts; HTTPClient's header
+  phase still has none.
 - **Routes** — callsign is sanitized to `[A-Za-z0-9]` before it reaches the URL;
   it comes straight off the ADS-B wire and would otherwise be injectable. Only a
   *definitive* answer (HTTP 200 or 404) sets `routeTried` — a shed fetch must
-  stay retryable, or one hiccup blanks a route for the rest of the boot.
+  stay retryable, or one hiccup blanks a route for the rest of the boot. The
+  route table is **loop-owned**: the task posts its cleaned result through
+  `g_routeRes*` and `enrichApplyRoute()` is the only writer. A 404 is stored as
+  an empty route with no expiry.
 - **ISS** — plain HTTP on purpose: one less ~35 KB mbedTLS handshake, and one
   less competitor for the single-slot TLS gate at a 15 s cadence. (The original
   "esp-tls leaks ~1.5 KB per connection" rationale is **retracted** — see
@@ -295,7 +405,12 @@ README lists the sources; these are the details that matter in the code.
 - **Base map** — 5×3 CARTO `dark_nolabels` stitch → blue-tint → coverage-lens
   dim → **bearing bezel** → 800×480 RGB565. The transient 1.9 MB mosaic is
   freed immediately after resampling. Cached to FATFS `/mp/r<km>` keyed by
-  `/mp/key`, which carries {lat, lon, `AR_MAP_RECIPE`} — see rule 24.
+  `/mp/key`, which carries {lat, lon, `AR_MAP_RECIPE`} — see rule 24 — and each
+  file ends in its own trailer (rule 37). Every tile passes `logic/png_check.cpp`
+  before LovyanGFX decodes it (its stride arithmetic wraps on a crafted IHDR),
+  and the mosaic passes the placeholder test (rule 35). Every automatic fetch
+  shares one backoff, 30 s doubling to 1 h (`logic/map_sched.cpp`); only a range
+  or location change by the user bypasses it.
   **Flash writes are chunked at 32 KB** — one large write stalls the LCD DMA.
 - **Bearing bezel** (`ui/bezel.cpp`) — a tick every 10°, longer every 30°,
   engraved into the map buffer *after* the coverage lens so it is not dimmed
@@ -307,11 +422,24 @@ README lists the sources; these are the details that matter in the code.
 - **Logos** — three tiers: RAM (24 slots) → FATFS `/lg/<ICAO>` → network. The
   prefetch pass touches `lastUse` for every *visible* airline, otherwise live
   entries become the LRU victim and a evicted `LOGO_MISS` causes repeat 404s
-  over TLS.
-- **Route cache** — 192 entries mirrored to FATFS `/rt/tbl`, flushed every 60 s.
+  over TLS. The pack URL is pinned to a commit of the third-party repo. A logo
+  is `LOGO_OK` only if its body matched `Content-Length`, passed `pngCheck` and
+  decoded; a bad one backs that airline off (1 min to 1 h) and is never written.
+  `/lg` is capped at `AR_LOGO_FS_MAX` (512); when full, one 45 s gap evicts and
+  the next saves, so it is still one FATFS operation per gap (rule 22).
+- **Route cache** — 192 entries mirrored to FATFS `/rt/tbl`, flushed 15 min
+  after the first unflushed change (rule 22). A record that today's validation
+  would not write is dropped at load and fetched again.
+- **Cache partition** — mounted once per boot by `net/fscache.cpp` for all three
+  caches; formatted only when the raw partition is erased (rule 38).
 - **TLS discipline (non-negotiable):** one secure connection at a time via
   `tlsTryAcquire()`; the aircraft feed has priority (`essential=true`); optional
   fetches are shed below the internal-heap floor. Concurrent TLS starves mbedTLS.
+  Priority alone did not stop the map task holding the slot for a whole 15-tile
+  stitch, so the feed's cloud pass now raises "yield wanted" while it waits
+  (`logic/tls_policy.cpp`): optional callers cannot take the slot, and the map
+  task hands it over between tiles and takes it back or abandons the mosaic.
+  Any new long holder must yield between units of work the same way.
 
 ## NVS schema (Preferences namespace `"radar"`)
 
@@ -389,9 +517,11 @@ regardless of distance, and a fingertip is 8–10 mm.
   carry a distinction. The watchlist is marked by *form* (brackets) so hue
   means altitude and nothing else.
 - The **desktop harness** (`desktop/`) compiles these same `ui_*.cpp` against
-  SDL2 and renders every screen and seven scenarios headless in ~2 s. Use it
+  SDL2 and renders every screen and nine scenarios headless in ~2 s. Use it
   for anything about layout, typography or state; it says nothing about DMA,
-  panel colour or touch. See `desktop/README.md`.
+  panel colour or touch. See `desktop/README.md`. It runs as a configured
+  device, with a placeholder Web & API password, so published images carry no
+  "WEB CONSOLE OPEN" banner; `--open-console` renders the banner state.
 - **The harness's ground is synthetic — never judge the MAP against it.**
   `firmware/tools/tintpreview.py` fetches the real CARTO tiles and runs
   `maptiles.cpp`'s own tint and lens arithmetic over them, which is the only
@@ -400,7 +530,9 @@ regardless of distance, and a fingertip is 8–10 mm.
   water 9, land 38, max 41) where the fake field averaged 76, and because the
   tint's additive floors (+7/+14/+26) dominate at those levels,
   `TINT_LUM_NUM` 16 -> 11 moves the disc mean only 27 -> 22. A knob that looks
-  decisive in the harness can be nearly inert on the device.
+  decisive in the harness can be nearly inert on the device. Since CARTO's
+  keyless tiles became a placeholder (rule 35), it needs a keyed source to
+  show anything real.
 - Regenerate images with `firmware/tools/genassets.py`.
 - **Fonts: six faces.** `font_hero56` / `font_clock36` (InterDisplay Light,
   **tnum frozen**), `font_id28` (Inter Medium), `font_val22` (Inter Medium,
@@ -486,6 +618,23 @@ does, do its check by hand and say so in the PR or merge message. The rules:
 8. **Never install the merged image on a configured device** (rule 28). First
    install is tested on a spare or erased board.
 
+**What runs today (v7.3.0), all locally; there is no CI yet.** `make -C
+tests/host` builds and runs the `logic/` unit tests under ASan and UBSan (it
+links OpenSSL 3's libcrypto as the oracle for the OTA framing), and `make -C
+tests/host coverage` prints per-file line coverage against the 80% gate.
+`tools/policy-check.sh` is the repo-policy gate: run it before every commit,
+with `$AR_PRIVATE_IDENTIFIERS` naming the out-of-repo identifier list (it
+reports entry numbers, never values, and refuses a list inside the repo); it
+prints `FAIL [check] file:line` and never the matched text. `tests/web/`
+holds the Playwright tests (`run.sh` for the console's CSP and XSS tests,
+`npm test` for the flasher), and `tests/release/*.sh` check a built ELF (no
+`AR_DIAG` endpoints, the rollback hook present). Published images come only
+from `tools/release-build.sh`, which compiles without host paths, signs the app
+through `tools/ota-sign.sh <in.bin> <out.bin>` with the key named by
+`$AR_OTA_KEY`, merges with `--flash-mode keep` and writes the SHA-256 files;
+`tests/tools/test_ota_sign.sh` checks the signer with throwaway keys. The
+private key never enters the repo, a log or a message.
+
 ## Network environment (troubleshooting)
 
 The feeder typically runs on a separate host; adapt to your own setup.
@@ -497,4 +646,6 @@ The feeder typically runs on a separate host; adapt to your own setup.
 - If the feeder is on a different VLAN/subnet than the display, the firewall
   needs a pass rule for **TCP → &lt;feeder-ip&gt;:8080**. If the panel shows CLOUD
   instead of your local source, suspect that rule or a wrong feeder URL first —
-  `GET /api/probe?url=` runs the fetch from the device and settles it.
+  `POST /api/probe` (`curl -u admin --data-urlencode url=<feeder-url>
+  http://airradar.local/api/probe`) runs the fetch from the device and settles
+  it. It needs a Web & API password to be set.
