@@ -15,6 +15,7 @@
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include "../core/tracks.h"
+#include "../logic/mqtt_text.h"
 
 // ---------- file-local constants ----------
 static const uint16_t kDefaultPort       = 1883;
@@ -61,10 +62,13 @@ static bool mqttParseUri(const String& uri) {
     Serial.println("[mqtt] no broker URI configured");
     return false;
   }
+  // Logs carry scheme://host:port only. The configured URI may hold
+  // user:pass@, and v7.2.6 printed it whole on exactly these errors (C12).
+  char safe[96];
+  mqttUriForLog(uri.c_str(), safe, sizeof(safe));
   static const char* kScheme = "mqtt://";
   if (!uri.startsWith(kScheme)) {
-    Serial.printf("[mqtt] unsupported scheme in \"%s\" - only mqtt:// is supported\n",
-                  uri.c_str());
+    Serial.printf("[mqtt] unsupported scheme in \"%s\" - only mqtt:// is supported\n", safe);
     return false;
   }
   String rest = uri.substring(strlen(kScheme));
@@ -89,7 +93,7 @@ static bool mqttParseUri(const String& uri) {
   if (colon >= 0) {
     long p = rest.substring(colon + 1).toInt();
     if (p < 1 || p > 65535) {
-      Serial.printf("[mqtt] invalid port in \"%s\"\n", uri.c_str());
+      Serial.printf("[mqtt] invalid port in \"%s\"\n", safe);
       return false;
     }
     s_port = (uint16_t)p;
