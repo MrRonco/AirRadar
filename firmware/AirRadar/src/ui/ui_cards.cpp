@@ -861,7 +861,10 @@ static void buildPassBanner(lv_obj_t* parent) {
   lv_obj_set_style_pad_hor(s_pwBanner, PW_BANNER_PAD, 0);
   lv_obj_set_size(s_pwBanner, LV_SIZE_CONTENT, PW_BANNER_H);
   lv_obj_t* l = mkLbl(s_pwBanner, F_MONO13, C_IVORY2);
-  lv_label_set_text(l, "WEB CONSOLE OPEN \xC2\xB7 SET A PASSWORD IN SETTINGS");
+  // The path to the fix, not just "in settings": since the tabs, the Web
+  // password is one tap deeper. U+203A exists in font_micro13 only, which is
+  // this label's face; --check banner tests every glyph against it.
+  lv_label_set_text(l, "WEB CONSOLE OPEN \xC2\xB7 SETTINGS \xE2\x80\xBA NETWORK");
   lv_obj_center(l);
   lv_obj_align(s_pwBanner, LV_ALIGN_TOP_MID, 0, PW_BANNER_Y);
   lv_obj_clear_flag(s_pwBanner, LV_OBJ_FLAG_CLICKABLE);   // a notice, not a control
