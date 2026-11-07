@@ -169,7 +169,11 @@ static lv_obj_t* mkRow(lv_obj_t* group, const char* key, bool divider) {
   // every key by ~20% and pushed the densest rows (Night mode, Aircraft class)
   // past the row width — LVGL flex does not shrink children, it overflows, so
   // the value cluster ended up drawn on top of the key.
-  lv_obj_set_width(k, SET_KEY_W);
+  //
+  // And one line HIGH. LONG_DOT only dots when the height is fixed; with
+  // SIZE_CONTENT the label wraps instead, which is how "Web & API password"
+  // came out on two lines with its value beside the first.
+  lv_obj_set_size(k, SET_KEY_W, lv_font_get_line_height(F_UI15));
   lv_label_set_long_mode(k, LV_LABEL_LONG_DOT);
   return r;
 }
@@ -1314,7 +1318,9 @@ void settingsBuild() {
   // told the owner it locked the touchscreen. It does not, and someone could
   // reasonably have made a security decision on that. A real panel lock is a
   // separate feature and deserves a separate name.
-  r = mkRow(g, "Web & API password", false);
+  // "Web password", not "Web & API password": the longer one did not fit
+  // SET_KEY_W and wrapped. The editor's title still says WEB & API.
+  r = mkRow(g, "Web password", false);
   s_vPPass = mkChevronValue(r, "off");
   lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(r, editPPass, LV_EVENT_CLICKED, NULL);
