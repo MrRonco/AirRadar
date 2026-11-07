@@ -166,6 +166,22 @@ long harnessFlushOf(void (*act)(), lv_area_t* box, int* areas) {
   return s_flushPx;
 }
 
+// The settings tab whose label reads NAME, case-insensitively, tapped.
+static bool openTab(const char* name) {
+  lv_obj_t* root = uiScreenRoot(SCR_SETTINGS);
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(root); i++) {
+    lv_obj_t* t = lv_obj_get_child(root, i);
+    if (lv_obj_get_width(t) != SET_TAB_W || lv_obj_get_height(t) != SET_TAB_H) continue;
+    lv_obj_t* l = lv_obj_get_child(t, 0);
+    if (l && lv_obj_check_type(l, &lv_label_class) && !strcasecmp(lv_label_get_text(l), name)) {
+      lv_event_send(t, LV_EVENT_CLICKED, nullptr);
+      for (int k = 0; k < 4; k++) { lv_timer_handler(); SDL_Delay(10); }
+      return true;
+    }
+  }
+  return false;
+}
+
 static void banner() {
   printf("\nAirRadar UI harness — %dx%d\n", SCR_W, SCR_H);
   printf("  1..%d  scenario      SPACE  next scenario\n", SCN_COUNT);
@@ -179,7 +195,7 @@ int main(int argc, char** argv) {
   const char* screen = "main";
   int tintNum = 0;
   bool imperial = false;
-  int  scrollY = 0;              // 0 = leave fakemap.cpp's own default alone
+  const char* tabName = nullptr;
   const char* mapFile = nullptr;
   const char* check = nullptr;
   const char* firstRun = nullptr;
@@ -196,11 +212,10 @@ int main(int argc, char** argv) {
     // rather than a keypress: every unit-bearing reading has to be checked for
     // width at once, and "155 MI" is not the same size as "250 KM".
     else if (!strcmp(argv[i], "--imperial")) imperial = true;
-    // --scroll N pushes the settings columns down before the shot. Without it
-    // the harness can only ever review the top 352 px of a screen that is
-    // ~630 px tall, which is how two new rows got added without anyone being
-    // able to look at them.
-    else if (!strcmp(argv[i], "--scroll") && i + 1 < argc) scrollY = atoi(argv[++i]);
+    // --tab NAME opens a settings tab (radar, display, network, system) by
+    // tapping it, the way a finger would. It replaced --scroll: the pages do
+    // not scroll, so a tab is the unit of review.
+    else if (!strcmp(argv[i], "--tab") && i + 1 < argc) tabName = argv[++i];
     // --map FILE swaps the synthetic ground for a real one: an 800x480
     // little-endian RGB565 dump written by firmware/tools/tintpreview.py
     // --rgb565, i.e. real provider tiles through maptiles.cpp's tone, tint and lens.
@@ -289,18 +304,9 @@ int main(int argc, char** argv) {
                  tzIndexOf(g_set.tz.c_str()), nullptr);
     }
     for (int i = 0; i < 8; i++) { lv_timer_handler(); SDL_Delay(20); }
-    if (scrollY) {
-      lv_obj_t* root = uiScreenRoot(g_screen);
-      for (uint32_t i = 0; i < lv_obj_get_child_cnt(root); i++) {
-        lv_obj_t* c = lv_obj_get_child(root, i);
-        // Only things with content BELOW the fold. LVGL flags plain labels
-        // scrollable too, and scrolling those just walked the page title off
-        // the top of the diagnostic.
-        if (lv_obj_has_flag(c, LV_OBJ_FLAG_SCROLLABLE) &&
-            lv_obj_get_scroll_bottom(c) > 0)
-          lv_obj_scroll_by(c, 0, -scrollY, LV_ANIM_OFF);
-      }
-      for (int i = 0; i < 4; i++) { lv_timer_handler(); SDL_Delay(10); }
+    if (tabName && !openTab(tabName)) {
+      fprintf(stderr, "no settings tab %s\n", tabName);
+      return 1;
     }
     uiTick(millis());
     lv_timer_handler();
