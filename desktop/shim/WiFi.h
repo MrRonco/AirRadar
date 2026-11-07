@@ -56,7 +56,9 @@ struct WiFiShim {
   const char* goodPass = nullptr;     // null: every begin() connects at once
   int  scansRefused = 0, begins = 0;
   int  status()                 { return st; }
-  void mode(int)                {}
+  int  md = WIFI_STA;
+  void mode(int m)              { md = m; }
+  int  getMode()                { return md; }
   void setSleep(bool)           {}
   void begin(const char*, const char* pass) {
     begins++;

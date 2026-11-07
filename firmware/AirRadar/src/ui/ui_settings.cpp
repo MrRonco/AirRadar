@@ -37,6 +37,9 @@ static WifiFlow s_wf = {WFP_IDLE, 0, 0, 0, false};
 static String   s_pendSsid, s_pendPass;
 static lv_obj_t* s_wifiList = nullptr;     // container for scan results
 static lv_obj_t* s_wifiMsg  = nullptr;     // "Scanning..." / "Connecting..."
+static lv_obj_t* s_wifiClose = nullptr;    // hidden during the first run
+static lv_obj_t* s_wifiNext  = nullptr;    // first run only, once a network is stored
+static bool      s_wifiFrClose = false, s_wifiFrNext = false;   // change cache
 
 // text editor
 static lv_obj_t* s_teTitle = nullptr;
@@ -73,6 +76,7 @@ static void toast(const char* msg) {
   lv_obj_align(s_toast, LV_ALIGN_BOTTOM_MID, 0, -18);
   s_toastHideAt = millis() + 1800;
 }
+void uiToast(const char* msg) { toast(msg); }
 
 // ============================================================
 //  Small builders
@@ -388,7 +392,7 @@ static void saveWatchlist(const char* v) {
   refreshFilterRows();
   toast("Watchlist saved");
 }
-static void saveFeeder(const char* v) {
+bool settingsApplyFeeder(const char* v) {
   // Trim, "http://" for a bare host, then the same checks as the console
   // (review R2-S11): an over-long URL used to be stored and silently cut.
   char url[AR_URL_MAX + 1];
@@ -396,7 +400,7 @@ static void saveFeeder(const char* v) {
     String t(v);
     t.trim();
     toast(t.length() ? "Feeder URL invalid" : "Feeder URL empty");
-    return;
+    return false;
   }
   const String s(url);
   g_set.feedUrl = s;
@@ -405,7 +409,9 @@ static void saveFeeder(const char* v) {
   feederKick();
   refreshNetworkRows();
   toast("Feeder saved");
+  return true;
 }
+static void saveFeeder(const char* v) { settingsApplyFeeder(v); }
 static void saveMqttUri(const char* v) {
   const MqttUriAction a = mqttUriDecidePanel(v);   // review R2-S11
   if (a == MQTT_URI_INVALID) { toast("Must be mqtt://host[:port]"); return; }
@@ -416,18 +422,20 @@ static void saveMqttUri(const char* v) {
   mqttRestart();
   toast("MQTT saved");
 }
-static void savePanelPass(const char* v) {
+bool settingsApplyPanelPass(const char* v) {
   // S12: any non-empty string used to become the password guarding /update.
   // Empty still turns it off; anything else must be 8-64 printable ASCII.
   if (panelPassDecidePanel(v) == PPASS_INVALID) {
     toast("Use " AR_STR(AR_PPASS_MIN) "-" AR_STR(AR_PPASS_MAX) " characters");
-    return;
+    return false;
   }
   g_set.panelPass = String(v);
   settingsSaveNetworkExtras();
   refreshNetworkRows();
   toast(g_set.panelPass.length() ? "Password set" : "Password off");
+  return true;
 }
+static void savePanelPass(const char* v) { settingsApplyPanelPass(v); }
 
 // --- static IP chain: IP -> GW -> MASK -> DNS -> confirm reboot ---
 static void ipChainNext(const char* v);
@@ -595,7 +603,9 @@ static void wifiShowMsg(const char* text) {
 static void wifiRun(uint16_t a, int scanN) {
   if (a & WFA_STOP_STA) {
     WiFi.setAutoReconnect(false);
-    WiFi.disconnect(false, false);
+    // Not before the radio exists: the first boot's scan runs before any
+    // WiFi.mode(), and esp_wifi_disconnect() would only log an error.
+    if (WiFi.getMode() != WIFI_OFF) WiFi.disconnect(false, false);
   }
   if (a & WFA_CONN_FAIL) toast("Connection failed");
   if (a & WFA_SCAN_UI) {
@@ -639,9 +649,15 @@ static void wifiPassSaved(const char* pass) {
   uiShow(SCR_WIFI);
   wifiRun(wifiFlowConnect(&s_wf, millis()), 0);
 }
-// The password editor's close (its button or the keyboard's close key) is a
-// way off the Wi-Fi screen too.
-static void wifiPassCancel() { wifiLeave(); uiShow(SCR_SETTINGS); }
+// The password editor's close (its button or the keyboard's close key). In
+// settings it is a way off the Wi-Fi screen. In the first run it is one step
+// back, to the list: v7.2.6 sent both to settings, so the keyboard's
+// lower-left key skipped Wi-Fi setup altogether.
+static void wifiPassCancel() {
+  if (uiFirstRunActive()) { uiShow(SCR_WIFI); return; }
+  wifiLeave();
+  uiShow(SCR_SETTINGS);
+}
 static void wifiNetClicked(lv_event_t* e) {
   int idx = (int)(intptr_t)lv_event_get_user_data(e);
   if (idx < 0 || idx >= AR_MAX_SCAN_APS || !s_scanSsid[idx].length()) return;
@@ -652,8 +668,29 @@ static void wifiNetClicked(lv_event_t* e) {
 }
 static void wifiRescan(lv_event_t*) { wifiStartScan(); }
 static void wifiBack(lv_event_t*) {
+  if (uiFirstRunActive()) return;          // hidden then: nothing is before Wi-Fi
   wifiLeave();
-  uiShow(g_set.wifiSsid.length() ? SCR_SETTINGS : SCR_MAIN);
+  uiShow(SCR_SETTINGS);
+}
+// First run, with a network already stored (back from the location step, or
+// a stored network that was down at boot): carry on without reconnecting.
+static void wifiNext(lv_event_t*) {
+  wifiLeave();
+  uiFirstRunEvent(FRE_COMPLETED);
+}
+
+void wifiScreenFirstRun(bool inFirstRun, bool canContinue) {
+  const bool hideClose = inFirstRun, showNext = inFirstRun && canContinue;
+  if (s_wifiClose && hideClose != s_wifiFrClose) {      // rule 8
+    if (hideClose) lv_obj_add_flag(s_wifiClose, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_clear_flag(s_wifiClose, LV_OBJ_FLAG_HIDDEN);
+    s_wifiFrClose = hideClose;
+  }
+  if (s_wifiNext && showNext != s_wifiFrNext) {
+    if (showNext) lv_obj_clear_flag(s_wifiNext, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_wifiNext, LV_OBJ_FLAG_HIDDEN);
+    s_wifiFrNext = showNext;
+  }
 }
 
 static void wifiBuildList(int n) {
@@ -692,7 +729,7 @@ static void wifiBuildList(int n) {
 void wifiScreenBuild() {
   lv_obj_t* root = uiScreenRoot(SCR_WIFI);
   mkTitle(root, "WI-FI");
-  mkCloseBtn(root, wifiBack);
+  s_wifiClose = mkCloseBtn(root, wifiBack);
   s_wifiMsg = lv_label_create(root);
   lv_label_set_text(s_wifiMsg, "Scanning...");
   lv_obj_set_style_text_font(s_wifiMsg, F_UI15, 0);
@@ -717,6 +754,24 @@ void wifiScreenBuild() {
   lv_obj_set_style_text_color(rl, C_INK, 0);
   lv_obj_center(rl);
   lv_obj_add_event_cb(rescan, wifiRescan, LV_EVENT_CLICKED, NULL);
+
+  // Outlined, under RESCAN: picking a network is still the main action here.
+  s_wifiNext = lv_btn_create(root);
+  lv_obj_set_size(s_wifiNext, 160, 46);
+  lv_obj_set_pos(s_wifiNext, 610, 170);
+  lv_obj_set_style_bg_opa(s_wifiNext, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_color(s_wifiNext, C_CY, 0);
+  lv_obj_set_style_border_opa(s_wifiNext, 140, 0);
+  lv_obj_set_style_border_width(s_wifiNext, 1, 0);
+  lv_obj_set_style_shadow_width(s_wifiNext, 0, 0);
+  lv_obj_set_style_radius(s_wifiNext, R_MD, 0);
+  lv_obj_t* nl = lv_label_create(s_wifiNext);
+  lv_label_set_text(nl, "NEXT");
+  lv_obj_set_style_text_font(nl, F_UI15, 0);
+  lv_obj_set_style_text_color(nl, C_CY, 0);
+  lv_obj_center(nl);
+  lv_obj_add_event_cb(s_wifiNext, wifiNext, LV_EVENT_CLICKED, NULL);
+  lv_obj_add_flag(s_wifiNext, LV_OBJ_FLAG_HIDDEN);
 }
 
 // ============================================================
@@ -808,14 +863,24 @@ static void coordSave(lv_event_t*) {
     toast("Invalid coordinates");
     return;
   }
+  // 0,0 is what an erased device has, and storing it would only send the
+  // next boot back to the first run's location step (logic/first_run).
+  if (!firstRunLocationSet(la, lo)) {
+    toast("0, 0 is not a location");
+    return;
+  }
   g_set.homeLat = la;
   g_set.homeLon = lo;
   applyNewLocation();
   refreshLocationRows();
   toast("Location saved");
-  uiShow(SCR_SETTINGS);
+  if (uiFirstRunActive()) uiFirstRunEvent(FRE_COMPLETED);
+  else uiShow(SCR_SETTINGS);
 }
-static void coordCancel(lv_event_t*) { uiShow(SCR_SETTINGS); }
+static void coordCancel(lv_event_t*) {
+  if (uiFirstRunActive()) uiFirstRunEvent(FRE_BACK);   // back to Wi-Fi
+  else uiShow(SCR_SETTINGS);
+}
 
 void coordsScreenBuild() {
   lv_obj_t* root = uiScreenRoot(SCR_COORDS);
@@ -853,15 +918,32 @@ void coordsScreenBuild() {
   lv_obj_center(sl);
   lv_obj_add_event_cb(save, coordSave, LV_EVENT_CLICKED, NULL);
 
+  // Between the fields and the keypad, which is otherwise empty.
+  lv_obj_t* hint = lv_label_create(root);
+  lv_label_set_text(hint, "Decimal degrees. South and west are negative.");
+  lv_obj_set_style_text_font(hint, F_UI15, 0);
+  lv_obj_set_style_text_color(hint, C_IVORY2, 0);
+  lv_obj_set_pos(hint, 30, 172);
+
   s_coordKb = lv_keyboard_create(root);
   lv_keyboard_set_mode(s_coordKb, LV_KEYBOARD_MODE_NUMBER);
   lv_obj_set_size(s_coordKb, SCR_W, 240);
   lv_obj_align(s_coordKb, LV_ALIGN_BOTTOM_MID, 0, 0);
   lv_keyboard_set_textarea(s_coordKb, s_taLat);
+  // The keypad's own OK and close keys do what SAVE and the close button do.
+  // Unwired, they did nothing, and a close key that does nothing is how the
+  // text keyboard's became a way out of Wi-Fi setup.
+  lv_obj_add_event_cb(s_coordKb, coordSave, LV_EVENT_READY, NULL);
+  lv_obj_add_event_cb(s_coordKb, coordCancel, LV_EVENT_CANCEL, NULL);
 }
 
 // SCR_COORDS entry values refresh
 static void coordsPrefill() {
+  if (!uiLocationSet()) {                 // the placeholders say what goes where
+    lv_textarea_set_text(s_taLat, "");
+    lv_textarea_set_text(s_taLon, "");
+    return;
+  }
   char b[16];
   snprintf(b, sizeof(b), "%.6f", g_set.homeLat);
   lv_textarea_set_text(s_taLat, b);
@@ -897,6 +979,42 @@ static void teKbEvent(lv_event_t* e) {
 }
 
 static void teCancelBtn(lv_event_t*) { teCancel(); }
+static void teSkipBtn(lv_event_t*) {
+  void (*cb)() = s_teFlow.onSkip;
+  if (cb) cb();
+}
+
+// The strip between the field (ends y 124) and the keyboard (starts y 180).
+static const int TE_SKIP_W = 120, TE_SKIP_H = 44, TE_STRIP_Y = 130;
+static const int TE_HINT_W = 744 - TE_SKIP_W - 16;   // field width less SKIP
+
+static void texteditFlowChrome(lv_obj_t* root, const TextEditFlow& flow) {
+  if (flow.hint) {
+    lv_obj_t* h = lv_label_create(root);
+    lv_obj_set_width(h, TE_HINT_W);                    // rule 13: fixed, dotted
+    lv_label_set_long_mode(h, LV_LABEL_LONG_DOT);
+    lv_label_set_text(h, flow.hint);
+    lv_obj_set_style_text_font(h, F_UI15, 0);
+    lv_obj_set_style_text_color(h, C_IVORY2, 0);
+    lv_obj_set_pos(h, 30, TE_STRIP_Y + 11);
+  }
+  if (!flow.onSkip) return;
+  lv_obj_t* b = lv_btn_create(root);
+  lv_obj_set_size(b, TE_SKIP_W, TE_SKIP_H);
+  lv_obj_set_pos(b, 28 + 744 - TE_SKIP_W, TE_STRIP_Y);  // flush with the field
+  lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_color(b, C_CY, 0);
+  lv_obj_set_style_border_opa(b, 140, 0);
+  lv_obj_set_style_border_width(b, 1, 0);
+  lv_obj_set_style_shadow_width(b, 0, 0);
+  lv_obj_set_style_radius(b, R_MD, 0);
+  lv_obj_t* l = lv_label_create(b);
+  lv_label_set_text(l, "SKIP");
+  lv_obj_set_style_text_font(l, F_UI15, 0);
+  lv_obj_set_style_text_color(l, C_CY, 0);
+  lv_obj_center(l);
+  lv_obj_add_event_cb(b, teSkipBtn, LV_EVENT_CLICKED, NULL);
+}
 
 void texteditOpen(const char* title, const char* initial, bool password,
                   void (*onSave)(const char*)) {
@@ -921,7 +1039,6 @@ void texteditOpenFlow(const char* title, const char* initial, bool password,
 
   s_teTa = lv_textarea_create(root);
   lv_textarea_set_one_line(s_teTa, true);
-  lv_textarea_set_text(s_teTa, initial ? initial : "");
   lv_textarea_set_password_mode(s_teTa, password);
   lv_textarea_set_max_length(s_teTa, 160);
   lv_obj_set_size(s_teTa, 744, 52);
@@ -931,6 +1048,11 @@ void texteditOpenFlow(const char* title, const char* initial, bool password,
   lv_obj_set_style_text_font(s_teTa, F_UI15, 0);
   lv_obj_set_style_text_color(s_teTa, C_IVORY, 0);
   lv_obj_set_style_radius(s_teTa, R_MD, 0);
+  // Text LAST, once the field has its size and font. Set first, the cursor
+  // was scrolled into view at the default width and the offset kept: the
+  // feeder URL opened as "://adsb.local:8080/..." with its scheme cut off.
+  lv_textarea_set_text(s_teTa, initial ? initial : "");
+  texteditFlowChrome(root, flow);
 
   s_teKb = lv_keyboard_create(root);
   lv_obj_set_size(s_teKb, SCR_W, 300);
@@ -1179,7 +1301,8 @@ static void wifiCommit() {
   enrichKickWeather();
   refreshNetworkRows();
   toast("Connected");
-  uiShow(SCR_MAIN);
+  if (uiFirstRunActive()) uiFirstRunEvent(FRE_COMPLETED);   // on to location
+  else uiShow(SCR_MAIN);
 }
 
 // ============================================================

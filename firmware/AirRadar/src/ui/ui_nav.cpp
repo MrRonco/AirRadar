@@ -36,6 +36,7 @@ void uiInit() {
   coordsScreenBuild();
   pickerBuild();
   uiNoticeBuild();                // hidden, on lv_layer_top(); /update shows it
+  uiFirstRunBuild();              // hidden caption; uiFirstRunBegin decides
   // SCR_TEXTEDIT content is (re)built by texteditOpen()
 
   g_screen = SCR_MAIN;
@@ -44,12 +45,17 @@ void uiInit() {
 
 void uiShow(Screen s) {
   if (s >= SCR_COUNT || !s_roots[s]) return;
+  // The first run's gate. Every path to the main screen -- a close button, a
+  // keyboard's close key, a save that "returns to settings" -- comes through
+  // here, so this is the one place that can promise none of them gets out.
+  if (uiFirstRunRefuses(s)) { uiFirstRunReshow(); return; }
   g_screen = s;
   if (s == SCR_SETTINGS) settingsRefresh();
   // No fade: a 220 ms cross-fade of two full 800x480 screens is the single most
   // expensive thing this UI can ask the renderer to do, against a panel DMA that
   // already needs 25 MB/s.
   lv_scr_load_anim(s_roots[s], LV_SCR_LOAD_ANIM_NONE, 0, 0, false);
+  uiFirstRunSync();
 }
 
 void uiTick(uint32_t nowMs) {

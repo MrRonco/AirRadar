@@ -110,9 +110,9 @@ aircraft are up than the ring is showing.</sub>
 
 </div>
 
-**Everything is configurable on-device.** First boot scans for Wi-Fi and gives you a
-three-layer touch keyboard; coordinates go in on a numpad. After that nothing needs a
-computer — the whole settings tree lives behind the gear.
+**Everything is configurable on-device.** First boot walks you through Wi-Fi and your
+location, on a three-layer touch keyboard and a numpad, then offers a password and a feeder
+URL. After that nothing needs a computer — the whole settings tree lives behind the gear.
 
 <div align="center">
 
@@ -413,20 +413,39 @@ it otherwise, and the failure mode is a confusing wall of missing-symbol errors.
 
 ### First boot
 
-1. The panel scans for Wi-Fi. Pick your network, type the password on the touch keyboard.
-2. Enter your latitude and longitude on the numpad. This is the centre of the scope.
-3. On the panel, set a **Web & API password** (Settings → SYSTEM, 8–64 characters).
-   Until you do, the panel shows a *WEB CONSOLE OPEN* banner and the console refuses
-   firmware updates and Wi-Fi, network, MQTT, feeder-URL and password changes
-   ([why](#access-and-the-web--api-password)).
-4. Set your **Feeder URL** (`http://<your-pi>:8080/data/aircraft.json`), either on the
-   panel (Settings → NETWORK) or in the console at `http://airradar.local/`.
+A new or erased panel walks you through setup, one screen at a time, each marked
+*SETUP 1 OF 4* and so on. The close button and the keyboard's own close key (bottom
+left) always go **back one step**, never out. The main screen opens only once Wi-Fi
+has connected and a location is saved.
+
+1. **Wi-Fi.** Pick your network and type its password on the touch keyboard. A wrong
+   password shows *Connection failed* and the network list comes back by itself, so
+   you can pick it again.
+2. **Location.** Your latitude and longitude in decimal degrees, on the numpad (south
+   and west are negative). This is the centre of the scope. `0, 0` is refused,
+   because that is what an erased panel has.
+3. **Web & API password** (optional: *SKIP*). 8–64 characters, for the user
+   `admin`. Until one is set, the panel shows a *WEB CONSOLE OPEN* banner and the
+   console refuses firmware updates and Wi-Fi, network, MQTT, feeder-URL and
+   password changes ([why](#access-and-the-web--api-password)). The first password
+   can only be set on the panel: here, or later under Settings → SYSTEM. Leaving the
+   field blank is the same as *SKIP*; it never changes a password.
+4. **Feeder URL** (optional: *SKIP*), for example
+   `http://<your-pi>:8080/data/aircraft.json`. A bare host gets `http://`. Skipping
+   keeps the default, `http://adsb.local:8080/data/aircraft.json`. It can also be
+   changed later on the panel (Settings → NETWORK) or, once a password is set, in the
+   console at `http://airradar.local/`.
    A feeder behind Basic auth takes `http://user:pass@<your-pi>:8080/...`. The
    console, the API and the logs never show that `user:pass`, so to change such a
    URL in the console, type the credentials into it again. Only the `user:pass`
    part is hidden: a key in the query string (`?key=...`) is shown as stored.
 
 That is the whole setup. Everything else has a working default.
+
+A panel that is already set up (Wi-Fi and a location) never sees these screens,
+including after an update from v7.2.x. One with Wi-Fi but no location starts at the
+location step. One whose Wi-Fi was forgotten starts at Wi-Fi, shows the stored
+location to confirm, and leaves out the password step if a password already exists.
 
 ### Updating an installed device
 

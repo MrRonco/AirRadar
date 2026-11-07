@@ -379,6 +379,16 @@ failures nobody would have seen until the day they mattered.
    left without a new connect. Without that last step, a router that was down
    while you looked at the list would leave the panel offline until a reboot.
    **A call that can answer "refused" is not fire-and-forget.**
+40. **(v7.3) Every way off a screen goes through one gate.** v7.2.6's Wi-Fi
+   setup had three exits nobody had listed: the text keyboard's lower-left key
+   (`LV_SYMBOL_KEYBOARD`, which LVGL sends as `LV_EVENT_CANCEL`) and the
+   editor's close button both went to settings, and the list's close went to
+   the main screen. Nothing ever asked for a location either, so an erased
+   panel could be "set up" with the radar at 0,0. The first run now lists
+   every exit in `logic/first_run`, and `uiShow()` refuses the main screen,
+   settings and the picker while a step is active. An LVGL keyboard carries
+   its own close and OK keys: wire them, or they are exits (or dead keys --
+   the coordinate keypad's did nothing at all).
 
 
 ## Threading contract
@@ -417,6 +427,15 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
 - **Selection is by ICAO hex** (`g_selHex`), so it survives refreshes and clears
   only when the track drops. `tracksRebuildOrder()` maintains the distance-sorted
   index. The selected target draws last so its label wins overlaps.
+- **First run** (`ui/ui_firstrun.cpp`; every decision in `logic/first_run`).
+  Wi-Fi → location → optional Web & API password → optional feeder URL → main,
+  reusing the settings screens' own editors. `firstRunStart()` picks the step
+  at boot from what is stored, so a configured device never enters it.
+  `uiShow()` asks `uiFirstRunRefuses()` before every switch and refuses main,
+  settings and the picker while a step is active: one gate, so a close button
+  added later cannot leak out of the sequence (rule 40). Close and the
+  keyboard's close key go back one step; the optional steps have SKIP, and a
+  blank password is a skip, never a write (rule 14).
 - **Legend overlay** (`ui/ui_help.cpp`) — the `?` beside the gear. A legend, not
   a manual: it explains only what the display *encodes* (glyph colour and size,
   dimming, rings, dot states), never what it already labels. Built once at boot
@@ -517,6 +536,15 @@ ngw nmask ndns`. v7 adds `tz` (POSIX TZ), `ppass` (panel/API password),
 `tempf` is v7.2.3's Fahrenheit boolean — read once by `settingsLoad()` to
 migrate an existing user onto `units`, never written again.
 
+**"No location" is `lat`/`lon` of exactly 0,0**, the shipped default
+(`AR_DEFAULT_LAT/LON`, open sea in the Gulf of Guinea); a NaN or out-of-range
+value is clamped to it at load. There is no "configured" key: the first run
+starts from `ssid` and this test (`firstRunLocationSet`), so a v7.2.6 device
+with Wi-Fi and a real location is configured with nothing to migrate, and one
+with Wi-Fi and 0,0 (a range change wrote the default back to NVS) gets the
+location step at boot. The panel's editor refuses to store 0,0. The console's
+`/save` can still store it, and the next boot then asks for a location.
+
 **Units are a DISPLAY layer and nothing else** (`core/units.h`). `g_wx.tempC`
 is Celsius, `g_set.rangeKm` is kilometres, and `/api/state`, MQTT, the map
 cache path `/mp/r<km>` and the track filter are all metric regardless of the
@@ -583,7 +611,9 @@ regardless of distance, and a fingertip is 8–10 mm.
 - The **desktop harness** (`desktop/`) compiles these same `ui_*.cpp` against
   SDL2 and renders every screen and nine scenarios headless in ~2 s. Use it
   for anything about layout, typography or state; it says nothing about DMA,
-  panel colour or touch. See `desktop/README.md`. It runs as a configured
+  panel colour or touch. See `desktop/README.md`. `--check` drives the real
+  screens through behaviour sequences (Wi-Fi rescan, coordinates, first run)
+  against a model of the core's station. It runs as a configured
   device, with a placeholder Web & API password, so published images carry no
   "WEB CONSOLE OPEN" banner; `--open-console` renders the banner state.
 - **The harness's ground is synthetic — never judge the MAP against it.**

@@ -89,6 +89,98 @@ void editorEnter(const char* text) {
   lv_event_send(kb, LV_EVENT_READY, nullptr);
 }
 
+// The keyboard's lower-left key: LV_SYMBOL_KEYBOARD, sent as LV_EVENT_CANCEL.
+void keyboardClose(Screen s) {
+  lv_obj_t* kb = findClass(scr(s), &lv_keyboard_class);
+  if (kb) lv_event_send(kb, LV_EVENT_CANCEL, nullptr);
+  else expect(false, "the screen has a keyboard");
+}
+// Every overlay screen's close button carries LV_SYMBOL_CLOSE.
+bool closeShown(Screen s) {
+  lv_obj_t* l = findLabel(scr(s), LV_SYMBOL_CLOSE);
+  return l && visible(l);
+}
+bool labelShown(Screen s, const char* prefix) {
+  lv_obj_t* l = findLabel(scr(s), prefix);
+  return l && visible(l);
+}
+bool captionIs(const char* text) {
+  lv_obj_t* l = findLabel(lv_layer_top(), "SETUP");
+  return text ? (l && visible(l) && !strcmp(lv_label_get_text(l), text))
+              : (!l || !visible(l));
+}
+// Which editor is open, by its title.
+const char* editorTitle() {
+  if (labelShown(SCR_TEXTEDIT, "WEB & API PASSWORD")) return "password";
+  if (labelShown(SCR_TEXTEDIT, "FEEDER URL")) return "feeder";
+  if (labelShown(SCR_TEXTEDIT, "PASSWORD")) return "wifipass";
+  return "?";
+}
+bool onEditor(const char* which) {
+  return g_screen == SCR_TEXTEDIT && !strcmp(editorTitle(), which);
+}
+const char* coordField(int i) {
+  lv_obj_t* root = scr(SCR_COORDS);
+  int n = 0;
+  for (uint32_t k = 0; k < lv_obj_get_child_cnt(root); k++) {
+    lv_obj_t* c = lv_obj_get_child(root, k);
+    if (lv_obj_check_type(c, &lv_textarea_class) && n++ == i) return lv_textarea_get_text(c);
+  }
+  return "?";
+}
+
+void coordsEnter(const char* lat, const char* lon);   // below
+
+lv_area_t box(lv_obj_t* o) {
+  lv_area_t a = {0, 0, -1, -1};
+  if (o) lv_obj_get_coords(o, &a);
+  return a;
+}
+bool apart(const lv_area_t& a, const lv_area_t& b) {
+  return a.x2 < b.x1 || b.x2 < a.x1 || a.y2 < b.y1 || b.y2 < a.y1;
+}
+lv_obj_t* parentOf(lv_obj_t* o) { return o ? lv_obj_get_parent(o) : nullptr; }
+
+// Rules 26 and 27: positions whose right answer is arithmetic, not glyphs.
+// The field is at x 28, 744 wide, so its last column is 771; SKIP is placed
+// flush with it. A hint that does not fit is dotted (LONG_DOT), so an
+// unchanged text is a hint that fits. The caption must clear the title on its
+// left and the close button on its right.
+void checkEditorLayout(const char* hintPrefix) {
+  lv_obj_t* root = scr(SCR_TEXTEDIT);
+  lv_obj_update_layout(root);
+  lv_obj_t* ta = findClass(root, &lv_textarea_class);
+  lv_obj_t* skip = parentOf(findLabel(root, "SKIP"));
+  lv_obj_t* hint = findLabel(root, hintPrefix);
+  lv_obj_t* close = parentOf(findLabel(root, LV_SYMBOL_CLOSE));
+  lv_obj_t* title = lv_obj_get_child(root, 1);         // after the close button
+  lv_obj_t* cap = findLabel(lv_layer_top(), "SETUP");
+  lv_obj_update_layout(lv_layer_top());
+  expect(box(ta).x2 == 771 && box(skip).x2 == 771, "SKIP ends at the field's last column, 771");
+  expect(hint && !strstr(lv_label_get_text(hint), "..."), "the hint fits on its line");
+  expect(apart(box(hint), box(skip)), "the hint clears SKIP");
+  expect(box(skip).y2 < box(findClass(root, &lv_keyboard_class)).y1, "SKIP clears the keyboard");
+  expect(apart(box(cap), box(close)) && apart(box(cap), box(title)),
+         "the caption clears the title and the close button");
+}
+
+
+
+// What a device has after an erase: nothing. The shim's network accepts only
+// the harness password, so the run has to go through a real connect.
+void erase() {
+  g_set.wifiSsid = "";
+  g_set.wifiPass = "";
+  g_set.panelPass = "";
+  g_set.homeLat = AR_DEFAULT_LAT;
+  g_set.homeLon = AR_DEFAULT_LON;
+  g_set.feedUrl = AR_DEFAULT_FEED;
+  g_wifiUp = false;
+  WiFi.st = WL_DISCONNECTED;
+  WiFi.connecting = false;
+  WiFi.goodPass = "harness-pass";
+}
+
 // Issue 1. A freshly erased panel: one wrong password, then RESCAN. v7.2.6
 // showed "Scan failed - RESCAN to retry" from then on, until a power cycle.
 bool checkWifi() {
@@ -126,6 +218,162 @@ bool checkWifi() {
   expect(g_wifiUp && g_set.wifiSsid == "harness-net", "the right password connects and is stored");
   expect(WiFi.autoRe, "auto-reconnect is back on for the stored network (rule 2)");
   return s_bad == 0;
+}
+
+// Issues 2 and 3. The guided first run on an erased panel, every button.
+bool checkFirstRun() {
+  erase();
+  uiShow(SCR_MAIN);
+  uiFirstRunBegin();                   // what setup() calls before the first paint
+  ticks(2);
+  expect(g_screen == SCR_WIFI, "an erased panel boots to the Wi-Fi list");
+  expect(captionIs("SETUP 1 OF 4"), "captioned SETUP 1 OF 4");
+  expect(!closeShown(SCR_WIFI), "the list has no close button: nothing is before Wi-Fi");
+  expect(!labelShown(SCR_WIFI, "NEXT"), "and no NEXT until a network is stored");
+  uiShow(SCR_MAIN);
+  expect(g_screen == SCR_WIFI, "the main screen is refused");
+  uiShow(SCR_SETTINGS);
+  expect(g_screen == SCR_WIFI, "and so is settings");
+
+  // Issue 2: the keyboard's close key on the password editor
+  clickLabel(SCR_WIFI, "harness-net");
+  expect(onEditor("wifipass"), "a network opens the password editor");
+  keyboardClose(SCR_TEXTEDIT);
+  expect(g_screen == SCR_WIFI, "the keyboard's close key goes back to the list");
+  clickLabel(SCR_WIFI, "harness-net");
+  clickLabel(SCR_TEXTEDIT, LV_SYMBOL_CLOSE);
+  expect(g_screen == SCR_WIFI, "and so does the editor's close button");
+  expect(g_set.wifiSsid == "", "nothing was stored by either");
+
+  clickLabel(SCR_WIFI, "harness-net");
+  editorEnter("harness-pass");
+  ticks(2);
+  expect(g_screen == SCR_COORDS, "a connect goes on to the location step");
+  expect(captionIs("SETUP 2 OF 4"), "captioned SETUP 2 OF 4");
+  expect(!strcmp(coordField(0), "") && !strcmp(coordField(1), ""),
+         "the fields start empty, not at 0.000000");
+
+  // Back to Wi-Fi and forward again, by both close controls
+  clickLabel(SCR_COORDS, LV_SYMBOL_CLOSE);
+  ticks(2);
+  expect(g_screen == SCR_WIFI, "the location's close goes back to Wi-Fi");
+  expect(labelShown(SCR_WIFI, "NEXT") && !closeShown(SCR_WIFI), "which now offers NEXT");
+  lv_obj_update_layout(scr(SCR_WIFI));
+  expect(apart(box(parentOf(findLabel(scr(SCR_WIFI), "NEXT"))),
+               box(parentOf(findLabel(scr(SCR_WIFI), "RESCAN")))), "NEXT clears RESCAN");
+  clickLabel(SCR_WIFI, "NEXT");
+  expect(g_screen == SCR_COORDS, "NEXT returns to the location step");
+  keyboardClose(SCR_COORDS);
+  ticks(2);
+  expect(g_screen == SCR_WIFI, "the keypad's close key goes back too");
+  clickLabel(SCR_WIFI, "NEXT");
+
+  coordsEnter("0", "0");
+  expect(g_screen == SCR_COORDS && !uiLocationSet(), "0, 0 is refused");
+  uiShow(SCR_MAIN);
+  expect(g_screen == SCR_COORDS, "the main screen is still refused");
+  coordsEnter("12.5", "-45.25");
+  expect(onEditor("password"), "a location goes on to the password step");
+  expect(captionIs("SETUP 3 OF 4"), "captioned SETUP 3 OF 4");
+  ticks(1);                            // LONG_DOT reads "..." until laid out
+  expect(labelShown(SCR_TEXTEDIT, "SKIP") && labelShown(SCR_TEXTEDIT, "Without one"),
+         "with SKIP and the reason it matters");
+  checkEditorLayout("Without one");
+
+  // Optional steps: back, refusal, blank, skip
+  keyboardClose(SCR_TEXTEDIT);
+  ticks(1);
+  expect(g_screen == SCR_COORDS, "the password step's close goes back to location");
+  expect(!strcmp(coordField(0), "12.500000"), "which shows the saved location");
+  clickLabel(SCR_COORDS, "SAVE");
+  expect(onEditor("password"), "and SAVE goes forward again");
+  editorEnter("short");
+  expect(onEditor("password") && g_set.panelPass == "", "a 5-character password is refused");
+  editorEnter("");
+  expect(onEditor("feeder") && g_set.panelPass == "", "a blank one is a skip, never a write (rule 14)");
+  expect(captionIs("SETUP 4 OF 4"), "captioned SETUP 4 OF 4");
+  ticks(1);
+  checkEditorLayout("Your tar1090");
+  {
+    lv_obj_t* ta = findClass(scr(SCR_TEXTEDIT), &lv_textarea_class);
+    expect(ta && lv_obj_get_scroll_x(ta) == 0, "the feeder field opens unscrolled, scheme visible");
+  }
+  clickLabel(SCR_TEXTEDIT, LV_SYMBOL_CLOSE);
+  expect(onEditor("password"), "the feeder step's close goes back to the password");
+  clickLabel(SCR_TEXTEDIT, "SKIP");
+  expect(onEditor("feeder"), "SKIP moves on");
+  editorEnter("http://");
+  expect(onEditor("feeder") && g_set.feedUrl == AR_DEFAULT_FEED, "an invalid URL is refused");
+  clickLabel(SCR_TEXTEDIT, "SKIP");
+  ticks(1);
+  expect(g_screen == SCR_MAIN && !uiFirstRunActive(), "SKIP on the last step ends at the main screen");
+  expect(captionIs(nullptr), "the caption is gone");
+  expect(g_set.feedUrl == AR_DEFAULT_FEED, "the default feeder is kept");
+  uiShow(SCR_SETTINGS);
+  expect(g_screen == SCR_SETTINGS, "and settings opens again");
+  expect(closeShown(SCR_WIFI) && !labelShown(SCR_WIFI, "NEXT"),
+         "the Wi-Fi screen is back to its settings form");
+
+  // Wi-Fi stored, no location: straight to the location step
+  erase();
+  g_set.wifiSsid = "harness-net";
+  uiShow(SCR_MAIN);
+  uiFirstRunBegin();
+  ticks(1);
+  expect(g_screen == SCR_COORDS && captionIs("SETUP 2 OF 4"),
+         "Wi-Fi but no location starts at the location step");
+  coordsEnter("12.5", "-45.25");
+  editorEnter("harness-web-pass");
+  expect(onEditor("feeder") && g_set.panelPass == "harness-web-pass", "a valid password is stored");
+  editorEnter("receiver.example:8080/data/aircraft.json");
+  ticks(1);
+  expect(g_screen == SCR_MAIN, "a valid feeder ends the run");
+  expect(g_set.feedUrl == "http://receiver.example:8080/data/aircraft.json", "and is stored with http://");
+
+  // Wi-Fi forgotten on a device with a password: three steps, none replaces it
+  g_set.wifiSsid = "";
+  uiShow(SCR_MAIN);
+  uiFirstRunBegin();
+  ticks(2);
+  expect(g_screen == SCR_WIFI && captionIs("SETUP 1 OF 3"), "a forgotten network starts at Wi-Fi, of 3");
+  clickLabel(SCR_WIFI, "harness-net");
+  editorEnter("harness-pass");
+  ticks(2);
+  expect(g_screen == SCR_COORDS && !strcmp(coordField(0), "12.500000"),
+         "the location step shows the stored location");
+  clickLabel(SCR_COORDS, "SAVE");
+  expect(onEditor("feeder") && captionIs("SETUP 3 OF 3"), "and the password step is left out");
+  editorEnter("");
+  ticks(1);
+  expect(g_screen == SCR_MAIN && g_set.panelPass == "harness-web-pass", "the stored password survives");
+
+  // An upgraded, configured device: no first run at all
+  uiShow(SCR_MAIN);
+  uiFirstRunBegin();
+  ticks(1);
+  expect(g_screen == SCR_MAIN && !uiFirstRunActive() && captionIs(nullptr),
+         "a configured device boots straight to the main screen");
+  return s_bad == 0;
+}
+
+// --firstrun STEP: walk an erased panel to that step through the real
+// handlers, for a screenshot.
+bool firstRunTo(const char* step) {
+  erase();
+  uiShow(SCR_MAIN);
+  uiFirstRunBegin();
+  ticks(2);
+  if (!strcmp(step, "wifi")) return g_screen == SCR_WIFI;
+  clickLabel(SCR_WIFI, "harness-net");
+  if (!strcmp(step, "wifipass")) return onEditor("wifipass");
+  editorEnter("harness-pass");
+  ticks(2);
+  if (!strcmp(step, "location")) return g_screen == SCR_COORDS;
+  coordsEnter("12.5", "-45.25");
+  if (!strcmp(step, "password")) return onEditor("password");
+  editorEnter("");
+  if (!strcmp(step, "feeder")) return onEditor("feeder");
+  return false;
 }
 
 // The two coordinate fields, latitude first (creation order).
@@ -170,12 +418,22 @@ bool checkCoords() {
 
 }  // namespace
 
+bool runFirstRunTo(const char* step) {
+  const bool ok = firstRunTo(step);
+  for (int i = 0; i < 6; i++) tick();   // let the toasts expire
+  harnessAdvanceMs(2000);
+  tick();
+  if (!ok) printf("--firstrun %s: did not reach that step\n", step);
+  return ok;
+}
+
 bool runCheck(const char* name) {
   printf("check %s\n", name);
   s_bad = 0;
   bool ok = false;
   if (!strcmp(name, "wifi")) ok = checkWifi();
   else if (!strcmp(name, "coords")) ok = checkCoords();
+  else if (!strcmp(name, "firstrun")) ok = checkFirstRun();
   else { printf("  unknown check\n"); return false; }
   printf("%s %s\n", ok ? "PASS" : "FAIL", name);
   return ok;

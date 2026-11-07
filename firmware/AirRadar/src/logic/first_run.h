@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Franco Raso
+// first_run.h — the guided first run: which step, and where each button goes.
+//
+// v7.2.6 had no sequence. A freshly erased panel opened the Wi-Fi list, but
+// the keyboard's close key and the editor's close button went to settings,
+// the list's close went to the main screen, and nothing ever asked for a
+// location, so the radar sat at 0,0 until the owner found the setting.
+//
+// The sequence is Wi-Fi, location, then two optional steps: the Web & API
+// password (the console refuses network changes until one exists, and the
+// first one can only be set on the panel) and the feeder URL. Close or cancel
+// goes BACK one step and never out; the optional steps have an explicit Skip;
+// the main screen is unreachable until Wi-Fi has connected and a location is
+// saved. This module decides; ui_firstrun.cpp only executes.
+//
+// Plain C++17: no Arduino, FreeRTOS or LVGL.
+#pragma once
+#include <stdint.h>
+
+enum FirstRunStep : uint8_t {
+  FR_OFF = 0,     // not in a first run: the ordinary UI
+  FR_WIFI,
+  FR_LOCATION,
+  FR_PASSWORD,    // optional; left out when a password already exists
+  FR_FEEDER,      // optional
+  FR_DONE,        // the sequence just ended: show the main screen
+};
+
+enum FirstRunEvent : uint8_t {
+  FRE_COMPLETED,  // the step's own action succeeded (connected, saved)
+  FRE_SKIPPED,    // Skip -- honoured on optional steps only
+  FRE_BACK,       // close, cancel, or the keyboard's close key
+};
+
+// What the device has, read fresh at every decision.
+struct FirstRunFacts {
+  bool wifiStored;    // an SSID is stored -- which happens only after a
+                      //  connect to it succeeded (or a v6/v7 upgrade)
+  bool locationSet;   // firstRunLocationSet(lat, lon)
+  bool passwordSet;   // a Web & API password exists
+};
+
+// 0,0 is the shipped default (AR_DEFAULT_LAT/LON) and open sea in the Gulf
+// of Guinea, so it means "never set"; so does anything non-finite or out of
+// range. No NVS key is needed, and a v7.2.6 device that had a real location
+// is recognised as configured with nothing to migrate.
+bool firstRunLocationSet(double lat, double lon);
+
+// At boot: FR_WIFI with no stored network, else FR_LOCATION with no
+// location, else FR_OFF. An upgraded, configured device never sees it.
+FirstRunStep firstRunStart(const FirstRunFacts& f);
+// Where an event on `cur` leads. FR_OFF and FR_DONE ignore events.
+FirstRunStep firstRunNext(FirstRunStep cur, FirstRunEvent ev, const FirstRunFacts& f);
+
+// A first-run step is on screen: main, settings and the picker are refused.
+bool firstRunActive(FirstRunStep s);
+bool firstRunOptional(FirstRunStep s);
+// "SETUP <index> OF <count>": the step's place in the sequence as `f` makes
+// it (three steps when a password already exists). False when not active.
+bool firstRunProgress(FirstRunStep s, const FirstRunFacts& f, int* index, int* count);

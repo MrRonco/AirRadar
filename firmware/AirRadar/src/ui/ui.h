@@ -15,6 +15,7 @@
 #pragma once
 #include <lvgl.h>
 #include "../core/state.h"
+#include "../logic/first_run.h"
 #include "theme.h"
 
 // ---- lifecycle ----
@@ -51,9 +52,12 @@ void texteditOpen(const char* title, const char* initial, bool password,
                   void (*onSave)(const char* value));   // SCR_TEXTEDIT
 // The same editor, for a caller that is not the settings screen. Closing it
 // (the close button, or the keyboard's close key) runs onCancel instead of
-// returning to settings; a null member keeps the settings behaviour.
+// returning to settings; a null member keeps the settings behaviour. onSkip
+// adds a SKIP button, and hint a one-line explanation under the field.
 struct TextEditFlow {
   void (*onCancel)();
+  void (*onSkip)();
+  const char* hint;            // must outlive the editor (a literal)
 };
 void texteditOpenFlow(const char* title, const char* initial, bool password,
                       void (*onSave)(const char* value), const TextEditFlow& flow);
@@ -66,6 +70,28 @@ void pickerOpen(const char* title, const char** names, int count, int sel,
 void pickerBuild();                                    // called once by uiInit
 void settingsPoll(uint32_t nowMs);   // drives async flows (wifi connect spinner);
                                      //  called from uiTick every tick
+// Services the first run reuses (ui_settings.cpp). Each toasts its own
+// refusal and returns false without storing anything.
+void uiToast(const char* msg);
+bool settingsApplyPanelPass(const char* v);   // "" turns the password OFF:
+                                              //  a caller with a blank must not
+bool settingsApplyFeeder(const char* v);      // trimmed; a bare host gets http://
+// The Wi-Fi screen's first-run chrome, change-cached: no close button (there
+// is no step before Wi-Fi), and NEXT once a network is stored.
+void wifiScreenFirstRun(bool inFirstRun, bool canContinue);
+
+// ---- first run (ui_firstrun.cpp; every decision is logic/first_run) ----
+// Wi-Fi -> location -> optional Web & API password -> optional feeder URL ->
+// main. Close goes back one step; main, settings and the picker are refused
+// until the run ends.
+void uiFirstRunBuild();              // the "SETUP n OF m" caption, hidden
+void uiFirstRunBegin();              // at boot, after uiInit, before first paint
+bool uiFirstRunActive();
+void uiFirstRunEvent(FirstRunEvent ev);
+bool uiFirstRunRefuses(Screen s);    // uiShow asks before every switch
+void uiFirstRunReshow();             // ...and shows the step instead
+void uiFirstRunSync();               // after every switch: caption, Wi-Fi chrome
+bool uiLocationSet();                // firstRunLocationSet(home)
 
 // ---- help overlay (ui_help.cpp) ----
 // A legend for what the display ENCODES (glyph colour/size, dimming, rings,

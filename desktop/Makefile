@@ -32,13 +32,13 @@ LDLIBS   = $(SDL_LIBS)
 # Firmware sources that are pure UI or pure logic. Anything that touches the
 # network, flash or the panel is faked in fakes.cpp instead.
 FW_CXX = $(SRC)/ui/ui_nav.cpp $(SRC)/ui/ui_cards.cpp $(SRC)/ui/ui_scope.cpp \
-         $(SRC)/ui/ui_help.cpp $(SRC)/ui/ui_notice.cpp $(SRC)/ui/ui_settings.cpp $(SRC)/ui/theme.cpp \
+         $(SRC)/ui/ui_help.cpp $(SRC)/ui/ui_notice.cpp $(SRC)/ui/ui_settings.cpp $(SRC)/ui/ui_firstrun.cpp $(SRC)/ui/theme.cpp \
          $(SRC)/ui/brandcolor.cpp $(SRC)/ui/bezel.cpp $(SRC)/ui/spark.cpp \
          $(SRC)/core/state.cpp $(SRC)/core/tracks.cpp $(SRC)/core/units.cpp \
          $(SRC)/logic/validate.cpp \
          $(SRC)/logic/geo.cpp $(SRC)/logic/tls_policy.cpp \
          $(SRC)/logic/track_evict.cpp $(SRC)/logic/feed_policy.cpp \
-         $(SRC)/logic/wifi_flow.cpp
+         $(SRC)/logic/wifi_flow.cpp $(SRC)/logic/first_run.cpp
 FW_C   = $(wildcard $(SRC)/assets/*.c)
 LV_C   = $(shell find $(LVGL)/src -name '*.c')
 OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp checks.cpp
@@ -73,11 +73,13 @@ shots: $(BIN)
 	@mkdir -p shots
 	@for i in 0 1 2 3 4 5 6 7 8; do ./$(BIN) --shot shots/scn$$i.bmp --scenario $$i; done
 	@./$(BIN) --shot shots/update.bmp --screen update
+	@for s in wifi wifipass location password feeder; do \
+	  ./$(BIN) --shot shots/firstrun-$$s.bmp --firstrun $$s || exit 1; done
 	@$(MAKE) --no-print-directory checks
 
 # Behaviour checks that drive the real screens through the real handlers
 # (checks.cpp). Each exits non-zero on a failed expectation.
-CHECKS = wifi coords
+CHECKS = wifi coords firstrun
 checks: $(BIN)
 	@for c in $(CHECKS); do ./$(BIN) --check $$c || exit 1; done
 

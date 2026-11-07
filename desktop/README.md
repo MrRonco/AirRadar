@@ -56,6 +56,7 @@ Mouse is touch. Clicking the range chevrons, the gear and the `?` all work.
 ./airradar-ui --shot out.bmp --screen update       # OTA notice; checks it flushes once
 ./airradar-ui --shot out.bmp --map ground.rgb565   # a real ground instead
 ./airradar-ui --shot out.bmp --open-console        # no Web & API password
+./airradar-ui --shot out.bmp --firstrun location   # a first-run step (below)
 ./airradar-ui --check wifi                         # a behaviour check (below)
 make shots                                         # every scenario, plus every check -> shots/
 make checks                                        # the checks alone
@@ -68,6 +69,14 @@ non-zero on any failed expectation:
 | check | sequence |
 |---|---|
 | `wifi` | wrong password, connect timeout, three RESCANs, right password (CLAUDE.md rule 39) |
+| `coords` | malformed and out-of-range coordinate pairs, then a good one (rule 30) |
+| `firstrun` | an erased panel through every step, every close, SKIP and keyboard key; then Wi-Fi without a location, a forgotten network with a password, and a configured device (rule 40), plus layout positions whose right value is arithmetic (rules 26, 27) |
+
+`--firstrun STEP` renders one first-run screen: `wifi`, `wifipass`,
+`location`, `password` or `feeder`. It starts from an erased state and gets
+there through the real handlers, the same path as the `firstrun` check, so
+the picture is what a finger produces. `make shots` writes all five as
+`shots/firstrun-*.bmp`.
 
 The station underneath is a model, not a radio: `shim/WiFi.h` reproduces the
 three core behaviours rule 39 depends on (auto-reconnect retrying a wrong
