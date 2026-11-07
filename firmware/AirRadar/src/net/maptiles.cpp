@@ -377,9 +377,9 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y, size_t
 }
 
 // Decode s_tileBuf into the mosaic at grid slot (gx,gy): net/tile_slot,
-// by what the body is (JPEG or PNG).
+// by what the body is (JPEG or PNG). Timed into totalMs / worstMs.
 static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t len, int gx, int gy,
-                               TileStats& stats) {
+                               TileStats& stats, uint32_t& totalMs, uint32_t& worstMs) {
   TileSlotJob j;
   j.body = s_tileBuf;
   j.len = len;
@@ -391,7 +391,12 @@ static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t len, int gx, int gy,
   j.poolLen = kTileJpegPoolBytes;
   j.gx = gx;
   j.gy = gy;
-  return tileSlotDecode(spr, j, stats);
+  const uint32_t t0 = millis();
+  const bool ok = tileSlotDecode(spr, j, stats);
+  const uint32_t ms = millis() - t0;
+  totalMs += ms;
+  if (ms > worstMs) worstMs = ms;
+  return ok;
 }
 
 // Fetch + stitch the 3x3 grid around home into s_mosaic. Outputs the home
@@ -446,6 +451,7 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
   // decoder and tile_guard are what stand between it and the mosaic.
   client.setInsecure();
   bool ok = true;
+  uint32_t decodeMs = 0, worstMs = 0;   // the HIL decode-cost item reads these
   for (int gy = 0; gy < GRID_H && ok; gy++) {
     const int ty = yt - GRID_H / 2 + gy;
     if (ty < 0 || ty >= n) continue;    // beyond the poles: leave black
@@ -459,7 +465,7 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
         why = MAPR_TLS_BUSY;
       } else if (!fetchTileToBuf(client, z, tx, ty, len)) {
         ok = false;
-      } else if (!decodeTileToMosaic(spr, len, gx, gy, stats)) {
+      } else if (!decodeTileToMosaic(spr, len, gx, gy, stats, decodeMs, worstMs)) {
         // Decoded before the guard sees it: the verdict is about pixels.
         ok = false;
         why = MAPR_DECODE;
@@ -471,6 +477,11 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
     }
   }
   if (spr.getBuffer()) spr.deleteSprite();
+  // Decode is on core 0 with no deadline of its own (AR_TILE_BODY_MS covers
+  // the download): security review S-S6. Stack: the 12 KB task's high water.
+  Serial.printf("[map] decode %lu ms in all, worst tile %lu ms, stack free %u B\n",
+                (unsigned long)decodeMs, (unsigned long)worstMs,
+                (unsigned)uxTaskGetStackHighWaterMark(NULL));
   const TileGuard verdict = mosaicGuardVerdict(guard);
   if (verdict == TILEG_PLACEHOLDER || verdict == TILEG_IDENTICAL) {
     // Never stitched, never cached (no FATFS write, rule 22), and a failure

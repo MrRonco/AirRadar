@@ -729,9 +729,10 @@ install is tested on a **spare or deliberately erased board**.
 | 17 | Rollback: a signed test image that resets in `setup()` after the display comes up | Boots the previous image within 2 resets |
 | 18 | Six wrong passwords from one address | 401 ×5, then 429 with `Retry-After: 30`; the panel's own settings stay usable |
 | 19 | Four connections each sending one header byte a second | `/api/stalls` web stage stays under 100 ms; each connection gets 408 at about 2 s |
-| 20 | Map from Esri World Dark Gray Base | `airradar_map_status{reason="ok"}` within one fetch; the credit under the disc; one `/mp/r*` write per range |
+| 20 | Map from Esri World Dark Gray Base | `airradar_map_status{reason="ok"}` within one fetch; the credit under the disc, both lines, legible at 0.9 m (and on `/screen.bmp` its brightest ink at least 3:1 against the ground beside it; do not publish that capture); one `/mp/r*` write per range. On an upgraded panel, while the kept pre-7.3.0 map is still shown, the credit reads "(c) OpenStreetMap contributors (c) CARTO" |
+| 21 | Tile decode cost on core 0 (security review S-S6, code review HIL 3) | Serial `[map] decode N ms in all, worst tile W ms, stack free S B` after each 15-tile fetch: **N at most 1,500**, **W at most 1,000**, **S at least 2,048**; no task-watchdog line and no reboot during the fetch; `airradar_heap_largest` never below 20 KB around it. Record N, W and S. |
 
-Items 16–20 are a summary. The full v7.3.0 HIL list, with every expected
+Items 16–21 are a summary. The full v7.3.0 HIL list, with every expected
 value, is in the work-package reports and belongs in `docs/hil/v7.3.0.md`
 when the RC is soaked.
 
