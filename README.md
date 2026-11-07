@@ -498,13 +498,14 @@ value actually changed.
 **Three FATFS caches**, because the network is the fragile part:
 
 - `/mp/r<km>` — the stitched base map, fetched once and reused indefinitely. It is on
-  screen about 5 seconds after boot, *before Wi-Fi finishes associating.* Its key
-  carries a **recipe version** alongside `{lat, lon}`: a cache key covering only the
-  inputs would leave every device that already had a map showing the old tint forever
-  after a style change, with no error and no way to tell from the panel. Since v7.3.0
-  each file also ends in a 24-byte record (recipe, range, location and a CRC) written
-  in the same pass as the pixels, so a file that does not hold what its name says is
-  ignored and refetched rather than shown.
+  screen about 5 seconds after boot, *before Wi-Fi finishes associating.* Since v7.3.0
+  each file ends in a 24-byte record (a **recipe version**, range, location and a CRC)
+  written in the same pass as the pixels. A check covering only the inputs would leave
+  every device that already had a map showing the old tint forever after a style
+  change, with no error and no way to tell from the panel; with the record, a file that
+  does not hold what its name says is ignored and refetched rather than shown. A map
+  cached by v7.2.x has no record: it is kept and shown for its own range at the same
+  home until a verified fetch overwrites it.
 - `/lg/<ICAO>` — airline logos, with a 24-slot RAM tier in front. Each file carries a
   small header and checksum, only a logo that arrived whole and decoded is ever
   written, and the folder is capped at 512 files.

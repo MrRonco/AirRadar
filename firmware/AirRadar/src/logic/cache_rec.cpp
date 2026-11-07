@@ -11,8 +11,11 @@
 //  20  u32      CRC-32 of bytes 0..19
 #include "cache_rec.h"
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "crc32.h"
+#include "geo.h"
 
 static const uint8_t kMapMagic[4] = {'A', 'R', 'M', 'P'};
 static const double  kMicro       = 1e6;
@@ -44,4 +47,85 @@ bool mapTrailerMatches(const uint8_t in[kMapTrailerBytes], uint32_t recipe, int 
   mapTrailerEncode(want, recipe, rangeKm, lat, lon);
   return getLe32(in + kMapCrcOff) == crc32Update(0, in, kMapCrcOff) &&
          memcmp(in, want, kMapTrailerBytes) == 0;
+}
+
+// ---- R2-C1: the key says where, the trailer says what ----
+
+// One strict decimal ("-12.345678"): sign, digits, at most one point, at
+// least one digit. Rule 30: walk every character -- strtod alone would take
+// "12.0x" as 12 and "nan" as a number.
+static const char* parseDecimal(const char* p, double* out) {
+  const char* start = p;
+  if (*p == '-' || *p == '+') p++;
+  int digits = 0, points = 0;
+  for (; *p && *p != ','; p++) {
+    if (*p >= '0' && *p <= '9') digits++;
+    else if (*p == '.' && ++points == 1) {}
+    else return nullptr;
+  }
+  if (digits == 0) return nullptr;
+  char buf[24];
+  const size_t n = (size_t)(p - start);
+  if (n >= sizeof(buf)) return nullptr;
+  memcpy(buf, start, n);
+  buf[n] = 0;
+  *out = strtod(buf, nullptr);
+  return p;
+}
+
+bool mapKeyParse(const char* text, MapKey* out) {
+  if (!text || !out) return false;
+  MapKey k = {0, 0, 0};
+  const char* p = parseDecimal(text, &k.lat);
+  if (!p || *p != ',') return false;
+  p = parseDecimal(p + 1, &k.lon);
+  if (!p) return false;
+  if (*p == ',') {
+    p++;
+    if (*p++ != 'r' || !*p) return false;
+    uint32_t r = 0;
+    for (; *p; p++) {
+      if (*p < '0' || *p > '9' || r > 100000) return false;
+      r = r * 10 + (uint32_t)(*p - '0');
+    }
+    k.recipe = r;
+  }
+  if (!geoLatLonValid(k.lat, k.lon)) return false;
+  *out = k;
+  return true;
+}
+
+void mapKeyFormat(char* out, size_t cap, double lat, double lon, uint32_t recipe) {
+  snprintf(out, cap, "%.6f,%.6f,r%u", lat, lon, (unsigned)recipe);
+}
+
+// Same place at the key's own precision (%.6f): compare whole microdegrees,
+// so the parse round trip can never make a home "move".
+static bool sameHome(const MapKey& k, double lat, double lon) {
+  return micro(k.lat) == micro(lat) && micro(k.lon) == micro(lon);
+}
+
+MapKeyPlan mapKeyBootPlan(const char* keyText, double homeLat, double homeLon) {
+  MapKey k;
+  return mapKeyParse(keyText, &k) && sameHome(k, homeLat, homeLon) ? MAPKEY_KEEP
+                                                                   : MAPKEY_REKEY;
+}
+
+bool mapKeyAllowsLegacy(const char* keyText, double homeLat, double homeLon) {
+  MapKey k;
+  return mapKeyParse(keyText, &k) && sameHome(k, homeLat, homeLon) &&
+         k.recipe < kMapFirstTrailerRecipe;
+}
+
+MapCacheUse mapCacheClassify(size_t fileSize, size_t pixelBytes, const uint8_t* trailer,
+                             uint32_t recipe, int rangeKm, double lat, double lon,
+                             bool legacyAllowed) {
+  if (fileSize == pixelBytes + kMapTrailerBytes)
+    return trailer && mapTrailerMatches(trailer, recipe, rangeKm, lat, lon) ? MAPC_USE
+                                                                            : MAPC_REJECT;
+  // Exactly the pixels and nothing after them is the v7.2.x shape. The
+  // range it shows is unproven (the C2 race could have written another
+  // range's pixels), which the owner accepted over showing no map at all.
+  if (fileSize == pixelBytes && legacyAllowed) return MAPC_USE_LEGACY;
+  return MAPC_REJECT;
 }

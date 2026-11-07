@@ -192,7 +192,7 @@ test, it becomes one, so the lesson can't be lost.
 | 18 and 29: counters and comparable counts | Every metric published on `/metrics` must be written somewhere (a policy check over `web.cpp` and the metric sources), and the `OF n` disclosure test compares the same population. |
 | 20: `LV_INV_BUF_SIZE` overflow | Harness: the crowded scenario must never produce a full-screen flush after the first frame (§4.7). |
 | 8 and 19: change-cache every write; z-order invalidates the parent | Harness: a static scenario must flush **zero** pixels on later ticks (§4.7). |
-| 24: the cache key covers the recipe | Changing `AR_MAP_RECIPE` must change the key, and so must a style or tint constant (assert they all feed the key). |
+| 24: the cache covers the recipe | Changing `AR_MAP_RECIPE` must fail every file's trailer, and so must a style or tint constant (assert they all feed it). The key decides only the place (`test_cache_rec.cpp`). |
 | 26: the content box subtracts the border | A harness assertion: `lv_obj_get_content_width()` of each card equals `CONTENT_W` in `ui_cards.cpp`. Comparing the constant with its own formula would prove nothing (rule 27); comparing it with what LVGL actually lays out does. |
 | 28: the merged image uses `--flash-mode keep` | Image test: byte 2 of the merged image is `0x02`, and each component is byte-identical to the build output (§4.9). |
 | 30: validate the whole string | `numericArg` with `12,34`, `1e5`, `--1`, `.`, `1.2.3`, whitespace, an empty string, and very long input. |
@@ -676,7 +676,7 @@ install is tested on a **spare or deliberately erased board**.
 | 9 | A request with a foreign `Host` | 403 (rule 15) |
 | 10 | 30-minute watch, plus `/api/stalls` | No whole-screen shake. No long stalls with zero flushed pixels beyond the previous release's rate (rule 23). |
 | 11 | Heap soak (2 h minimum; **24 h** if the change touches tasks, TLS, JSON documents or flash writes) | `heap_min` and `heap_largest` stay above `AR_TLS_HEAP_FLOOR`/`AR_TLS_BLOCK_FLOOR`; no unexpected shed fetches; no reboot |
-| 12 | Map cache across a reboot, and after an `AR_MAP_RECIPE` bump | Cached map reused; recipe change refetches (rule 24) |
+| 12 | Map cache across a reboot, and after an `AR_MAP_RECIPE` bump | Cached map reused; recipe change refetches each range in place, no wipe (rule 24) |
 | 13 | MQTT to Home Assistant | Discovery entities appear; the emergency binary sensor exists |
 | 14 | Night mode | Blanks in the window; a tap wakes it for 30 s |
 | 15 | Feeder failover | Local, then the alternate path, then CLOUD, shown correctly. A feeder that answers 200 with a body it cannot parse does **not** go to CLOUD; `airradar_feed_parse_failures` rises instead. |

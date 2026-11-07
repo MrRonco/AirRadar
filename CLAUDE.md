@@ -171,8 +171,11 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    ramp would have left every device that already had a cache showing the old
    map **forever** — the fetch never runs, so there is nothing to notice, no
    error, and no way to tell from the panel that the new code is even running.
-   The key now carries `AR_MAP_RECIPE`; bump it whenever the style, the tint or
-   the resample changes. The same trap exists for `/lg/` and `/rt/tbl`.
+   Bump `AR_MAP_RECIPE` whenever the style, the tint or the resample changes.
+   Since v7.3 the recipe is checked per file, in the trailer (rule 37);
+   `/mp/key` decides only the place, so a recipe bump refetches each range
+   and overwrites it in place rather than wiping. The same trap exists for
+   `/lg/` and `/rt/tbl`.
 25. **(v7.2.4) Whoever decides WHETHER a label appears must decide WHERE.** The
    declutter pass chose which callsigns to draw; `blipLabelSide` independently
    chose which side each one hung on, knowing only about the disc edge and the
@@ -309,8 +312,12 @@ failures nobody would have seen until the day they mattered.
    the same pass as the pixels, so they cost no extra write (rule 22). A file
    that fails its check is **ignored, not deleted**: a delete is a flash write,
    and the refetch overwrites it in place anyway. `/rt/tbl` is re-validated
-   record by record at load instead. Note that `AR_MAP_RECIPE` 4 rejects every
-   v7.2.6 map, so every upgraded device refetches once.
+   record by record at load instead. A v7.2.x map has no trailer; while
+   `/mp/key` still names the same home and a pre-trailer recipe, it is **kept
+   and shown** for its own range until a verified fetch overwrites it
+   (`mapCacheClassify`, R2-C1). Rc1 wiped them instead, which on a placeholder
+   provider left the panel with no map at all, and the wipe added no safety the
+   trailer did not already give.
 38. **(v7.3) Format the cache partition only when it is erased, and decide
    before the first mount.** `FFat.begin(true)` formats on `FR_NO_FILESYSTEM` or
    `FR_INT_ERR`, and a virgin partition, a damaged boot sector and a transient
@@ -405,8 +412,9 @@ README lists the sources; these are the details that matter in the code.
 - **Base map** — 5×3 CARTO `dark_nolabels` stitch → blue-tint → coverage-lens
   dim → **bearing bezel** → 800×480 RGB565. The transient 1.9 MB mosaic is
   freed immediately after resampling. Cached to FATFS `/mp/r<km>` keyed by
-  `/mp/key`, which carries {lat, lon, `AR_MAP_RECIPE`} — see rule 24 — and each
-  file ends in its own trailer (rule 37). Every tile passes `logic/png_check.cpp`
+  `/mp/key`, which records where the cache was built (only a new place wipes
+  it), and each file ends in its own trailer carrying `AR_MAP_RECIPE` (rules 24
+  and 37). Every tile passes `logic/png_check.cpp`
   before LovyanGFX decodes it (its stride arithmetic wraps on a crafted IHDR),
   and the mosaic passes the placeholder test (rule 35). Every automatic fetch
   shares one backoff, 30 s doubling to 1 h (`logic/map_sched.cpp`); only a range
