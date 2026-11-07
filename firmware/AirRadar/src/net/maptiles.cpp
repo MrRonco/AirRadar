@@ -27,6 +27,7 @@
 #include "maptiles.h"
 // Pixel arithmetic only -- no LVGL, no globals -- so it is safe on core 0.
 #include "../ui/bezel.h"
+#include "../logic/png_check.h"
 
 // ---------- file-local constants ----------
 static const int      TILE_PX          = 256;                  // slippy tile edge
@@ -47,7 +48,6 @@ static const uint32_t STALL_TIMEOUT_MS = 4000;                 // mid-stream sta
 static const uint32_t RETRY_DELAY_MS   = 30000;
 static const double   MERC_MPP_Z0      = 156543.03;            // m/px at z0, equator
 static const double   MERC_LAT_LIMIT   = 85.0;                 // usable Mercator band
-static const size_t   PNG_SIG_LEN      = 8;
 
 // Blue tint ramp (matches the approved mock) + edge vignette.
 // HARDWARE-TUNED: x2.6 lift (calibrated on a dark z8 tile) rendered water
@@ -226,7 +226,8 @@ static int chooseZoom(double latDeg, int rangeKm) {
 }
 
 // GET one tile PNG into s_tileBuf (readBytes loop honouring Content-Length,
-// same pattern as the proven v6 Esri fetch). Validates the PNG signature.
+// same pattern as the proven v6 Esri fetch). Validates the whole PNG structure
+// (logic/png_check) -- the decoder must never see a body that fails it.
 static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
                            size_t& outLen) {
   outLen = 0;
@@ -269,16 +270,18 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
     }
   }
   http.end();
-  static const uint8_t PNG_SIG[PNG_SIG_LEN] =
-      {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
   if (clen >= 0 && total < (size_t)clen) {
     Serial.printf("[map] tile %d/%d/%d short read (%u/%d B)\n",
                   z, x, y, (unsigned)total, clen);
     return false;
   }
-  if (total < PNG_SIG_LEN || memcmp(s_tileBuf, PNG_SIG, PNG_SIG_LEN) != 0) {
-    Serial.printf("[map] tile %d/%d/%d not a PNG (%u B)\n",
-                  z, x, y, (unsigned)total);
+  // Before drawPng, always: lgfx_pngle's 32-bit stride wraps on a crafted
+  // IHDR and reads far past its scanline buffer (security review S2). The
+  // tile is a TILE_PX square; anything else is not a tile.
+  const PngCheck pc = pngCheck(s_tileBuf, total, TILE_PX, TILE_PX, nullptr);
+  if (pc != PNG_OK) {
+    Serial.printf("[map] tile %d/%d/%d rejected: %s (%u B)\n",
+                  z, x, y, pngCheckName(pc), (unsigned)total);
     return false;
   }
   outLen = total;

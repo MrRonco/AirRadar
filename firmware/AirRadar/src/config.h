@@ -249,3 +249,10 @@
 //  Behaviour switches
 // ============================================================
 #define AR_USE_INTER_FONTS 1    // 0 = fall back to built-in Montserrat everywhere
+
+// --- security review 2026-11 (WP-B) ---
+// Largest airline logo PNG we will hand to the decoder. The pack ships 90x90;
+// the bound only has to be generous, because what it really excludes is the
+// 32-bit stride wrap in lgfx_pngle (S2) -- see logic/png_check.h. Tiles are
+// bounded by their own 256 px edge in maptiles.cpp.
+#define AR_LOGO_PNG_MAX_PX   512

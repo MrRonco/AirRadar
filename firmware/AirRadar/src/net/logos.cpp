@@ -17,6 +17,7 @@
 #include <string.h>
 #include "logos.h"
 #include "../core/tracks.h"
+#include "../logic/png_check.h"
 
 static const char     kUrlBase[]     = "https://raw.githubusercontent.com/theqkash/esp32flight-logos/main/logos/";
 static const char     kFsDir[]       = "/lg";
@@ -196,6 +197,18 @@ static void logoTask(void*) {
   size_t len = 0;
   if (WiFi.status() == WL_CONNECTED) code = fetchPngCode(s_jobKey, &len);
   tlsRelease();
+  // Never hand the decoder an unvalidated body: lgfx_pngle's 32-bit stride
+  // wraps on a crafted IHDR (security review S2), and this body comes from a
+  // third-party repository over setInsecure() TLS. A failure is not an answer
+  // about the airline, so it stays retryable rather than becoming LOGO_MISS.
+  if (code == 200) {
+    const PngCheck pc = pngCheck(s_png, len, AR_LOGO_PNG_MAX_PX, AR_LOGO_PNG_MAX_PX, nullptr);
+    if (pc != PNG_OK) {
+      Serial.printf("[logo] %s rejected: %s (%u B)\n", s_jobKey, pngCheckName(pc),
+                    (unsigned)len);
+      code = -3;                            // falls into the transient branch below
+    }
+  }
   if (code == 200) {
     // Decode + downscale 90 -> 46 into an offscreen sprite, then copy pixels.
     LGFX_Sprite spr(nullptr);
