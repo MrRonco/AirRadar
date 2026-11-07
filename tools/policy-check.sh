@@ -5,6 +5,11 @@
 # policy-check.sh -- repo-policy gate. Run locally before a commit and in CI.
 #
 #   tools/policy-check.sh [--require-private]
+#   tools/policy-check.sh --commits BASE..HEAD [--require-private]
+#
+# The second form checks the MESSAGES of the commits in the range (git
+# rev-list syntax) against the private-ip, host-path and private-id rules,
+# instead of the tree; it reports the abbreviated commit id and the rule.
 #
 # Fails on anything this public repo must never carry. It prints the check,
 # file and line of every hit, NEVER the matched text: a gate that echoed what
@@ -55,11 +60,15 @@ if [ "$(git rev-parse --show-toplevel 2>/dev/null)" != "$(pwd -P)" ]; then
 fi
 
 REQUIRE_PRIVATE=0
-for a in "$@"; do
-  case "$a" in
-    --require-private) REQUIRE_PRIVATE=1 ;;
-    -h|--help) sed -n '5,43p' "$0"; exit 0 ;;
-    *) echo "policy-check: unknown argument $a" >&2; exit 2 ;;
+COMMITS=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --require-private) REQUIRE_PRIVATE=1; shift ;;
+    --commits)
+      [ -n "${2:-}" ] || { echo "policy-check: --commits needs a range (base..head)" >&2; exit 2; }
+      COMMITS=$2; shift 2 ;;
+    -h|--help) sed -n '5,48p' "$0"; exit 0 ;;
+    *) echo "policy-check: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 
@@ -154,30 +163,16 @@ grep_hits() {
   done < <(cut -d: -f1,2 "$GG_OUT")
 }
 
-# ---- private-ip ---------------------------------------------------------------
+# ---- the text rules, shared by the tree scan and --commits -------------------
 PRIV='(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3})([^0-9]|$)'
 S='[[:space:]]*'   # POSIX ERE has no \s, and git grep -E is POSIX ERE
 PRIVC="IPAddress\\($S(10$S,|172$S,$S(1[6-9]|2[0-9]|3[01])$S,|192$S,${S}168$S,)"
-run_grep private-ip "the dotted-address rule" -nIE "$PRIV" -- .
-while IFS= read -r hit; do
-  [ -z "$hit" ] && continue
-  loc=$(echo "$hit" | cut -d: -f1,2); line=$(echo "$hit" | cut -d: -f3-)
-  allowed=0
-  for a in "${ALLOW_PRIVATE[@]+"${ALLOW_PRIVATE[@]}"}"; do
-    stripped=${line//"$a"/}
-    if ! grep -qE "$PRIV" <<< "$stripped"; then allowed=1; fi   # no pipe: see bin-strings
-  done
-  [ $allowed -eq 1 ] || fail private-ip "$loc"
-done < "$GG_OUT"
-grep_hits private-ip "the IPAddress() rule" -E "$PRIVC" -- .
-
-# ---- host-path ------------------------------------------------------------------
 # A concrete account name after the prefix. "/Users/" alone, or a "/Users/*"
 # glob in documentation, names no one and passes.
-grep_hits host-path "the Unix rule" -E '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+' -- .
-grep_hits host-path "the Windows rule" -E '[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+' -- .
+HOST_UNIX='(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+'
+HOST_WIN='[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+'
 
-# ---- private-id -------------------------------------------------------------------
+# ---- the private identifier list ------------------------------------------------
 IDS=${AR_PRIVATE_IDENTIFIERS:-$HOME/.config/airradar/private-identifiers.txt}
 # Messages name the list, never print its expanded path: the default path
 # carries the account name, and a pasted log would publish it.
@@ -206,19 +201,79 @@ elif [ -f "$IDS" ]; then
      [ "${#PATTERNS[@]}" != "$AR_PRIVATE_IDENTIFIERS_COUNT" ]; then
     fail private-id "the identifier list has ${#PATTERNS[@]} entries, AR_PRIVATE_IDENTIFIERS_COUNT expects $AR_PRIVATE_IDENTIFIERS_COUNT"
   fi
-  n=0
-  # ${a[@]+"${a[@]}"}: bash 3.2 treats an empty array as unset under set -u.
-  for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
-    n=$((n + 1))
-    if [[ $p == re:* ]]; then args=(-iE -e "${p#re:}"); else args=(-iF -e "$p"); fi
-    run_grep private-id "entry #$n" -nI "${args[@]}" -- . "${EXCL_ID[@]}"
-    while IFS= read -r hit; do
-      [ -n "$hit" ] && fail private-id "$hit (entry #$n)"
-    done < <(cut -d: -f1,2 "$GG_OUT")
-  done
 else
   no_list "no identifier list at $IDS_SHOWN"
 fi
+
+# grep_file CHECK WHAT FILE GREP-ARGS... -> 0 match, 1 none; an error FAILs.
+grep_file() {
+  local check=$1 what=$2 file=$3 st; shift 3
+  grep -q "$@" "$file" 2>/dev/null; st=$?
+  [ $st -gt 1 ] && fail "$check" "$what: grep failed (status $st; an invalid pattern?)"
+  return $st
+}
+# id_args PATTERN -> grep arguments for one list entry, in $ID_ARGS
+id_args() {
+  if [[ $1 == re:* ]]; then ID_ARGS=(-iE -e "${1#re:}"); else ID_ARGS=(-iF -e "$1"); fi
+}
+
+# ---- --commits RANGE: the messages, not the tree --------------------------------
+# Round 1 found a location and addresses in commit MESSAGES, which no tree
+# scan sees (leak review r2). The same rules, one FAIL per commit and rule,
+# by abbreviated id; never the message.
+if [ -n "$COMMITS" ]; then
+  if ! git rev-list "$COMMITS" -- > "$TMPD/revs" 2>/dev/null; then
+    fail commit-msg "cannot list the commits in the given range"
+    : > "$TMPD/revs"
+  fi
+  note "commit-msg: $(wc -l < "$TMPD/revs" | tr -d ' ') commit(s)"
+  MSG="$TMPD/msg"
+  while IFS= read -r sha; do
+    git log -1 --format=%B "$sha" > "$MSG" 2>/dev/null || { fail commit-msg "${sha:0:12}: unreadable"; continue; }
+    c=${sha:0:12}
+    grep_file commit-msg "$c" "$MSG" -E "$PRIV" && fail commit-msg "$c: private address"
+    grep_file commit-msg "$c" "$MSG" -E "$PRIVC" && fail commit-msg "$c: private address (IPAddress form)"
+    grep_file commit-msg "$c" "$MSG" -E "$HOST_UNIX" && fail commit-msg "$c: host path"
+    grep_file commit-msg "$c" "$MSG" -E "$HOST_WIN" && fail commit-msg "$c: host path"
+    n=0
+    for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
+      n=$((n + 1)); id_args "$p"
+      grep_file commit-msg "$c: entry #$n" "$MSG" "${ID_ARGS[@]}" &&
+        fail commit-msg "$c: private identifier (entry #$n)"
+    done
+  done < "$TMPD/revs"
+  if [ $FAILS -eq 0 ]; then echo "policy-check: commit messages clean"; exit 0; fi
+  echo "policy-check: $FAILS failure(s)"
+  exit 1
+fi
+
+# ---- private-ip ---------------------------------------------------------------
+run_grep private-ip "the dotted-address rule" -nIE "$PRIV" -- .
+while IFS= read -r hit; do
+  [ -z "$hit" ] && continue
+  loc=$(echo "$hit" | cut -d: -f1,2); line=$(echo "$hit" | cut -d: -f3-)
+  allowed=0
+  for a in "${ALLOW_PRIVATE[@]+"${ALLOW_PRIVATE[@]}"}"; do
+    stripped=${line//"$a"/}
+    if ! grep -qE "$PRIV" <<< "$stripped"; then allowed=1; fi   # no pipe: see bin-strings
+  done
+  [ $allowed -eq 1 ] || fail private-ip "$loc"
+done < "$GG_OUT"
+grep_hits private-ip "the IPAddress() rule" -E "$PRIVC" -- .
+
+# ---- host-path ------------------------------------------------------------------
+grep_hits host-path "the Unix rule" -E "$HOST_UNIX" -- .
+grep_hits host-path "the Windows rule" -E "$HOST_WIN" -- .
+
+# ---- private-id -------------------------------------------------------------------
+n=0
+for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
+  n=$((n + 1)); id_args "$p"
+  run_grep private-id "entry #$n" -nI "${ID_ARGS[@]}" -- . "${EXCL_ID[@]}"
+  while IFS= read -r hit; do
+    [ -n "$hit" ] && fail private-id "$hit (entry #$n)"
+  done < <(cut -d: -f1,2 "$GG_OUT")
+done
 
 # ---- flasher ----------------------------------------------------------------------
 FL_OWN=$(git ls-files 'flasher/*.html' 'flasher/*.js' 'flasher/*.css' | grep -v '^flasher/vendor/' || true)
@@ -264,11 +319,9 @@ for b in flasher/*.bin; do
   if [ ${#PATTERNS[@]} -gt 0 ]; then
     n=0
     for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
-      n=$((n + 1))
-      if [[ $p == re:* ]]; then g=(-iE -e "${p#re:}"); else g=(-iF -e "$p"); fi
-      grep -q "${g[@]}" "$STR_TMP" 2>/dev/null; st=$?
-      [ $st -eq 0 ] && fail bin-strings "$b: private identifier (entry #$n)"
-      [ $st -gt 1 ] && fail bin-strings "$b: entry #$n: grep failed (status $st; an invalid pattern?)"
+      n=$((n + 1)); id_args "$p"
+      grep_file bin-strings "$b: entry #$n" "$STR_TMP" "${ID_ARGS[@]}" &&
+        fail bin-strings "$b: private identifier (entry #$n)"
     done
   fi
 done

@@ -486,6 +486,10 @@ items below that it does not yet cover are still to do.
   a missing, unreadable, empty or comment-only list fails the run, and
   `AR_PRIVATE_IDENTIFIERS_COUNT` can pin how many entries it must have: in CI
   an unset secret writes an empty file, which must not read as clean.
+- **Commit messages too.** `tools/policy-check.sh --commits BASE..HEAD` runs
+  the private-address, host-path and identifier rules over the messages of
+  the commits in the range instead of the tree, and reports the abbreviated
+  commit id and the rule. Run it over a branch before it is merged.
 - **Known leaked captures stay out.** The blob ids of every capture the
   2026-11-06 leak hunt found are listed in the script, so a revert or
   cherry-pick cannot bring one back.

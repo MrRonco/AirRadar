@@ -170,6 +170,36 @@ for SH in $BASHES; do
     bad "$tag the identifier check scanned the vendor bundle" ||
     ok "$tag the identifier check still skips the vendor bundle"
   leaks && bad "$tag the vendor case printed a matched value"
+
+  # -- --commits RANGE scans commit messages ------------------------------------------
+  F="$T/msgs-$RANDOM"; mkfixture "$F"
+  base=$(git -C "$F" rev-parse HEAD)
+  echo a >> "$F/README.md"; commit_all "$F" "docs: tidy
+
+feeder lives at $PRIV_IP"
+  c1=$(git -C "$F" rev-parse --short=12 HEAD)
+  echo b >> "$F/README.md"; commit_all "$F" "fix: built in $HOST_PATH near $ID2"
+  c2=$(git -C "$F" rev-parse --short=12 HEAD)
+  echo c >> "$F/README.md"; commit_all "$F" "chore: nothing to see"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F" --commits "$base..HEAD"
+  if [ $rc -ne 0 ] && grep -q "FAIL \[commit-msg\] $c1: private address" "$T/out" &&
+     grep -q "FAIL \[commit-msg\] $c2: host path" "$T/out" &&
+     grep -q "FAIL \[commit-msg\] $c2: private identifier (entry #2)" "$T/out" &&
+     [ "$(grep -c "FAIL" "$T/out")" -eq 3 ]; then
+    ok "$tag --commits reports each message hit by commit and rule"
+  else
+    bad "$tag --commits (rc $rc): $(grep -c FAIL "$T/out") FAIL line(s): $(head -3 "$T/out")"
+  fi
+  leaks && bad "$tag --commits printed a matched value"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F" --commits "HEAD~1..HEAD"
+  [ $rc -eq 0 ] && grep -q "commit messages clean" "$T/out" && ok "$tag --commits passes clean messages" ||
+    bad "$tag --commits on a clean message (rc $rc): $(tail -1 "$T/out")"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F" --commits "no-such-ref..HEAD"
+  [ $rc -ne 0 ] && grep -q "FAIL \[commit-msg\]" "$T/out" && ok "$tag --commits fails on a bad range" ||
+    bad "$tag --commits on a bad range (rc $rc)"
+  AR_PRIVATE_IDENTIFIERS="$T/empty.txt" gate "$SH" "$F" --commits "HEAD~1..HEAD" --require-private
+  [ $rc -ne 0 ] && ok "$tag --commits --require-private fails on an empty list" ||
+    bad "$tag --commits --require-private on an empty list passed"
 done
 
 [ $fails -eq 0 ] && echo "policy-check tests: all passed" || echo "policy-check tests: $fails failed"
