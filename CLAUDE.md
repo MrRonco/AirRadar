@@ -288,10 +288,12 @@ failures nobody would have seen until the day they mattered.
    device permanently. `logic/tile_guard.cpp` refuses a mosaic when a tile's
    ETag starts with `"wm-` or when every tile has the same CRC, and a refused
    mosaic is never resampled or written; `/metrics` reports
-   `airradar_map_status{reason="provider_placeholder"}`. Same lesson as
-   RainViewer's "Zoom Level Not Supported" tile in v7.2.3: a decodable image
-   proves nothing about what it shows. The identical-tile test assumes a
-   mosaic is never all one tile, which a receiver at sea would break.
+   `airradar_map_status{reason="provider_placeholder"}` for the ETag and
+   `identical_tiles` for the CRC rule, which is a suspicion rather than the
+   provider's mark. Same lesson as RainViewer's "Zoom Level Not Supported"
+   tile in v7.2.3: a decodable image proves nothing about what it shows. A
+   mosaic of identical tiles that are each one flat colour is open water (a
+   receiver at sea), not a placeholder, and is accepted (R2-C3).
 36. **(v7.3) A parser's buffer does not bound the body, and a parse failure is
    not an outage.** The feed was deserialised whole into a 64 KB document; at
    about 540 B per fully populated aircraft on the device, it overflowed
