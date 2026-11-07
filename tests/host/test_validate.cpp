@@ -341,6 +341,7 @@ TEST(panel_mqtt_entry_clears_sets_or_refuses) {
 // location step at the next boot. A MOVE to 0,0 is refused; a request that
 // leaves an already-unset location unset changes nothing and is not.
 TEST(home_location_set_and_moves) {
+  CHECK(!homeLocationSet(AR_DEFAULT_LAT, AR_DEFAULT_LON));   // review C-L3
   CHECK(!homeLocationSet(0.0, 0.0));
   CHECK(!homeLocationSet(-0.0, 0.0));
   CHECK(!homeLocationSet(0.0, -0.0));

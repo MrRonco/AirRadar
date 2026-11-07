@@ -3,12 +3,14 @@
 // UI, and nothing ever asked for a location.
 #include "minitest.h"
 #include "logic/first_run.h"
+#include "config.h"
 #include <math.h>
 
 static FirstRunFacts facts(bool wifi, bool loc, bool pass) { return {wifi, loc, pass}; }
 static const FirstRunFacts kErased = {false, false, false};
 
 TEST(fr_zero_zero_and_garbage_are_not_a_location) {
+  CHECK(!firstRunLocationSet(AR_DEFAULT_LAT, AR_DEFAULT_LON));   // an erased panel
   CHECK(!firstRunLocationSet(0.0, 0.0));
   CHECK(!firstRunLocationSet(-0.0, 0.0));
   CHECK(!firstRunLocationSet(NAN, 12.0));

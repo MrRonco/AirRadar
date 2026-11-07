@@ -58,8 +58,14 @@ bool parseLon(const char* s, double* out) {
   return true;
 }
 
+// "No location" IS the shipped default (review C-L3). If the default ever
+// moved to a real place, every erased panel would read as configured and
+// skip the location step; this fails the build instead.
+static_assert(AR_DEFAULT_LAT == 0.0 && AR_DEFAULT_LON == 0.0,
+              "homeLocationSet: 'no location' is the shipped default, 0,0");
+
 bool homeLocationSet(double lat, double lon) {
-  return geoLatLonValid(lat, lon) && !(lat == 0.0 && lon == 0.0);
+  return geoLatLonValid(lat, lon) && !(lat == AR_DEFAULT_LAT && lon == AR_DEFAULT_LON);
 }
 
 bool homeMoveAllowed(double curLat, double curLon, double newLat, double newLon) {

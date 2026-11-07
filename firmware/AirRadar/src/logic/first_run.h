@@ -44,7 +44,9 @@ struct FirstRunFacts {
 // 0,0 is the shipped default (AR_DEFAULT_LAT/LON) and open sea in the Gulf
 // of Guinea, so it means "never set"; so does anything non-finite or out of
 // range. No NVS key is needed, and a v7.2.6 device that had a real location
-// is recognised as configured with nothing to migrate.
+// is recognised as configured with nothing to migrate. The test is
+// homeLocationSet() (logic/validate), which the web console uses too, and a
+// static_assert there fails the build if the default ever moves.
 bool firstRunLocationSet(double lat, double lon);
 
 // At boot: FR_WIFI with no stored network, else FR_LOCATION with no
