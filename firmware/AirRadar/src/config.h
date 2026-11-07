@@ -227,8 +227,10 @@
 // arithmetic. The identity is 0, 0, -1, 1. For Esri World Dark Gray Base it
 // inverts the ground about its land grey: land (~68) falls to ~12, open
 // water (34) rises to 43, and the lighter roads and borders (81 and up) go
-// to 0. Previewed with firmware/tools/tintpreview.py, which reads these four
-// from this file.
+// to 0. Esri's raw polarity (light land, dark water) is the opposite of
+// CARTO dark_nolabels' (land 9, water 38), so the inversion KEEPS the
+// scope's look: dark land, lighter water. Previewed with
+// firmware/tools/tintpreview.py, which reads these four from this file.
 #define AR_TILE_TONE_BASE   12
 #define AR_TILE_TONE_PIVOT  68
 #define AR_TILE_TONE_NUM    26

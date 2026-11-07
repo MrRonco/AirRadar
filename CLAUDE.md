@@ -592,13 +592,16 @@ regardless of distance, and a fingertip is 8–10 mm.
   tone, tint and lens arithmetic over them (`--selftest` checks the tone
   against hand values), which is the only way to see a map change short of
   the panel. Two things it settled that the harness had wrong, on CARTO: real
-  `dark_nolabels` tiles averaged luma **19** (bimodal — water 9, land 38, max
-  41) where the fake field averaged 76, and because the tint's additive floors
+  `dark_nolabels` tiles averaged luma **19** (bimodal — **land 9** (57% of
+  pixels), **water 38** (21%), max 41: dark land, lighter water; this file
+  had the two labels swapped until v7.3.0) where the fake field averaged 76,
+  and because the tint's additive floors
   (+7/+14/+26) dominate at those levels, `TINT_LUM_NUM` 16 -> 11 moved the
   disc mean only 27 -> 22. A knob that looks decisive in the harness can be
-  nearly inert on the device. Esri after its tone, London z8: mean 25, land
-  12, water ~45, max 55 — `desktop/fakemap.cpp` still holds the CARTO
-  calibration.
+  nearly inert on the device. Esri's raw tiles run the other way (land ~68
+  lighter than water 34), and the tone inverts them back to CARTO's look:
+  London z8 after the tone, mean 25, land 12 (56%), water 45 (40%), roads
+  and borders below land.
 - Regenerate images with `firmware/tools/genassets.py`.
 - **Fonts: six faces.** `font_hero56` / `font_clock36` (InterDisplay Light,
   **tnum frozen**), `font_id28` (Inter Medium), `font_val22` (Inter Medium,

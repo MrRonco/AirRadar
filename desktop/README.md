@@ -114,7 +114,7 @@ Everything about *the panel* is absent:
 - **Not the panel's colour.** sRGB on a Mac display is not the IPS. The map
   tint constants in `maptiles.cpp` were calibrated on the real thing.
 - **Not cartography.** The ground is synthetic. Its *statistics* are now
-  calibrated against a real z8 `dark_nolabels` mosaic — water at luma 9, land
+  calibrated against a real z8 `dark_nolabels` mosaic — land at luma 9, water
   at 38, mean 19 — because the first version was a smooth field averaging 76
   and made the map look four times brighter than the device draws it. It still
   cannot show you a label, a coastline you would recognise, or what a style

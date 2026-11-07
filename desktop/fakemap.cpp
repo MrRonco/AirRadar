@@ -16,18 +16,22 @@
 // CALIBRATED, not invented -- and this cost a wrong answer to find. The first
 // version was a smooth value-noise field scaled to 0..150, which put its mean
 // input luminance at 76. Real CARTO dark_nolabels tiles measure a mean of
-// **19**, with a strongly BIMODAL distribution: water at 9, land at 38, and a
-// maximum of 41 across a whole z8 mosaic. The harness was therefore showing a
+// **19**, with a strongly BIMODAL distribution: LAND at 9 (57% of pixels),
+// WATER at 38 (21%), and a maximum of 41 across a whole z8 mosaic. (Until
+// v7.3.0 this comment, the constants below and CLAUDE.md had land and water
+// swapped, so the harness drew water darker than land -- the opposite of
+// the panel, under CARTO and under Esri's toned ground alike.) The harness was therefore showing a
 // ground four times brighter than the panel's, and a smooth gradient where the
 // real thing is two flat tones with a fine feature network on top. Anything
 // judged against it -- "is the map too loud", "can I still see it" -- was
 // being judged against the wrong picture.
 //
 // The constants below are measured off a 5x3 z8 dark_nolabels mosaic of mixed
-// land and water. They are STILL the CARTO measurement: v7.3.0 moved to Esri
-// World Dark Gray Base, whose toned luma at the London demo home, z8, is
-// mean 25, land 12, water ~45, max 55 (tintpreview.py --stats). Re-calibrating
-// moves every harness baseline, so it is its own reviewed change.
+// land and water: still the CARTO LEVELS, now with the right polarity. v7.3.0
+// moved to Esri World Dark Gray Base, whose toned luma at the London demo
+// home, z8, is mean 25, land 12, water 45 (tintpreview.py --stats).
+// Re-calibrating to those moves every harness baseline, so it is its own
+// reviewed change.
 //
 // fakeMapLoadRaw() is the other way in: a real ground rendered by
 // firmware/tools/tintpreview.py --rgb565, for images that will be published.
@@ -52,9 +56,9 @@ static const int   TINT_G_PCT = 62,  TINT_G_ADD = 14;
 static const int   TINT_B_PCT = 105, TINT_B_ADD = 26;
 
 // Measured off a 5x3 z8 dark_nolabels mosaic: mean 19, median 13, p25 9,
-// p75 38, max 41.
-static const float LUM_WATER   = 9.0f;
-static const float LUM_LAND    = 38.0f;
+// p75 38, max 41. Land is the dark tone.
+static const float LUM_WATER   = 38.0f;
+static const float LUM_LAND    = 9.0f;
 static const float LUM_FEATURE = 5.0f;
 static const float LAND_EDGE0  = 0.47f;   // noise value where the coast starts
 static const float LAND_EDGE1  = 0.55f;   //  ... and where it is fully land
