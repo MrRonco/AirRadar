@@ -241,3 +241,9 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
     }
   }
 }
+
+MapCredit mapSchedCredit(const MapSched& s) {
+  if (!s.haveImage) return MAPCR_NONE;
+  return s.frontLegacy ? MAPCR_LEGACY : MAPCR_PROVIDER;
+}
+

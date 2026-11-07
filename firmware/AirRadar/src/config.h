@@ -199,6 +199,11 @@
 // console uses the HTML one.
 #define AR_TILE_ATTRIB      "Esri, HERE, Garmin, (c) OpenStreetMap contributors"
 #define AR_TILE_ATTRIB_HTML "Esri, HERE, Garmin, &copy; OpenStreetMap contributors"
+// The credit for a kept older-recipe image, on screen until the first
+// verified fetch replaces it (logic/map_sched MAPCR_LEGACY). Every recipe
+// below 5 was CARTO dark_all / dark_nolabels; CARTO's terms ask for both
+// names. A future provider swap makes recipe 5's files legacy too -- revisit.
+#define AR_TILE_ATTRIB_LEGACY "(c) OpenStreetMap contributors (c) CARTO"
 // Provider tone remap (logic/tile_provider), applied to each pixel's luma
 // before the tint: L' = clamp(BASE + (PIVOT - L) * NUM / DEN), C integer
 // arithmetic. The identity is 0, 0, -1, 1. For Esri World Dark Gray Base it

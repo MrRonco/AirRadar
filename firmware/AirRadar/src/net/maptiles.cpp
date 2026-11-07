@@ -784,6 +784,10 @@ uint32_t mapGeneration() {
   return s_sched.generation;
 }
 
+MapCredit mapImageCredit() {
+  return mapSchedCredit(s_sched);
+}
+
 const char* mapStatusReason() {
   switch ((MapReason)s_reason) {
     case MAPR_NONE:        return "none";

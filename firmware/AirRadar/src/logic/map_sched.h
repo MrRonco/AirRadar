@@ -107,3 +107,12 @@ void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon, bool legacy
 // mapRequestRefresh(): range button, location edit.
 void mapSchedRequestRefresh(MapSched& s);
 void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port);
+
+// Whose credit the panel owes for the FRONT image (code review C-L1).
+// PROVIDER: verified pixels of the current recipe, from the configured
+// provider (AR_TILE_ATTRIB). LEGACY: a kept older-recipe file, shown until
+// the first verified fetch replaces it -- every recipe below 5 was CARTO's
+// (AR_TILE_ATTRIB_LEGACY). NONE: nothing on screen.
+enum MapCredit : uint8_t { MAPCR_NONE, MAPCR_PROVIDER, MAPCR_LEGACY };
+MapCredit mapSchedCredit(const MapSched& s);
+

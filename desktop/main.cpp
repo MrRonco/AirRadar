@@ -189,6 +189,9 @@ int main(int argc, char** argv) {
     // because that banner is a warning about one device's configuration, and
     // it does not belong on every published image of the product.
     else if (!strcmp(argv[i], "--open-console")) openConsole = true;
+    // --legacy-map credits the ground as a kept older-recipe file would be
+    // (CARTO's credit, code review C-L1) instead of the configured provider.
+    else if (!strcmp(argv[i], "--legacy-map")) fakeMapSetLegacy(true);
   }
 
   if (SDL_Init(shot ? 0 : SDL_INIT_VIDEO) != 0) {

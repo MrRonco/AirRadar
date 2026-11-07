@@ -8,6 +8,7 @@
 // flag; mapLoop() (loop context) swaps front/back and tells the UI.
 #pragma once
 #include "../core/state.h"
+#include "../logic/map_sched.h"
 #include <lvgl.h>
 
 void mapBegin();                       // allocate buffers (PSRAM); safe if PSRAM absent
@@ -18,6 +19,9 @@ void mapRequestRefresh();              // call on boot / range / location change
 // stitch lands or if map layer disabled/unavailable — UI shows the dark floor.
 const lv_img_dsc_t* mapImage();
 uint32_t mapGeneration();              // bumps on every swap so UI knows to re-set src
+// Whose credit the front image needs (logic/map_sched): the configured
+// provider's, CARTO's for a kept older-recipe file, or none. Loop context.
+MapCredit mapImageCredit();
 
 // Why the most recent fetch ended, as a short token for /metrics or
 // /api/state (B12). "provider_placeholder" means the tile host answered with

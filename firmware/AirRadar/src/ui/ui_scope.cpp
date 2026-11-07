@@ -172,6 +172,7 @@ static Blip s_blips[AR_MAX_TRACKS];
 static lv_obj_t* s_clip         = nullptr;   // circular clip container
 static lv_obj_t* s_mapImg       = nullptr;
 static lv_obj_t* s_attrib       = nullptr;   // tile provider credit, map layer only
+static MapCredit s_attribFor    = MAPCR_NONE;   // whose credit s_attrib holds
 static bool      s_issRaisePending = false;  // z-order fix deferred out of blipBuild
 // B10. Blips are created LAZILY, so every newly seen aircraft lands above the
 // range numerals and can sit on one -- the selection ring bisecting "250" was
@@ -872,5 +873,15 @@ void scopeApplyMapImage() {
   bool haveImg = (lv_img_get_src(s_mapImg) != nullptr);
   const bool mapShown = g_set.mapEn && haveImg;
   setHidden(s_mapImg, !mapShown);
-  if (s_attrib) setHidden(s_attrib, !mapShown);   // credit the tiles, not the app
+  if (!s_attrib) return;
+  // Credit whoever made the pixels on screen (C-L1): a kept older-recipe
+  // file is CARTO's until the first verified fetch replaces it. Text changes
+  // only when the owner does -- change-cached, like every dynamic write.
+  const MapCredit credit = mapShown ? mapImageCredit() : MAPCR_NONE;
+  if (credit != MAPCR_NONE && credit != s_attribFor) {
+    lv_label_set_text_static(s_attrib,
+                             credit == MAPCR_LEGACY ? AR_TILE_ATTRIB_LEGACY : AR_TILE_ATTRIB);
+    s_attribFor = credit;
+  }
+  setHidden(s_attrib, credit == MAPCR_NONE);
 }

@@ -502,3 +502,45 @@ TEST(map_old_recipe_file_never_wiped_by_failures_then_replaced) {
   CHECK_EQ(p.wipes, 0);
   CHECK_EQ(p.frontKm, 100);
 }
+
+// C-L1: the panel credits whoever made the pixels on screen. A kept file is
+// from an older recipe -- every one of those is CARTO's -- so until the first
+// verified fetch replaces it, crediting the configured provider would put
+// Esri's name on CARTO's map. No image, no credit.
+TEST(map_credit_follows_the_front_image) {
+  MapSched s;
+  FakePort p;
+  MapEnv e = env(100);
+  mapSchedInit(s);
+  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_NONE);
+  p.legacyFiles = {50, 100};
+  p.frontKm = 100;
+  mapSchedBootLoaded(s, 100, e.homeLat, e.homeLon, true);
+  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_LEGACY);
+  run(s, p, e, 60000);                       // provider down: still the kept map
+  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_LEGACY);
+  p.cdnUp = true;
+  run(s, p, e, 5 * 60000);                   // the verified fetch replaces it
+  CHECK_EQ(p.frontKm, 100);
+  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_PROVIDER);
+}
+
+TEST(map_credit_on_range_change_and_verified_boot) {
+  MapSched s;
+  FakePort p;
+  MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);            // a recipe-5 file at boot
+  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_PROVIDER);
+  p.legacyFiles = {50};                      // a range change onto a kept file,
+  e.rangeKm = 50;                            // offline
+  e.wifiUp = false;
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 2000);
+  CHECK_EQ(p.frontKm, 50);
+  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_LEGACY);
+  e.wifiUp = true;
+  p.cdnUp = true;
+  run(s, p, e, 5 * 60000);
+  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_PROVIDER);
+}
+
