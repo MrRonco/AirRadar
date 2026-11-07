@@ -60,6 +60,17 @@ arduino-cli monitor -p /dev/cu.wchusbserial* -c baudrate=115200
 
 `PSRAM=opi` is the setting that black-screens the device if missed.
 
+`firmware/AirRadar/build_opt.h` must stay beside the `.ino`. The core's
+`platform.txt` copies it into the build, and it defines `UPDATE_SIGN`, which
+turns on the core's signed-update support. `src/svc/ota.cpp` refuses to compile
+without it, so a missing file fails loudly rather than producing firmware that
+accepts unsigned updates.
+
+The bench-only `/api/heapwalk` endpoint (heap blocks *with their contents*) is
+compiled in only when `AR_DIAG` is defined: uncomment it in `src/config.h`, or
+add `-DAR_DIAG` to a local `build_opt.h`. Never enable it in an image you give
+to anyone.
+
 ## 3-alt. Arduino IDE 2.x (path B)
 
 1. Boards Manager → install **esp32 by Espressif** `3.3.10`.
@@ -194,12 +205,28 @@ lives at `/flasher/` underneath the site root.
 
 ## D. Updates after the first flash — no cable needed
 
-Open `http://airradar.local/` → **Firmware** section → choose the new
-`AirRadar.ino.bin` (the app binary alone, not the merged image) → Update.
-The device verifies, flashes the spare OTA slot and reboots. Set a **Web & API
-password** first (Settings → System, or the web page) — it protects OTA and the
-whole API. It does not lock the panel itself, which is why it is no longer
-called a panel password.
+Open `http://airradar.local/` → **Firmware** section → choose
+**`airradar-ota.bin`** from the release (the signed app image, not the merged
+image) → Upload & flash. Since v7.3.0 the device installs **only images signed
+with the release key**: the `AirRadar.ino.bin` that a plain compile produces is
+unsigned and is refused with a 500 and no reboot. To install your own build, flash
+it over USB (section 3), or sign it with your own key (`tools/ota-keygen.sh`
+writes the key and `src/svc/ota_pubkey.h`; `tools/ota-sign.sh <in.bin> <out.bin>`
+signs with `$AR_OTA_KEY`). A device running a build with your key accepts only
+your key.
+
+A new image is on probation until it has run: display up, one loop pass, and
+Wi-Fi up for 15 s (or 120 s without Wi-Fi). A reset before that boots the
+previous image again. USB-flashed images are not on probation.
+
+Set a **Web & API password** first, **on the panel** (Settings → System, 8–64
+characters). With none set, `/update` and every other route that changes what the
+device runs or where it connects answers 403, and no web route can set the first
+password. It does not lock the panel itself, which is why it is no longer called
+a panel password.
+
+**Release key:** losing `$AR_OTA_KEY` means every v7.3.0+ device can only be
+updated over USB. Keep an offline backup.
 
 OTA keeps NVS, so settings survive. The merged image does not — see section C.
 
@@ -213,5 +240,15 @@ OTA keeps NVS, so settings survive. The merged image does not — see section C.
    change `TOUCH_I2C_ADDR` in `src/hal/hal_display.cpp`.
 4. **Upload fails?** Flip the UART slide switch; retry.
 5. First boot with no stored Wi-Fi opens the on-screen network picker.
-6. Map/weather/routes appear within ~30 s of Wi-Fi connecting; the scope shows
-   the dark floor until the first CARTO stitch lands (that's by design).
+6. Weather and routes appear within ~30 s of Wi-Fi connecting. The scope shows
+   the dark floor until the first map stitch lands, and **at present it stays
+   that way**: CARTO's keyless tiles are an "API KEY REQUIRED" placeholder, which
+   the firmware refuses (`/metrics`: `airradar_map_status{reason="provider_placeholder"}`).
+   See the README's Data sources.
+7. **Caches never mount?** The cache partition is formatted only when it is
+   fully erased. A partition that is corrupted (for example by a power cut during
+   its very first format) stays unmounted, with the map, logo and route caches off
+   and everything else working, until you erase that partition. Erase only the
+   cache region, which keeps NVS and so your settings:
+   `esptool --chip esp32s3 erase-region 0x610000 0x9E0000` (the `ffat` entry of
+   `app3M_fat9M_16MB`). The next boot formats it as a first boot.
