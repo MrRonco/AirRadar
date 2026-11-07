@@ -244,6 +244,28 @@ TEST(feed_url_redaction) {
   CHECK(!strstr(tiny, "u:p"));
 }
 
+// R3-S5. HTTPClient::beginInternal ends the authority at the first '/' only
+// and takes everything before the first '@' in it as credentials. The
+// redaction ended it at '?' or '#' as well, so a password holding either was
+// SENT as credentials and SHOWN verbatim. Redact what the consumer sends.
+TEST(feed_url_redaction_ends_the_authority_where_httpclient_does) {
+  char out[AR_URL_MAX + 1];
+  httpUrlRedact("http://u:p?x@h/x", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("http://h/x"));
+  httpUrlRedact("http://u:p#x@h/x", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("http://h/x"));
+  // With no '/' at all the whole rest is authority to HTTPClient, '?' or not.
+  httpUrlRedact("http://h?to=a@b", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("http://b"));
+  // The console's "re-enter user:pass" hint shows exactly when this hides some.
+  CHECK(httpUrlHasUserinfo("http://u:p@h/x"));
+  CHECK(httpUrlHasUserinfo("http://u:p?x@h/x"));
+  CHECK(!httpUrlHasUserinfo("http://h/x?to=a@b"));
+  CHECK(!httpUrlHasUserinfo("http://h:8080"));
+  CHECK(!httpUrlHasUserinfo(""));
+  CHECK(!httpUrlHasUserinfo(nullptr));
+}
+
 TEST(feed_url_decision_keeps_credentials) {
   const char* stored = "http://u:p@feeder.example:8080/data/aircraft.json";
   CHECK_EQ(feedUrlDecide(stored, "http://feeder.example:8080/data/aircraft.json"), FEED_URL_KEEP);

@@ -406,6 +406,10 @@ it otherwise, and the failure mode is a confusing wall of missing-symbol errors.
    ([why](#access-and-the-web--api-password)).
 4. Set your **Feeder URL** (`http://<your-pi>:8080/data/aircraft.json`), either on the
    panel (Settings → NETWORK) or in the console at `http://airradar.local/`.
+   A feeder behind Basic auth takes `http://user:pass@<your-pi>:8080/...`. The
+   console, the API and the logs never show that `user:pass`, so to change such a
+   URL in the console, type the credentials into it again. Only the `user:pass`
+   part is hidden: a key in the query string (`?key=...`) is shown as stored.
 
 That is the whole setup. Everything else has a working default.
 

@@ -88,6 +88,9 @@ PanelPassAction panelPassDecidePanel(const char* entered);
 // keeps: the exact stored URL, credentials included, is a SET (R3-S4), so a
 // guess at the credentials gets the same answer whether right or wrong.
 void httpUrlRedact(const char* url, char* out, size_t cap);   // userinfo removed
+// True when httpUrlRedact would remove something (R3-S5): the console then
+// says that changing the URL means typing the credentials again.
+bool httpUrlHasUserinfo(const char* url);
 enum FeedUrlAction { FEED_URL_KEEP, FEED_URL_SET, FEED_URL_INVALID };
 FeedUrlAction feedUrlDecide(const char* stored, const char* submitted);
 

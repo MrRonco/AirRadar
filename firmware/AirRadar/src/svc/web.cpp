@@ -504,7 +504,14 @@ static void htmlAppendSettings(String& h) {
   if (!passwordSet()) h += F(" disabled");
   h += F(" value='");
   h += htmlEscape(feedUrlShown());
-  h += F("'><label>Target labels</label><select name=lbl><option value=1");
+  h += F("'>");
+  // R3-S5: an edited copy of the redacted URL carries no credentials, so it
+  // would drop the stored ones; the feeder then answers 401 and the device
+  // falls back to the cloud. Say so where the edit happens.
+  if (passwordSet() && httpUrlHasUserinfo(g_set.feedUrl.c_str()))
+    h += F("<p class=hint>Its user:pass is stored but not shown. Saved as shown, it is "
+           "kept; to change this URL, re-enter user:pass in it.</p>");
+  h += F("<label>Target labels</label><select name=lbl><option value=1");
   if (g_set.showLabels) h += F(" selected");
   h += F(">On</option><option value=0");
   if (!g_set.showLabels) h += F(" selected");

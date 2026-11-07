@@ -241,6 +241,21 @@ const char* staticIpResultText(StaticIpResult r) {
   return "invalid";
 }
 
+// The userinfo's '@' in `url`, or null; *auth is set to the authority start.
+// The authority ends at the first '/' only: that is where HTTPClient's
+// beginInternal ends it, and it sends everything before an '@' in it as
+// credentials -- a '?' or '#' in a password included (R3-S5). Redacting at
+// the last '@' hides a password holding one, and at worst a little more.
+static const char* userinfoAt(const char* url, const char** auth) {
+  const char* sep = url ? strstr(url, "://") : nullptr;
+  if (!sep) return nullptr;
+  *auth = sep + 3;
+  const char* at = nullptr;
+  for (const char* p = *auth; *p && *p != '/'; p++)
+    if (*p == '@') at = p;
+  return at;
+}
+
 void httpUrlRedact(const char* url, char* out, size_t cap) {
   if (!cap) return;
   out[0] = 0;
@@ -250,25 +265,20 @@ void httpUrlRedact(const char* url, char* out, size_t cap) {
     for (const char* p = b; p < e && o + 1 < cap; p++) out[o++] = *p;
   };
   const char* end = url + strlen(url);
-  const char* sep = strstr(url, "://");
-  if (sep) {
-    // Userinfo can only sit in the authority: up to the first '/', '?' or
-    // '#'. An '@' later (a query parameter) is not a credential.
-    const char* auth = sep + 3;
-    const char* authEnd = auth;
-    while (authEnd < end && *authEnd != '/' && *authEnd != '?' && *authEnd != '#') authEnd++;
-    const char* at = nullptr;
-    for (const char* p = auth; p < authEnd; p++)
-      if (*p == '@') at = p;                    // the last one: a password may hold '@'
-    if (at) {
-      put(url, auth);
-      put(at + 1, end);
-      out[o] = 0;
-      return;
-    }
+  const char* auth = nullptr;
+  const char* at = userinfoAt(url, &auth);
+  if (at) {
+    put(url, auth);
+    put(at + 1, end);
+  } else {
+    put(url, end);
   }
-  put(url, end);
   out[o] = 0;
+}
+
+bool httpUrlHasUserinfo(const char* url) {
+  const char* auth = nullptr;
+  return userinfoAt(url, &auth) != nullptr;
 }
 
 FeedUrlAction feedUrlDecide(const char* stored, const char* submitted) {
