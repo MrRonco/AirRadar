@@ -504,6 +504,8 @@ static void htmlAppendFooter(String& h) {
   h += unitsDistLabel();
   h += F("';");
   h += F("var $=function(i){return document.getElementById(i)};"
+         "function E(s){return String(s==null?'':s).replace(/[&<>\"']/g,"
+         "function(c){return '&#'+c.charCodeAt(0)+';'})}"
          "function P(t){var m={};t.split('\\n').forEach(function(l){"
          "if(l&&l[0]!='#'){var i=l.indexOf(' ');if(i>0)m[l.slice(0,i)]=+l.slice(i+1)}});return m}"
          "function U(s){var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),"
@@ -538,19 +540,28 @@ static void htmlAppendFooter(String& h) {
          // FL_TRANSITION_FT, and a hard-coded ' km' regardless of the units
          // setting, so an imperial owner read miles on the panel and
          // kilometres in the browser.
+         // A2 (review S3). Every value below came from the feeder, adsbdb or
+         // the route cache, and the table is built as HTML -- so an operator
+         // name of <svg onload=...> ran script in the owner's authenticated
+         // console, one fetch from /update. E() escapes all five HTML
+         // metacharacters for text AND for the quoted attributes, and is
+         // applied to every field, numbers included: the JSON is the
+         // device's, but its strings are not. (The class attribute was also
+         // unquoted, so emergency rows lost their click handler.)
          "else for(var i=0;i<f.length;i++){var a=f[i];"
          "var em=/^(7500|7600|7700)$/.test(a.squawk||'');"
-         "b+='<tr'+(em?' class=em rw':' class=rw')+' data-h=\"'+a.hex+'\"><td>'+"
-         "((a.flight||'').trim()||a.hex)+"
-         "'</td><td>'+(a.type||'')+'</td><td class=op title=\"'+(a.op||'')+'\">'+"
-         "(a.op||'')+'</td><td>'+((a.origin&&a.dest)?a.origin+'&rarr;'+a.dest:"
-         "'<span class=n>&mdash;</span>')+'</td><td>'+(a.alt_ft>=FLT?'FL'+Math.round(a.alt_ft/100):"
-         "(a.alt_ft>=0?a.alt_ft+' ft':'&mdash;'))+'</td><td>'+D(a.dist_km)+"
-         "'</td><td>'+(em?'<b>! '+a.squawk+'</b>':(a.squawk||'&mdash;'))+'</td></tr>'}"
+         "b+='<tr class=\"'+(em?'em rw':'rw')+'\" data-h=\"'+E(a.hex)+'\"><td>'+"
+         "E((a.flight||'').trim()||a.hex)+"
+         "'</td><td>'+E(a.type)+'</td><td class=op title=\"'+E(a.op)+'\">'+"
+         "E(a.op)+'</td><td>'+((a.origin&&a.dest)?E(a.origin)+'&rarr;'+E(a.dest):"
+         "'<span class=n>&mdash;</span>')+'</td><td>'+(a.alt_ft>=FLT?'FL'+E(Math.round(a.alt_ft/100)):"
+         "(a.alt_ft>=0?E(a.alt_ft)+' ft':'&mdash;'))+'</td><td>'+E(D(a.dist_km))+"
+         "'</td><td>'+(em?'<b>! '+E(a.squawk)+'</b>':(E(a.squawk)||'&mdash;'))+'</td></tr>'}"
          "$('tb').innerHTML=b;"
          "var rs=document.querySelectorAll('#tb tr.rw');"
          "for(var j=0;j<rs.length;j++){rs[j].onclick=function(){"
-         "fetch('/api/select?hex='+this.getAttribute('data-h'),{method:'POST'})}}"
+         "fetch('/api/select?hex='+encodeURIComponent(this.getAttribute('data-h')),"
+         "{method:'POST'})}}"
          "}).catch(function(){})}"
          // Pair every label with the control it labels. Done in script rather
          // than by hand-writing for=/id= on nineteen pairs: it is fewer bytes
