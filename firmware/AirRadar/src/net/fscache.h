@@ -12,3 +12,11 @@
 // True if the cache filesystem is usable. On false the caller runs without
 // its persistent tier; nothing is formatted unless the partition was erased.
 bool fsCacheMount();
+
+// For /metrics (R2-C7, WP-A wires them): airradar_fs_ok and the reason.
+// "unmountable" means data is on the partition, the mount failed and -- by
+// design (C13) -- nothing was formatted: logos, routes and maps run RAM-only
+// until the owner erases the partition. Loop context, after boot.
+bool        fsCacheOk();
+const char* fsCacheState();   // ok, formatted, no_partition, unmountable,
+                              // format_failed, undecided
