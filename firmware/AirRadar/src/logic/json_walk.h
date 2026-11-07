@@ -7,9 +7,9 @@
 // The filter drops keys, not aircraft, so every aircraft in the feed -- in
 // range or not -- cost its slots and strings, and a busy sky (~310 typical
 // records; ~120 with a full aircraft database, measured) overflowed it. The
-// feeder now finds the "aircraft" (readsb) or "ac" (airplanes.live) array
-// itself and hands ArduinoJson one element at a time, so the budget is per
-// aircraft and the feed may be any length.
+// feeder now finds the "aircraft" (readsb) or "ac" (the readsb /v2 API that
+// adsb.lol serves) array itself and hands ArduinoJson one element at a time,
+// so the budget is per aircraft and the feed may be any length.
 //
 // Byte-at-a-time state machines: the caller reads, these decide. No
 // allocation, no ArduinoJson, so they are host-testable (rule 2).

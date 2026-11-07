@@ -31,7 +31,7 @@
 //  Timing (ms unless noted)
 // ============================================================
 #define AR_POLL_LOCAL_MS     2000         // own feeder: no rate limit
-#define AR_POLL_CLOUD_MS     8000         // airplanes.live courtesy — keep it
+#define AR_POLL_CLOUD_MS     8000         // cloud API courtesy — keep it
 #define AR_POLL_STATS_MS    15000         // feeder stats.json (msg rate)
 #define AR_POLL_WEATHER_MS  (15UL*60UL*1000UL)   // Open-Meteo
 #define AR_POLL_ISS_MS      15000         // open-notify
@@ -163,7 +163,9 @@
 // ============================================================
 //  Data sources (all keyless)
 // ============================================================
-#define AR_CLOUD_API   "https://api.airplanes.live/v2/point/"        // lat/lon/radiusNM
+// adsb.lol: readsb's /v2/point dialect, ODbL 1.0. airplanes.live, the
+// provider until v7.3.0, now answers every keyless request with 403.
+#define AR_CLOUD_API   "https://api.adsb.lol/v2/point/"              // lat/lon/radiusNM
 #define AR_ROUTE_API   "https://api.adsbdb.com/v0/callsign/"         // + CALLSIGN
 #define AR_WX_API      "https://api.open-meteo.com/v1/forecast"      // ?lat&lon&current=...
 // Plain HTTP on purpose: open-notify needs no TLS at all, and one less secure
