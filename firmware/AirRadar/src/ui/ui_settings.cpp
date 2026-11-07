@@ -639,7 +639,8 @@ static void wifiStartScan() { wifiRun(wifiFlowScan(&s_wf, millis(), staUp()), 0)
 void wifiScreenOpen() { wifiStartScan(); uiShow(SCR_WIFI); }
 static void openWifi(lv_event_t*) { wifiScreenOpen(); }
 // Leaving without connecting anywhere: a station stopped for the scan would
-// otherwise stay stopped until a reboot.
+// otherwise stay stopped until a reboot, and a connect still in flight is
+// abandoned for the stored network (logic/wifi_flow, review S-M1).
 static void wifiLeave() {
   wifiRun(wifiFlowLeave(&s_wf, staUp(), g_set.wifiSsid.length() > 0), 0);
 }
@@ -673,7 +674,10 @@ static void wifiBack(lv_event_t*) {
   uiShow(SCR_SETTINGS);
 }
 // First run, with a network already stored (back from the location step, or
-// a stored network that was down at boot): carry on without reconnecting.
+// a stored network that was down at boot): carry on with the stored one.
+// Pressed while "Connecting..." is up, it abandons that attempt like close
+// does -- NEXT means "keep what is stored", and the step it leads to is not
+// held up by a connect that may take 15 s to fail.
 static void wifiNext(lv_event_t*) {
   wifiLeave();
   uiFirstRunEvent(FR_WIFI, FRE_COMPLETED);

@@ -217,6 +217,23 @@ bool checkWifi() {
   ticks(2);
   expect(g_wifiUp && g_set.wifiSsid == "harness-net", "the right password connects and is stored");
   expect(WiFi.autoRe, "auto-reconnect is back on for the stored network (rule 2)");
+
+  // Review S-M1. Settings, a working stored network: try another one with a
+  // wrong password and close the screen while it is still connecting.
+  uiShow(SCR_SETTINGS);
+  wifiScreenOpen();
+  ticks(2);
+  clickLabel(SCR_WIFI, "guest");
+  editorEnter("wrong-password");
+  expect(WiFi.connecting && WiFi.st != WL_CONNECTED, "a connect to another network is in flight");
+  clickLabel(SCR_WIFI, LV_SYMBOL_CLOSE);
+  expect(g_screen == SCR_SETTINGS, "close returns to settings");
+  tick(AR_WIFI_CONNECT_TIMEOUT_MS + AR_UI_TICK_MS);
+  ticks(4);
+  expect(WiFi.st == WL_CONNECTED && WiFi.autoRe,
+         "the stored network is back after the abandoned attempt, auto-reconnect on");
+  expect(g_set.wifiSsid == "harness-net" && g_set.wifiPass == "harness-pass",
+         "and nothing stored was touched");
   return s_bad == 0;
 }
 

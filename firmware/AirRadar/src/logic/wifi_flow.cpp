@@ -69,7 +69,15 @@ uint16_t wifiFlowPoll(WifiFlow* f, uint32_t now, int scanState, bool staConnecte
 }
 
 uint16_t wifiFlowLeave(WifiFlow* f, bool staConnected, bool haveStored) {
-  if (staConnected || !haveStored || f->phase == WFP_CONNECTING) return WFA_NONE;
+  if (f->phase == WFP_CONNECTING) {
+    // Review S-M1. BEGIN already dropped the stored link for this attempt,
+    // so leaving it running meant its timeout later stopped the station with
+    // auto-reconnect off, and nothing resumed it. Abandon it now.
+    f->phase = WFP_IDLE;
+    f->resume = false;
+    return WFA_STOP_STA | (haveStored ? WFA_RESUME : WFA_NONE);
+  }
+  if (staConnected || !haveStored) return WFA_NONE;
   if (f->phase == WFP_SCANNING) {           // a connect now would fight the scan
     f->resume = true;
     return WFA_NONE;

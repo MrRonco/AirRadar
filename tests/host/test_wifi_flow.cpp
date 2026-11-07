@@ -260,8 +260,47 @@ TEST(wf_leaving_without_a_stored_network_or_while_up_does_nothing) {
   wifiFlowInit(&f);
   CHECK_EQ(wifiFlowLeave(&f, false, false), WFA_NONE);
   CHECK_EQ(wifiFlowLeave(&f, true, true), WFA_NONE);
-  wifiFlowConnect(&f, 10);                   // a connect in progress owns the radio
-  CHECK_EQ(wifiFlowLeave(&f, false, true), WFA_NONE);
+}
+
+// Review S-M1. Left while CONNECTING (the close button, or first-run NEXT):
+// BEGIN had already dropped the stored link for the new attempt, and leave
+// returned nothing. The connect timeout then stopped the station with
+// auto-reconnect off and nothing was ever resumed: offline until a power
+// cycle. Leaving abandons the attempt and resumes the stored network.
+TEST(wf_leaving_mid_connect_resumes_the_stored_network) {
+  WifiFlow f;
+  wifiFlowInit(&f);
+  wifiFlowConnect(&f, 1000);
+  CHECK_EQ(wifiFlowLeave(&f, false, true), WFA_STOP_STA | WFA_RESUME);
+  CHECK_EQ(f.phase, WFP_IDLE);
+  // the abandoned attempt never times out later into a stopped station
+  CHECK_EQ(wifiFlowPoll(&f, 1001 + AR_WIFI_CONNECT_TIMEOUT_MS, WF_SCAN_FAILED, false), WFA_NONE);
+  CHECK_EQ(wifiFlowPoll(&f, 1001 + AR_WIFI_CONNECT_TIMEOUT_MS, WF_SCAN_FAILED, true), WFA_NONE);
+  // whatever the link reports at that moment
+  wifiFlowInit(&f);
+  wifiFlowConnect(&f, 1000);
+  CHECK_EQ(wifiFlowLeave(&f, true, true), WFA_STOP_STA | WFA_RESUME);
+  // nothing stored: the attempt is still abandoned, with nothing to resume
+  wifiFlowInit(&f);
+  wifiFlowConnect(&f, 1000);
+  CHECK_EQ(wifiFlowLeave(&f, false, false), WFA_STOP_STA);
+  CHECK_EQ(f.phase, WFP_IDLE);
+}
+
+// The same against the station model: a wrong password for another network,
+// leave during "Connecting...", and wait well past the connect timeout.
+TEST(wf_rig_left_mid_connect_ends_on_the_stored_network) {
+  Rig r;
+  r.connect(false);
+  r.wait(2000);
+  r.leave(true);
+  r.wait(AR_WIFI_CONNECT_TIMEOUT_MS + AR_WIFI_SCAN_TIMEOUT_MS);
+  CHECK(r.sta.connected);                    // back on the stored network
+  CHECK(r.sta.autoRe);                       // and rule 2's re-association armed
+  CHECK_EQ(r.sta.resumes, 1);
+  CHECK_EQ(r.connFails, 0);
+  CHECK_EQ(r.commits, 0);                    // the abandoned network is never stored
+  CHECK_EQ(r.f.phase, WFP_IDLE);
 }
 
 // Left mid-scan: the scan finishes first, then the stored network resumes.

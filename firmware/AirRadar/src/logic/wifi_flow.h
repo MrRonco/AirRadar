@@ -59,4 +59,7 @@ uint16_t wifiFlowPoll(WifiFlow* f, uint32_t now, int scanState, bool staConnecte
 // The user left the screen without connecting anywhere (close, or first-run
 // NEXT). A stopped station would otherwise stay stopped until a reboot, so
 // the stored network is resumed -- after the scan, if one is still running.
+// A connect still in flight is abandoned (STOP_STA, then RESUME when a
+// network is stored): leaving is never a way to store a network, and an
+// attempt left running would end in a stopped station (review S-M1).
 uint16_t wifiFlowLeave(WifiFlow* f, bool staConnected, bool haveStored);
