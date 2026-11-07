@@ -115,6 +115,7 @@ const char* editorTitle() {
   if (labelShown(SCR_TEXTEDIT, "NETWORK NAME")) return "ssid";
   if (labelShown(SCR_TEXTEDIT, "WEB & API PASSWORD")) return "password";
   if (labelShown(SCR_TEXTEDIT, "FEEDER URL")) return "feeder";
+  if (labelShown(SCR_TEXTEDIT, "MQTT URI")) return "mqtt";
   if (labelShown(SCR_TEXTEDIT, "PASSWORD")) return "wifipass";
   return "?";
 }
@@ -132,6 +133,7 @@ const char* coordField(int i) {
 }
 
 void coordsEnter(const char* lat, const char* lon);   // below
+bool refusalHolds(const char* which, const char* typed);   // below
 
 lv_area_t box(lv_obj_t* o) {
   lv_area_t a = {0, 0, -1, -1};
@@ -343,6 +345,7 @@ bool checkFirstRun() {
   expect(onEditor("password"), "and SAVE goes forward again");
   editorEnter("short");
   expect(onEditor("password") && g_set.panelPass == "", "a 5-character password is refused");
+  expect(refusalHolds("password", "short"), "in place, with the reason on screen");
   editorEnter("");
   expect(onEditor("feeder") && g_set.panelPass == "", "a blank one is a skip, never a write (rule 14)");
   expect(captionIs("SETUP 4 OF 4"), "captioned SETUP 4 OF 4");
@@ -358,6 +361,7 @@ bool checkFirstRun() {
   expect(onEditor("feeder"), "SKIP moves on");
   editorEnter("http://");
   expect(onEditor("feeder") && g_set.feedUrl == AR_DEFAULT_FEED, "an invalid URL is refused");
+  expect(refusalHolds("feeder", "http://"), "in place, with the reason on screen");
   clickLabel(SCR_TEXTEDIT, "SKIP");
   ticks(1);
   expect(g_screen == SCR_MAIN && !uiFirstRunActive(), "SKIP on the last step ends at the main screen");
@@ -656,6 +660,109 @@ bool checkKeys() {
   return s_bad == 0;
 }
 
+// The owner typed a 4-character web password in Settings and the banner
+// stayed: the editor named no rule, closed on the refusal, threw the text
+// away and said why for 1.8 s. Every settings editor that can refuse now
+// states its rule before typing, keeps the editor and what was typed, and
+// shows the reason until the next keystroke. The security rules are
+// unchanged: 8-64 characters, blank turns the password off.
+const char* const kRefused = "Not saved";
+bool refusalHolds(const char* which, const char* typed) {
+  lv_obj_t* ta = findClass(scr(SCR_TEXTEDIT), &lv_textarea_class);
+  return onEditor(which) && ta && !strcmp(lv_textarea_get_text(ta), typed) &&
+         labelShown(SCR_TEXTEDIT, kRefused);
+}
+// Shown, one line and undotted once laid out: LONG_DOT turns a line that
+// does not fit EDIT_HINT_W into "...", so unchanged text is text that fits.
+bool stripFits(const char* prefix) {
+  lv_obj_update_layout(scr(SCR_TEXTEDIT));
+  lv_obj_t* l = findLabel(scr(SCR_TEXTEDIT), prefix);
+  return l && visible(l) && !strstr(lv_label_get_text(l), "...") &&
+         lv_obj_get_height(l) == lv_font_get_line_height(F_UI15);
+}
+void typeKey(char c) {
+  lv_obj_t* ta = findClass(scr(SCR_TEXTEDIT), &lv_textarea_class);
+  if (ta) lv_textarea_add_char(ta, c);
+}
+bool checkRefuse() {
+  erase();
+  g_set.wifiSsid = "harness-net";
+  g_set.homeLat = AR_DEMO_LAT;
+  g_set.homeLon = AR_DEMO_LON;
+  g_wifiUp = true;
+  uiShow(SCR_SETTINGS);
+  ticks(1);
+
+  clickLabel(SCR_SETTINGS, "Web password");
+  ticks(1);
+  expect(onEditor("password"), "the row opens the password editor");
+  expect(labelShown(SCR_TEXTEDIT, AR_STR(AR_PPASS_MIN) "-" AR_STR(AR_PPASS_MAX) " characters. User name: admin"),
+         "which states the rule and the user name before typing");
+  expect(stripFits(AR_STR(AR_PPASS_MIN) "-"), "on one line");
+  editorEnter("abcd");
+  expect(g_set.panelPass == "", "a 4-character password is not stored");
+  expect(refusalHolds("password", "abcd"), "the editor stays, keeps the text and says why");
+  expect(stripFits(kRefused), "the reason fits its line");
+  expect(!labelShown(SCR_TEXTEDIT, AR_STR(AR_PPASS_MIN) "-"), "the reason takes the rule's place");
+  harnessAdvanceMs(5000);
+  ticks(4);
+  expect(refusalHolds("password", "abcd"), "and is still there 5 s later");
+  typeKey('1');
+  ticks(1);
+  expect(!labelShown(SCR_TEXTEDIT, kRefused) && labelShown(SCR_TEXTEDIT, AR_STR(AR_PPASS_MIN) "-"),
+         "the next keystroke clears it and the rule comes back");
+  editorEnter("harness-web-pass");
+  ticks(1);
+  expect(g_screen == SCR_SETTINGS && g_set.panelPass == "harness-web-pass",
+         "a valid password is stored and the editor closes");
+  clickLabel(SCR_SETTINGS, "Web password");
+  editorEnter("");
+  ticks(1);
+  expect(g_screen == SCR_SETTINGS && g_set.panelPass == "", "a blank one still turns it off");
+
+  // MQTT URI (long-press on Home Assistant)
+  g_set.mqttUri = "";
+  lv_event_send(parentOf(findLabel(scr(SCR_SETTINGS), "Home Assistant")), LV_EVENT_LONG_PRESSED, nullptr);
+  ticks(1);
+  expect(onEditor("mqtt") && stripFits("mqtt://host"), "the MQTT editor states its form");
+  editorEnter("http://broker.example");
+  expect(g_set.mqttUri == "" && refusalHolds("mqtt", "http://broker.example"),
+         "an invalid MQTT URI is refused in place");
+  editorEnter("mqtt://broker.example:1883");
+  ticks(1);
+  expect(g_screen == SCR_SETTINGS && g_set.mqttUri == "mqtt://broker.example:1883",
+         "a valid one is stored");
+
+  // Feeder URL
+  clickLabel(SCR_SETTINGS, "Feeder");
+  ticks(1);
+  expect(onEditor("feeder") && stripFits("Your tar1090"), "the feeder row opens its editor, with a hint");
+  editorEnter("http://");
+  expect(g_set.feedUrl == AR_DEFAULT_FEED && refusalHolds("feeder", "http://"),
+         "an invalid feeder URL is refused in place");
+  keyboardClose(SCR_TEXTEDIT);
+  ticks(1);
+  expect(g_screen == SCR_SETTINGS, "and the close key still leaves");
+
+  // Wi-Fi password: the console's 63-byte limit, on the panel too
+  WiFi.goodPass = "harness-pass";
+  wifiScreenOpen();
+  ticks(2);
+  clickLabel(SCR_WIFI, "harness-net");
+  ticks(1);
+  expect(onEditor("wifipass") && stripFits("Up to " AR_STR(AR_WIFI_PASS_MAX)),
+         "the Wi-Fi password editor states its limit");
+  char longPass[AR_WIFI_PASS_MAX + 2];
+  memset(longPass, 'p', sizeof(longPass) - 1);
+  longPass[sizeof(longPass) - 1] = 0;
+  editorEnter(longPass);
+  expect(!WiFi.connecting && refusalHolds("wifipass", longPass),
+         "a 64-character Wi-Fi password is refused before any connect");
+  keyboardClose(SCR_TEXTEDIT);
+  ticks(2);
+  return s_bad == 0;
+}
+
 }  // namespace
 
 bool runFirstRunTo(const char* step) {
@@ -676,6 +783,7 @@ bool runCheck(const char* name) {
   else if (!strcmp(name, "firstrun")) ok = checkFirstRun();
   else if (!strcmp(name, "feeder")) ok = checkFeeder();
   else if (!strcmp(name, "keys")) ok = checkKeys();
+  else if (!strcmp(name, "refuse")) ok = checkRefuse();
   else { printf("  unknown check\n"); return false; }
   printf("%s %s\n", ok ? "PASS" : "FAIL", name);
   return ok;

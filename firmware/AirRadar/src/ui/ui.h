@@ -61,6 +61,10 @@ struct TextEditFlow {
 };
 void texteditOpenFlow(const char* title, const char* initial, bool password,
                       void (*onSave)(const char* value), const TextEditFlow& flow);
+// From inside an editor's onSave: refuse the value. The editor stays open
+// with what was typed, and `msg` replaces the hint until the next keystroke
+// -- not a 1.8 s toast the owner may never see. Off the editor, it toasts.
+void texteditRefuse(const char* msg);
 // A scrolling single-choice list. `names` must outlive the screen (a static
 // table, not a stack array). `sel` is the currently chosen index, or -1 when
 // the stored value is not in the list -- the picker marks nothing in that
@@ -70,8 +74,8 @@ void pickerOpen(const char* title, const char** names, int count, int sel,
 void pickerBuild();                                    // called once by uiInit
 void settingsPoll(uint32_t nowMs);   // drives async flows (wifi connect spinner);
                                      //  called from uiTick every tick
-// Services the first run reuses (ui_settings.cpp). Each toasts its own
-// refusal and returns false without storing anything.
+// Services the first run reuses (ui_settings.cpp). Each refuses through
+// texteditRefuse() and returns false without storing anything.
 void uiToast(const char* msg);
 bool settingsApplyPanelPass(const char* v);   // "" turns the password OFF:
                                               //  a caller with a blank must not
