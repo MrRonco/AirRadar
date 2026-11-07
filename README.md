@@ -215,8 +215,10 @@ change cannot lock its own machine out. The touchscreen is never locked out.
 **Requests are bounded,** so a slow or oversized request cannot hold up the display.
 The request line is at most 1,024 bytes, the head at most 1,436 bytes (one TCP
 segment) with up to 32 headers, and a body at most 4 KB (except `/update`). Chunked
-encoding is not accepted, a `multipart/*` body only on `/update`, and a request has
-2 s to arrive. `/update` takes only a `POST` with a `Content-Length` and a
+encoding is not accepted, and a request has 2 s to arrive. A body sent anywhere but
+`/update` must be `application/x-www-form-urlencoded`, `application/json`,
+`text/plain` or untyped; anything else, `multipart/*` included, gets 415. A head
+with a bare CR or LF, or any control byte other than tab, gets 400. `/update` takes only a `POST` with a `Content-Length` and a
 `multipart/form-data` boundary, and its body may pause at most 5 s and take at most
 2 minutes in all. Anything else is refused with 400, 405, 408, 411, 413, 414, 415, 431
 or 501. Responses are bounded the same way: a client
