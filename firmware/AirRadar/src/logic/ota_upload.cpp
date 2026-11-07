@@ -34,6 +34,14 @@ bool otaReqPartStart(OtaReq* r, uint32_t serial, const OtaUploadOps& ops) {
   otaReqInit(r);
   r->serial = serial;
   r->parts = 1;
+  // R3-S2: while the running image is on rollback probation, the slot
+  // Update.begin() would write is the one a reset boots. Touch nothing.
+  if (ops.allowed && !ops.allowed(ops.ctx)) {
+    r->probation = true;
+    r->st = OTA_REQ_FAILED;
+    r->err = "the newly installed image is not confirmed yet; retry in a minute";
+    return false;
+  }
   otaFrameInit(&r->frame);
   if (!ops.begin(ops.ctx)) {
     fail(r, "could not start the update", ops);

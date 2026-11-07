@@ -1476,7 +1476,8 @@ static void handleUpdateUpload() {
     if (!guard(WR_UPDATE)) { server.client().stop(); return; }
     Serial.printf("[web] OTA part start: %s\n", up.filename.c_str());
     if (!otaUploadPartStart(serial)) {
-      server.send(400, "text/plain", String(F("Update refused: ")) + otaUploadError());
+      server.send(otaUploadAllowed() ? 400 : 409, "text/plain",
+                  String(F("Update refused: ")) + otaUploadError());
       server.client().stop();
     }
   } else if (up.status == UPLOAD_FILE_WRITE) {
@@ -1552,6 +1553,11 @@ static int uploadPreAuth(uint32_t ip, const char* auth, size_t len) {
   if (authThrottleBlocked(&s_authThrottle, ip, now, kAuthLimits, nullptr)) return 429;
   if (basicAuthMatches(auth, len, "admin", g_set.panelPass.c_str())) {
     authThrottleSuccess(&s_authThrottle, ip);
+    // R3-S2: decided from the head, before a byte of the body is written.
+    if (!otaUploadAllowed()) {
+      Serial.println("[ota] upload refused: previous image not yet confirmed");
+      return 409;
+    }
     return 0;
   }
   if (len) authThrottleFail(&s_authThrottle, ip, now, kAuthLimits, authCredHash(auth, len, s_credKey));

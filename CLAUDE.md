@@ -252,7 +252,11 @@ failures nobody would have seen until the day they mattered.
    Wi-Fi has held for 15 s (or 120 s have passed without it). **Never remove the
    override**, and never confirm earlier. Corollary: a deliberate reboot inside
    that window (a Wi-Fi save seconds after an OTA) also rolls back. USB-flashed
-   images are never on probation.
+   images are never on probation. **(R3-S2) Second corollary: no upload may
+   start during probation.** `Update.begin()` writes the slot the image came
+   from, which is what a reset in the window boots, and the signature gates
+   only the commit -- so an unsigned image written there and then "rejected"
+   would run after the rollback. `/update` answers 409 until confirmed.
 32. **(v7.3) A signed OTA image is `image ‖ RSA-PSS-SHA256 ‖ zeros to 512`, and
    the device holds back the last 512 bytes.** Until v7.3.0, `/update`
    installed anything that passed ESP-IDF's format check, and with the default

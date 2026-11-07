@@ -428,7 +428,10 @@ passed without Wi-Fi). If it crashes or resets before then, the next boot goes b
 to the previous version on its own. One side effect: a reboot you cause inside that
 window, such as saving Wi-Fi settings seconds after an update, also counts as a
 failure and returns you to the previous version. Upload again and wait a minute
-before changing settings. Images flashed over USB are never on probation.
+before changing settings. Images flashed over USB are never on probation. **No new
+upload is accepted during probation:** `/update` answers **409** (*not confirmed yet,
+retry in a minute*) until the running version is confirmed, because the upload would
+overwrite the very version a reset inside the window returns to.
 
 **Coming from v7.2.6 or earlier:** older versions accept any image, and they ignore
 the signature block on a signed one, so v7.3.0's `airradar-ota.bin` installs on them

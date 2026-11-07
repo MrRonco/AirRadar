@@ -17,6 +17,7 @@ static const char* reasonOf(int status) {
     case 401: return "Unauthorized";
     case 403: return "Forbidden";
     case 408: return "Request Timeout";
+    case 409: return "Conflict";
     case 413: return "Content Too Large";
     case 414: return "URI Too Long";
     case 415: return "Unsupported Media Type";
@@ -98,8 +99,11 @@ bool GatedWebServer::inspect(Slot& s) {
 // A short, complete response straight onto the socket. It fits the empty send
 // buffer of a fresh connection, so the write does not wait on the client.
 void GatedWebServer::refuse(Slot& s, int status) {
-  char msg[384];
-  const char* body = reasonOf(status);
+  char msg[448];
+  // 409 is the one refusal a person acts on, so it says what to do (R3-S2).
+  const char* body = status == 409
+      ? "Conflict: the newly installed firmware is not confirmed yet. Retry in a minute."
+      : reasonOf(status);
   snprintf(msg, sizeof(msg),
            "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nConnection: close\r\n"
            "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n"
