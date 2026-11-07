@@ -518,7 +518,7 @@ static void htmlAppendIntegrations(String& h) {
   h += htmlEscape(g_set.tz);
   h += F("'></div>"
          "<label>Web &amp; API password &mdash; username \"admin\" "
-         "(blank = keep, - = clear)</label>"
+         "(" AR_STR(AR_PPASS_MIN) "-" AR_STR(AR_PPASS_MAX) " characters; blank = keep, - = clear)</label>"
          "<input type=password name=ppass autocomplete=off>"
          "<button type=submit>Save</button></form>"
          "<form method=post action=/update enctype='multipart/form-data' "
@@ -785,6 +785,15 @@ static void handleIntegrations() {
     server.send(400, "text/plain", "MQTT URI must start with mqtt:// (max " AR_STR(AR_URL_MAX) " chars)");
     return;
   }
+  // S12: validated with everything else, before anything is applied.
+  const String pp = server.arg("ppass");
+  const PanelPassAction ppAct = panelPassDecideWeb(pp.c_str());
+  if (ppAct == PPASS_INVALID) {
+    server.send(400, "text/plain",
+                "Password must be " AR_STR(AR_PPASS_MIN) "-" AR_STR(AR_PPASS_MAX)
+                " printable characters - nothing was changed.");
+    return;
+  }
   String tz = server.arg("tz");
   tz.trim();
   if (tz.length() >= kTzMaxLen) {
@@ -805,9 +814,8 @@ static void handleIntegrations() {
   } else if (tz.length()) {
     g_set.tz = tz;
   }
-  String pp = server.arg("ppass");
-  if (pp == "-") g_set.panelPass = "";         // "-" clears
-  else if (pp.length()) g_set.panelPass = pp;  // blank keeps
+  if (ppAct == PPASS_CLEAR) g_set.panelPass = "";        // "-" clears
+  else if (ppAct == PPASS_SET) g_set.panelPass = pp;     // blank keeps
   settingsSaveNetworkExtras();
   mqttRestart();
   configTzTime(g_set.tz.c_str(), kNtpServer1, kNtpServer2);

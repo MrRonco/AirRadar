@@ -12,6 +12,7 @@
 #include "../net/maptiles.h"
 #include "../svc/web.h"
 #include "../svc/mqtt.h"
+#include "../logic/validate.h"
 #include "../hal/hal_display.h"
 
 // ============================================================
@@ -409,6 +410,12 @@ static void saveMqttUri(const char* v) {
   toast("MQTT saved");
 }
 static void savePanelPass(const char* v) {
+  // S12: any non-empty string used to become the password guarding /update.
+  // Empty still turns it off; anything else must be 8-64 printable ASCII.
+  if (panelPassDecidePanel(v) == PPASS_INVALID) {
+    toast("Use " AR_STR(AR_PPASS_MIN) "-" AR_STR(AR_PPASS_MAX) " characters");
+    return;
+  }
   g_set.panelPass = String(v);
   settingsSaveNetworkExtras();
   refreshNetworkRows();

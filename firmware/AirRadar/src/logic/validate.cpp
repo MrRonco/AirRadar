@@ -111,7 +111,10 @@ bool wifiPassValid(const char* s) {
 bool panelPassValid(const char* s) {
   if (!s) return false;
   const size_t n = strlen(s);
-  return n >= AR_PPASS_MIN && n <= AR_PPASS_MAX;
+  if (n < AR_PPASS_MIN || n > AR_PPASS_MAX) return false;
+  for (const unsigned char* p = (const unsigned char*)s; *p; p++)
+    if (*p < 0x20 || *p > 0x7E) return false;   // printable ASCII, space allowed
+  return true;
 }
 
 void mqttUriRedact(const char* uri, char* out, size_t cap) {
@@ -200,4 +203,15 @@ StaticIpResult staticIpCheck(uint32_t ip, uint32_t gw, uint32_t mask,
   if (gh == 0 || gh == ~mask) return STATIC_IP_BAD_GW;
   if (hasDns && !hostAddrUsable(dns)) return STATIC_IP_BAD_DNS;
   return STATIC_IP_OK;
+}
+
+PanelPassAction panelPassDecideWeb(const char* s) {
+  if (!s || !*s) return PPASS_KEEP;
+  if (!strcmp(s, "-")) return PPASS_CLEAR;
+  return panelPassValid(s) ? PPASS_SET : PPASS_INVALID;
+}
+
+PanelPassAction panelPassDecidePanel(const char* s) {
+  if (!s || !*s) return PPASS_CLEAR;
+  return panelPassValid(s) ? PPASS_SET : PPASS_INVALID;
 }

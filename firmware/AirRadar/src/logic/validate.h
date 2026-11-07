@@ -31,7 +31,7 @@ int parseStrictBool(const char* s);
 bool httpUrlValid(const char* s);
 bool wifiSsidValid(const char* s);    // 1..AR_SSID_MAX bytes
 bool wifiPassValid(const char* s);    // 0..AR_WIFI_PASS_MAX bytes (0 = keep)
-bool panelPassValid(const char* s);   // AR_PPASS_MIN..AR_PPASS_MAX bytes
+bool panelPassValid(const char* s);   // AR_PPASS_MIN..AR_PPASS_MAX printable ASCII
 
 // "mqtt://user:pass@host:port" -> "mqtt://host:port". Always terminates.
 void mqttUriRedact(const char* uri, char* out, size_t cap);
@@ -58,3 +58,14 @@ enum StaticIpResult {
 };
 StaticIpResult staticIpCheck(uint32_t ip, uint32_t gw, uint32_t mask,
                              uint32_t dns, bool hasDns);
+
+// Web & API password (review S12). The touchscreen and the web console used
+// to store any non-empty string, so "1" was a password guarding /update.
+// 8..64 printable ASCII: what the panel keyboard can type, and nothing that
+// could split an Authorization header.
+enum PanelPassAction { PPASS_KEEP, PPASS_CLEAR, PPASS_SET, PPASS_INVALID };
+// Console form: blank keeps (the field never echoes the secret, rule 14),
+// "-" clears, otherwise it must be valid.
+PanelPassAction panelPassDecideWeb(const char* submitted);
+// Touchscreen: an empty entry turns the password off, otherwise it must be valid.
+PanelPassAction panelPassDecidePanel(const char* entered);

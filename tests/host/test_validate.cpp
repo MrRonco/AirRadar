@@ -178,3 +178,22 @@ TEST(static_ip_policy) {
   CHECK_EQ(staticIpCheck(ip("192.0.2.10"), ip("192.0.2.1"), mk, ip("0.0.0.0"), true),
            STATIC_IP_BAD_DNS);
 }
+
+// S12: "1" used to be accepted as the password guarding /update.
+TEST(panel_password_decisions) {
+  CHECK_EQ(panelPassDecideWeb(""), PPASS_KEEP);
+  CHECK_EQ(panelPassDecideWeb(nullptr), PPASS_KEEP);
+  CHECK_EQ(panelPassDecideWeb("-"), PPASS_CLEAR);
+  CHECK_EQ(panelPassDecideWeb("1"), PPASS_INVALID);
+  CHECK_EQ(panelPassDecideWeb("seven77"), PPASS_INVALID);
+  CHECK_EQ(panelPassDecideWeb("eight888"), PPASS_SET);
+  CHECK_EQ(panelPassDecideWeb("with space ok"), PPASS_SET);
+  CHECK_EQ(panelPassDecideWeb(std::string(AR_PPASS_MAX + 1, 'k').c_str()), PPASS_INVALID);
+  CHECK_EQ(panelPassDecideWeb("eight888\r\nX-Injected: 1"), PPASS_INVALID);
+  CHECK_EQ(panelPassDecideWeb("eight\x7f" "888"), PPASS_INVALID);
+  CHECK_EQ(panelPassDecideWeb("eight\xc3\xa9" "888"), PPASS_INVALID);   // non-ASCII
+  CHECK_EQ(panelPassDecidePanel(""), PPASS_CLEAR);
+  CHECK_EQ(panelPassDecidePanel("abc"), PPASS_INVALID);
+  CHECK_EQ(panelPassDecidePanel("abcdefgh"), PPASS_SET);
+  CHECK(!panelPassValid("tab\there1"));
+}

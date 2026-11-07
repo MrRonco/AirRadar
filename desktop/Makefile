@@ -34,7 +34,8 @@ LDLIBS   = $(SDL_LIBS)
 FW_CXX = $(SRC)/ui/ui_nav.cpp $(SRC)/ui/ui_cards.cpp $(SRC)/ui/ui_scope.cpp \
          $(SRC)/ui/ui_help.cpp $(SRC)/ui/ui_settings.cpp $(SRC)/ui/theme.cpp \
          $(SRC)/ui/brandcolor.cpp $(SRC)/ui/bezel.cpp $(SRC)/ui/spark.cpp \
-         $(SRC)/core/state.cpp $(SRC)/core/tracks.cpp $(SRC)/core/units.cpp
+         $(SRC)/core/state.cpp $(SRC)/core/tracks.cpp $(SRC)/core/units.cpp \
+         $(SRC)/logic/validate.cpp
 FW_C   = $(wildcard $(SRC)/assets/*.c)
 LV_C   = $(shell find $(LVGL)/src -name '*.c')
 OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp
@@ -42,7 +43,7 @@ OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp
 OBJ = $(patsubst %,$(BUILD)/%.o,$(notdir $(OWN)) $(notdir $(FW_CXX)) $(notdir $(FW_C))) \
       $(patsubst $(LVGL)/%,$(BUILD)/lv/%.o,$(LV_C))
 
-VPATH = .:$(SRC)/ui:$(SRC)/core:$(SRC)/assets
+VPATH = .:$(SRC)/ui:$(SRC)/core:$(SRC)/assets:$(SRC)/logic
 
 all: $(BIN)
 
