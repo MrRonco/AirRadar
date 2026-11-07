@@ -459,14 +459,18 @@ README lists the sources; these are the details that matter in the code.
   after resampling. Cached to FATFS `/mp/r<km>` keyed by
   `/mp/key`, which records where the cache was built (only a new place wipes
   it), and each file ends in its own trailer carrying `AR_MAP_RECIPE` (rules 24
-  and 37). A JPEG tile passes `logic/jpeg_check.cpp` and is then decoded by
-  the **vendored, patched TJpgDec** in `third_party/tjpgd/` (eight patches,
-  each with a regression test that drives the bare decoder) straight into
-  its mosaic slot, every output rectangle bounds-checked
+  and 37). Each tile is routed by what its body IS (`net/tile_slot.cpp`;
+  Esri reports its format as MIXED). A JPEG passes `logic/jpeg_check.cpp` and
+  is then decoded by the **vendored, patched TJpgDec** in `third_party/tjpgd/`
+  (nine patches, each with a regression test that drives the bare decoder;
+  `make -C tests/host fuzz-tile` fuzzes it with intra-pool redzones) straight
+  into its mosaic slot, every output rectangle bounds-checked
   (`logic/tile_decode.cpp`). Do not swap it for LovyanGFX's own copy or the
-  ROM one: neither can be patched. A PNG provider would pass
-  `logic/png_check.cpp` before LovyanGFX decodes it (its stride arithmetic
-  wraps on a crafted IHDR). The mosaic passes the stand-in test (rule 35).
+  ROM one: neither can be patched. A PNG passes `logic/png_check.cpp` before
+  LovyanGFX decodes it (its stride arithmetic wraps on a crafted IHDR). The
+  mosaic passes the stand-in test (rule 35). The panel credits whoever made
+  the image on screen: Esri's whole copyright text on two lines, or CARTO's
+  for a kept pre-7.3.0 file (`logic/map_sched` `mapSchedCredit`).
   Zoom is chosen as before; zoom+1 is a roadmap item. Every automatic fetch
   shares one backoff, 30 s doubling to 1 h (`logic/map_sched.cpp`); only a range
   or location change by the user bypasses it.
