@@ -4,6 +4,7 @@
 // rule-30 incident was a guard that looked at the first character and let a
 // conversion function decide the rest.
 #include "validate.h"
+#include "geo.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,14 @@ bool parseLon(const char* s, double* out) {
   if (!parseStrictDouble(s, &v) || !(v >= -180.0 && v <= 180.0)) return false;
   *out = v;
   return true;
+}
+
+bool homeLocationSet(double lat, double lon) {
+  return geoLatLonValid(lat, lon) && !(lat == 0.0 && lon == 0.0);
+}
+
+bool homeMoveAllowed(double curLat, double curLon, double newLat, double newLon) {
+  return homeLocationSet(newLat, newLon) || (newLat == curLat && newLon == curLon);
 }
 
 bool parseStrictInt(const char* s, long* out) {

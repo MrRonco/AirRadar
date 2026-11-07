@@ -20,6 +20,15 @@
 bool parseStrictDouble(const char* s, double* out);
 bool parseLat(const char* s, double* out);     // strict and -90..90
 bool parseLon(const char* s, double* out);     // strict and -180..180
+// The home location (review S-L1). 0,0 is what an erased device has
+// (AR_DEFAULT_LAT/LON, open sea), so it means "never set": the first run
+// asks for a location while it is stored. homeLocationSet() is that test,
+// and logic/first_run uses it. A MOVE to 0,0 is refused on every entry point
+// -- the panel's editor, /save and /api/config -- or a LAN client could park
+// the panel on the location step at the next boot. Leaving an unset location
+// unset is not a move, so a form that echoes it back is not refused.
+bool homeLocationSet(double lat, double lon);    // on the globe, and not 0,0
+bool homeMoveAllowed(double curLat, double curLon, double newLat, double newLon);
 // Optional sign and digits only, within int32.
 bool parseStrictInt(const char* s, long* out);
 // "1"/"true"/"on" -> 1, "0"/"false"/"off" -> 0, anything else -> -1. The old

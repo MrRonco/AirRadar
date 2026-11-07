@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Franco Raso
 // first_run.cpp — see first_run.h.
 #include "first_run.h"
-#include "geo.h"
+#include "validate.h"
 
-bool firstRunLocationSet(double lat, double lon) {
-  return geoLatLonValid(lat, lon) && !(lat == 0.0 && lon == 0.0);
-}
+// The same test as the web console's (logic/validate), so the two entry
+// points cannot disagree on what a location is.
+bool firstRunLocationSet(double lat, double lon) { return homeLocationSet(lat, lon); }
 
 bool firstRunActive(FirstRunStep s) { return s >= FR_WIFI && s <= FR_FEEDER; }
 bool firstRunOptional(FirstRunStep s) { return s == FR_PASSWORD || s == FR_FEEDER; }

@@ -539,11 +539,13 @@ migrate an existing user onto `units`, never written again.
 **"No location" is `lat`/`lon` of exactly 0,0**, the shipped default
 (`AR_DEFAULT_LAT/LON`, open sea in the Gulf of Guinea); a NaN or out-of-range
 value is clamped to it at load. There is no "configured" key: the first run
-starts from `ssid` and this test (`firstRunLocationSet`), so a v7.2.6 device
-with Wi-Fi and a real location is configured with nothing to migrate, and one
-with Wi-Fi and 0,0 (a range change wrote the default back to NVS) gets the
-location step at boot. The panel's editor refuses to store 0,0. The console's
-`/save` can still store it, and the next boot then asks for a location.
+starts from `ssid` and this test (`homeLocationSet` in `logic/validate`, which
+`firstRunLocationSet` calls), so a v7.2.6 device with Wi-Fi and a real location
+is configured with nothing to migrate, and one with Wi-Fi and 0,0 (a range
+change wrote the default back to NVS) gets the location step at boot. A move
+to 0,0 is refused everywhere: the panel's editor, `/save` and `/api/config`
+(`homeMoveAllowed`); a request that leaves an unset location unset is not a
+move and passes.
 
 **Units are a DISPLAY layer and nothing else** (`core/units.h`). `g_wx.tempC`
 is Celsius, `g_set.rangeKm` is kilometres, and `/api/state`, MQTT, the map

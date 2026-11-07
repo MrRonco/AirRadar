@@ -423,7 +423,8 @@ has connected and a location is saved.
    you can pick it again.
 2. **Location.** Your latitude and longitude in decimal degrees, on the numpad (south
    and west are negative). This is the centre of the scope. `0, 0` is refused,
-   because that is what an erased panel has.
+   because that is what an erased panel has; the web console and `/api/config`
+   refuse a move to it too.
 3. **Web & API password** (optional: *SKIP*). 8–64 characters, for the user
    `admin`. Until one is set, the panel shows a *WEB CONSOLE OPEN* banner and the
    console refuses firmware updates and Wi-Fi, network, MQTT, feeder-URL and
