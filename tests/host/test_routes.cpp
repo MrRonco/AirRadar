@@ -75,7 +75,7 @@ TEST(route_store_evicts_oldest_when_full) {
 
 // A torn or hand-made /rt/tbl record with no terminator used to make strcmp
 // and strlcpy read into the next record (and past the end for the last one).
-TEST(route_load_forces_terminators) {
+TEST(route_load_leaves_every_kept_field_terminated) {
   RouteRec recs[2];
   memset(recs, 'X', sizeof(recs));        // no NUL anywhere
   memcpy(recs[1].cs, "UAL1\0", 5);
@@ -129,4 +129,41 @@ TEST(route_flush_deadline_survives_millis_wrap) {
   routeStore(t, "A1", "AAA", "BBB", "", 0xFFFFFF00u);
   CHECK(!routeFlushDue(t, 0x100u, kFlush));
   CHECK(routeFlushDue(t, 0xFFFFFF00u + kFlush, kFlush));
+}
+
+// R2-C2: forcing a NUL into each field was a repair, not a check. An all-'A'
+// record -- what a torn write or a foreign file can leave -- came out of it as
+// key AAAAAAAAA, route AAAA-AAAA, airline 27 x A: a "valid" route routeStore()
+// could never have written (every store goes through strlcpy). The review's
+// mutant removing the forcing survived because the test's only garbage record
+// failed validation anyway. Heap-exact, last in the table: any read past a
+// field without its NUL is an ASan report, not a silent overread.
+TEST(route_load_drops_any_unterminated_field) {
+  RouteRec* one = new RouteRec[1];
+  memset(one, 'A', sizeof(RouteRec));
+  RouteTable t;
+  routeTableInit(t, one, 1);
+  CHECK_EQ(routeLoadSanitize(t, 1), 0);
+  CHECK_EQ(t.n, 0);
+  // One full-width field is enough, whichever it is.
+  for (int f = 0; f < 4; f++) {
+    memset(one, 0, sizeof(RouteRec));
+    memcpy(one->cs, "TST1", 5);
+    memcpy(one->org, "AAA", 4);
+    memcpy(one->dst, "BBB", 4);
+    memcpy(one->air, "Test Air", 9);
+    char* field[] = {one->cs, one->org, one->dst, one->air};
+    const size_t width[] = {sizeof(one->cs), sizeof(one->org), sizeof(one->dst),
+                            sizeof(one->air)};
+    memset(field[f], 'C', width[f]);
+    CHECK_EQ(routeLoadSanitize(t, 1), 0);
+  }
+  // ... and the same record, terminated, is kept.
+  memset(one, 0, sizeof(RouteRec));
+  memcpy(one->cs, "TST1", 5);
+  memcpy(one->org, "AAA", 4);
+  memcpy(one->dst, "BBB", 4);
+  memcpy(one->air, "Test Air", 9);
+  CHECK_EQ(routeLoadSanitize(t, 1), 1);
+  delete[] one;
 }

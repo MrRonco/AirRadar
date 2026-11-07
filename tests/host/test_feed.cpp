@@ -42,6 +42,13 @@ TEST(nearest_nan_cannot_pin_the_far_slot) {
   NearestSet s;
   nearestInit(s, 3);
   CHECK_EQ(nearestOffer(s, NAN), -1);
+  CHECK_EQ(nearestOffer(s, -1.0f), -1);
+  // R2-C2: +inf passes `d >= 0`, and the review's mutant dropping isfinite()
+  // survived because nothing offered it. In a full set it would never be
+  // kept, but into an empty one it is, and then pins the far slot exactly
+  // as NaN did: every finite distance is nearer, so each replaces another.
+  CHECK_EQ(nearestOffer(s, INFINITY), -1);
+  CHECK_EQ(s.n, 0);
   CHECK(nearestOffer(s, 5.0f) >= 0);
   CHECK(nearestOffer(s, 6.0f) >= 0);
   CHECK(nearestOffer(s, 7.0f) >= 0);

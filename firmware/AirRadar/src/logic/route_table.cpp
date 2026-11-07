@@ -101,20 +101,24 @@ static bool recordValid(const RouteRec& r) {
   return !strcmp(key, r.cs) && fieldsValid(r.org, r.dst, r.air);
 }
 
-static void terminate(RouteRec& r) {
-  r.cs[sizeof(r.cs) - 1] = '\0';
-  r.org[sizeof(r.org) - 1] = '\0';
-  r.dst[sizeof(r.dst) - 1] = '\0';
-  r.air[sizeof(r.air) - 1] = '\0';
+// Every store goes through strlcpy, so a field with no NUL inside its own
+// width was not written by routeStore(): a torn write, an older layout or a
+// foreign file. It is dropped. (R2-C2: this used to force a NUL into the
+// last byte instead, which turned an all-'A' record into a "valid" route.)
+// recordValid()'s readers are each length-bounded as well, so this is not
+// what keeps them inside the record today; it states the precondition once
+// instead of leaving it a property of every validator a later change adds.
+static bool fieldsTerminated(const RouteRec& r) {
+  return memchr(r.cs, 0, sizeof(r.cs)) && memchr(r.org, 0, sizeof(r.org)) &&
+         memchr(r.dst, 0, sizeof(r.dst)) && memchr(r.air, 0, sizeof(r.air));
 }
 
 int routeLoadSanitize(RouteTable& t, int nRead) {
   const int n = nRead < 0 ? 0 : (nRead > t.cap ? t.cap : nRead);
   int kept = 0;
   for (int i = 0; i < n; i++) {
-    RouteRec r = t.recs[i];
-    terminate(r);
-    if (!recordValid(r)) continue;
+    const RouteRec r = t.recs[i];
+    if (!fieldsTerminated(r) || !recordValid(r)) continue;
     bool dup = false;               // the later copy would never be found
     for (int j = 0; j < kept && !dup; j++) dup = !strcmp(t.recs[j].cs, r.cs);
     if (dup) continue;
