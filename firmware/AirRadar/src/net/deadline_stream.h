@@ -65,3 +65,28 @@ class DeadlineStream : public Stream {
   FetchBudget b_;
   BudgetStop  stop_ = BUDGET_OK;
 };
+
+// ArduinoJson custom reader over a Stream (moved from feeder.cpp so the host
+// suite runs it over a DeadlineStream, R3-C5): one byte, waiting up to the
+// stream's timeout (Stream::read() alone returns -1 the moment the socket
+// buffer is empty). Counts what it consumed so a reused socket can be drained
+// to the exact end of the body.
+class StreamByteReader {
+ public:
+  explicit StreamByteReader(Stream& s) : s_(s) {}
+  int read() {
+    char c;
+    if (s_.readBytes(&c, 1) != 1) return -1;
+    n_++;
+    return (unsigned char)c;
+  }
+  size_t readBytes(char* buf, size_t len) {
+    const size_t got = s_.readBytes(buf, len);
+    n_ += got;
+    return got;
+  }
+  size_t consumed() const { return n_; }
+ private:
+  Stream& s_;
+  size_t  n_ = 0;
+};

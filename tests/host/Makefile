@@ -9,14 +9,15 @@ LOGIC    := $(wildcard $(SRC)/logic/*.cpp)
 # rather than logic/ alone -- the review's mutants survived in exactly the glue
 # the logic suite never compiled (R2-C2). Separate binary, separate include
 # path: desktop/shim must never become visible to the pure logic tests.
-CORE_TESTS := test_tracks_apply.cpp test_feed_stream_json.cpp
+CORE_TESTS := test_tracks_apply.cpp test_feed_stream_json.cpp test_deadline_reader.cpp
 CORE_SRC := $(SRC)/core/tracks.cpp $(SRC)/core/state.cpp $(SRC)/core/units.cpp \
             $(SRC)/logic/geo.cpp $(SRC)/logic/tls_policy.cpp $(SRC)/logic/track_evict.cpp \
-            $(SRC)/logic/json_walk.cpp
+            $(SRC)/logic/json_walk.cpp $(SRC)/logic/fetch_budget.cpp
 # ArduinoJson from the library folder the firmware itself builds with (6.21.6,
 # MIT, header-only): nothing vendored, so the tests cannot drift from the pin.
 ARDUINOJSON ?= $(HOME)/Documents/Arduino/libraries/ArduinoJson/src
-CORE_INC := -I../../desktop/shim -I$(ARDUINOJSON)
+# net_shim: the core's Stream/Client interface, for net/deadline_stream.h.
+CORE_INC := -I../../desktop/shim -Inet_shim -I$(ARDUINOJSON)
 TESTS    := $(filter-out $(CORE_TESTS),$(wildcard test_*.cpp))
 COMMON   := -std=c++17 -g -Wall -Wextra -Werror -I$(SRC)
 SAN      := -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
@@ -41,7 +42,8 @@ build/run_tests: main.cpp minitest.h $(TESTS) $(LOGIC) $(wildcard $(SRC)/logic/*
 
 build/run_core: main.cpp minitest.h core_shim.cpp core_shim.h $(CORE_TESTS) $(CORE_SRC) \
                 $(wildcard $(SRC)/core/*.h) $(wildcard $(SRC)/logic/*.h) ../../desktop/shim/Arduino.h \
-                $(SRC)/net/feed_stream.h $(SRC)/logic/json_walk.cpp $(SRC)/config.h
+                $(SRC)/net/feed_stream.h $(SRC)/net/deadline_stream.h net_shim/Client.h \
+                $(SRC)/config.h
 	@mkdir -p build
 	$(CXX) $(COMMON) $(CORE_INC) $(SAN) -o $@ main.cpp core_shim.cpp $(CORE_TESTS) $(CORE_SRC)
 
