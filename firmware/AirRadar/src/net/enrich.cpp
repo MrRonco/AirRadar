@@ -18,6 +18,7 @@
 #include "enrich.h"
 #include "../core/tracks.h"
 #include "logos.h"                             // logosIcaoFromFlight: airline test
+#include "../logic/route_table.h"
 
 // ---------- file-local constants ----------
 static const uint32_t kHttpTimeoutMs = 8000;   // internet convention (8..12 s)
@@ -39,27 +40,22 @@ static const uint32_t kTlsRetryMs    = 30000;  // re-arm delay when the TLS gate
 // both the gate closing and a reboot.
 //
 // One flat table in PSRAM, mirrored to /rt/tbl. 192 x 48 B = 9 KB.
-struct RouteRec { char cs[10]; char org[5]; char dst[5]; char air[28]; };
+//
+// LOOP CONTEXT ONLY (security review C6). The route task used to store into
+// this table itself, unlocked, on core 0 while loop() searched and flushed it;
+// it now posts its answer through g_routeRes* and enrichApplyRoute() stores
+// it. See logic/route_table.h.
 static const int    kRouteMax     = 192;
 static const char   kRouteFile[]  = "/rt/tbl";
 static const uint32_t kRouteFlushMs = 900000;    // 15 min: each write stalls the LCD
                                                  // DMA ~327 ms, so do it rarely
-static RouteRec*    s_rt          = nullptr;
-static int          s_rtN         = 0;
-static bool         s_rtDirty     = false;
-static uint32_t     s_rtFlushAt   = 0;
+static RouteTable   s_routes      = {};
 static bool         s_rtFsOk      = false;
 
-
-static int routeFind(const char* cs) {
-  for (int i = 0; i < s_rtN; i++)
-    if (!strcmp(s_rt[i].cs, cs)) return i;
-  return -1;
-}
-
 void enrichRouteCacheBegin() {
-  s_rt = (RouteRec*)heap_caps_calloc(kRouteMax, sizeof(RouteRec), MALLOC_CAP_SPIRAM);
-  if (!s_rt) { Serial.println("[route] cache alloc failed"); return; }
+  RouteRec* recs = (RouteRec*)heap_caps_calloc(kRouteMax, sizeof(RouteRec), MALLOC_CAP_SPIRAM);
+  if (!recs) { Serial.println("[route] cache alloc failed"); return; }
+  routeTableInit(s_routes, recs, kRouteMax);
   s_rtFsOk = FFat.begin(true);
   if (!s_rtFsOk) return;
   if (!FFat.exists("/rt")) FFat.mkdir("/rt");
@@ -67,10 +63,13 @@ void enrichRouteCacheBegin() {
   if (!f) return;
   int n = f.size() / sizeof(RouteRec);
   if (n > kRouteMax) n = kRouteMax;
-  if (n > 0 && f.read((uint8_t*)s_rt, n * sizeof(RouteRec)) == n * (int)sizeof(RouteRec))
-    s_rtN = n;
+  // A short read (power cut mid-flush) keeps only the records that arrived
+  // whole; the sanitiser then terminates every field and drops what
+  // routeStore() could never have written (C6: loaded with no validation).
+  const int got = n > 0 ? (int)(f.read((uint8_t*)recs, n * sizeof(RouteRec)) / sizeof(RouteRec)) : 0;
   f.close();
-  Serial.printf("[route] %d cached routes loaded\n", s_rtN);
+  const int kept = routeLoadSanitize(s_routes, got);
+  Serial.printf("[route] %d cached routes loaded (%d dropped)\n", kept, got - kept);
 }
 
 // Loop context. Batched: a flash write stalls the LCD DMA, so we do at most
@@ -90,36 +89,23 @@ void enrichRouteCacheBegin() {
 // survive a reboot, so flushing it every minute bought nothing and cost a
 // visible stall every minute. At 15 minutes the worst case is losing a quarter
 // hour of route discoveries to a power cut, and the glitch becomes 15x rarer.
+//
+// The 15 minutes run from the FIRST unflushed change (C6). v7.2.6 re-armed
+// them on every store, so a steady stream of new callsigns deferred the flush
+// indefinitely and a reboot lost all of them. Still at most one write per
+// 15 min. Loop context, like every store, so the array cannot shift under the
+// write and no record can be torn.
 void enrichRouteCacheFlush(uint32_t nowMs) {
-  if (!s_rtDirty || !s_rtFsOk || !s_rt) return;
-  if ((int32_t)(nowMs - s_rtFlushAt) < 0) return;
+  if (!s_rtFsOk || !s_routes.recs) return;
+  if (!routeFlushDue(s_routes, nowMs, kRouteFlushMs)) return;
   File f = FFat.open(kRouteFile, FILE_WRITE);
   if (f) {
-    f.write((const uint8_t*)s_rt, (size_t)s_rtN * sizeof(RouteRec));
+    f.write((const uint8_t*)s_routes.recs, (size_t)s_routes.n * sizeof(RouteRec));
     f.close();
   }
-  s_rtDirty = false;
+  routeMarkFlushed(s_routes);     // a failed open is not retried at loop rate
 }
 
-
-static void routeStore(const char* cs, const char* org, const char* dst,
-                       const char* air) {
-  if (!s_rt || !cs[0]) return;
-  int i = routeFind(cs);
-  if (i < 0) {
-    // Full: drop the oldest. Traffic turns over, and a stale entry costs one
-    // needless lookup, not a wrong answer.
-    if (s_rtN >= kRouteMax) { memmove(s_rt, s_rt + 1, (kRouteMax - 1) * sizeof(RouteRec)); s_rtN = kRouteMax - 1; }
-    i = s_rtN++;
-  }
-  memset(&s_rt[i], 0, sizeof(RouteRec));
-  strlcpy(s_rt[i].cs, cs, sizeof(s_rt[i].cs));
-  strlcpy(s_rt[i].org, org, sizeof(s_rt[i].org));
-  strlcpy(s_rt[i].dst, dst, sizeof(s_rt[i].dst));
-  strlcpy(s_rt[i].air, air, sizeof(s_rt[i].air));
-  s_rtDirty  = true;
-  s_rtFlushAt = millis() + kRouteFlushMs;
-}
 
 // ---------- weather job/flags ----------
 struct WxJob { double lat, lon; };
@@ -139,13 +125,18 @@ static uint32_t      s_issLastKick = 0;
 static int           s_issFails   = 0;         // task-ctx only (tasks serialized)
 
 // ---------- route job (in-progress flag is g_routeFetching, state.h) ----------
-struct RouteJob { char hex[8]; char flight[12]; };
+struct RouteJob { char hex[8]; char flight[12]; char key[sizeof(RouteRec::cs)]; };
 static RouteJob s_routeJob;                    // written in loop ctx before spawn
 
 // ============================================================
 //  Shared HTTPS GET -> JSON (task context)
 // ============================================================
 static volatile uint32_t s_routeRetryAfterMs = 0;   // request cooldown after defer
+// Posted with g_routeRes* under g_dataMux: the cache key the result belongs to,
+// and whether it is a network answer loop must store (a cache hit must not
+// re-store itself). Part of the same single-slot handover (C6).
+static char          s_routeResKey[sizeof(RouteRec::cs)] = "";
+static bool          s_routeResStore = false;
 
 // outCode (optional) receives the HTTP status, or 0 when the request never got
 // far enough to have one (TLS gate shut / begin failed). Callers use it to tell
@@ -330,15 +321,14 @@ static void issTask(void*) {
 static void routeTaskBody() {
   char org[5] = "", dst[5] = "", airline[sizeof(g_routeResAirline)] = "";
   bool final = false;                          // may we mark the callsign tried?
-  // Callsign comes straight off the ADS-B wire — allow only [A-Za-z0-9] into
-  // the URL so a hostile broadcast can't inject path/query segments.
-  char safe[sizeof(s_routeJob.flight)];
-  int si = 0;
-  for (const char* p = s_routeJob.flight; *p && si < (int)sizeof(safe) - 1; p++)
-    if (isalnum((unsigned char)*p)) safe[si++] = *p;
-  safe[si] = '\0';
-  if (!si) {                                   // nothing valid to look up
+  // Callsign comes straight off the ADS-B wire. The job's key holds only
+  // [A-Z0-9] (routeKeyFromCallsign, in loop context) so a hostile broadcast
+  // can't inject path/query segments -- and it is the same key the cache uses.
+  const char* safe = s_routeJob.key;
+  if (!safe[0]) {                              // nothing valid to look up
     portENTER_CRITICAL(&g_dataMux);
+    s_routeResKey[0] = 0;
+    s_routeResStore = false;
     strlcpy(g_routeResHex, s_routeJob.hex, sizeof(g_routeResHex));
     g_routeResOrigin[0] = 0;
     g_routeResDest[0] = 0;
@@ -383,6 +373,8 @@ static void routeTaskBody() {
     return;
   }
   portENTER_CRITICAL(&g_dataMux);
+  strlcpy(s_routeResKey,     safe,           sizeof(s_routeResKey));
+  s_routeResStore = final;                     // loop stores it (C6)
   strlcpy(g_routeResHex,     s_routeJob.hex, sizeof(g_routeResHex));
   strlcpy(g_routeResOrigin,  org,            sizeof(g_routeResOrigin));
   strlcpy(g_routeResDest,    dst,            sizeof(g_routeResDest));
@@ -390,7 +382,6 @@ static void routeTaskBody() {
   g_routeResFinal = final;
   g_routeResReady = true;                      // ready flag LAST
   portEXIT_CRITICAL(&g_dataMux);
-  if (final) routeStore(safe, org, dst, airline);
   Serial.printf("[enrich] route %s: %s -> %s (%s)\n", s_routeJob.flight,
                 org[0] ? org : "?", dst[0] ? dst : "?",
                 airline[0] ? airline : "no airline");
@@ -414,6 +405,8 @@ static void trimCopy(char* out, size_t outLen, const char* in) {
 
 void enrichRequestRoute(const char* hex, const char* flight) {
   if (g_routeFetching) return;                 // dedupe: one lookup in flight
+  if (g_routeResReady) return;                 // single slot: never overwrite an
+                                               // answer loop has not applied yet
   if ((int32_t)(millis() - s_routeRetryAfterMs) < 0) return;   // TLS-busy cooldown
   if (!hex || !hex[0] || !flight) return;
   // Check the gate HERE, not inside the task: loop() re-requests every pass
@@ -421,16 +414,21 @@ void enrichRequestRoute(const char* hex, const char* flight) {
   // internal stack. Setting the cooldown also throttles the heap query.
   // Cache first: a hit needs no task, no TLS and no heap, so routes keep
   // working with the gate shut and straight after a reboot.
+  // One key for lookup and store (C6: they used to differ, so a callsign with
+  // any non-alphanumeric character never hit the cache).
+  char key[sizeof(RouteRec::cs)];
+  routeKeyFromCallsign(flight, key);
   {
-    char fl2[sizeof(s_routeJob.flight)];
-    trimCopy(fl2, sizeof(fl2), flight);
-    int i = routeFind(fl2);
+    const int i = routeFind(s_routes, key);
     if (i >= 0) {
+      const RouteRec& r = s_routes.recs[i];
       portENTER_CRITICAL(&g_dataMux);
+      s_routeResKey[0] = 0;
+      s_routeResStore = false;                 // already cached
       strlcpy(g_routeResHex,     hex,           sizeof(g_routeResHex));
-      strlcpy(g_routeResOrigin,  s_rt[i].org,   sizeof(g_routeResOrigin));
-      strlcpy(g_routeResDest,    s_rt[i].dst,   sizeof(g_routeResDest));
-      strlcpy(g_routeResAirline, s_rt[i].air,   sizeof(g_routeResAirline));
+      strlcpy(g_routeResOrigin,  r.org,         sizeof(g_routeResOrigin));
+      strlcpy(g_routeResDest,    r.dst,         sizeof(g_routeResDest));
+      strlcpy(g_routeResAirline, r.air,         sizeof(g_routeResAirline));
       g_routeResFinal = true;
       g_routeResReady = true;
       portEXIT_CRITICAL(&g_dataMux);
@@ -443,6 +441,7 @@ void enrichRequestRoute(const char* hex, const char* flight) {
   if (!fl[0]) return;                          // blank callsign -> nothing to ask
   strlcpy(s_routeJob.hex, hex, sizeof(s_routeJob.hex));       // loop-ctx snapshot
   strlcpy(s_routeJob.flight, fl, sizeof(s_routeJob.flight));
+  strlcpy(s_routeJob.key, key, sizeof(s_routeJob.key));
   g_routeFetching = true;
   if (xTaskCreatePinnedToCore(routeTask, "route", AR_NET_TASK_STACK,
                               NULL, 1, NULL, 0) != pdPASS) {
@@ -458,8 +457,11 @@ void enrichRequestRoute(const char* hex, const char* flight) {
 bool enrichApplyRoute() {
   if (!g_routeResReady) return false;
   char hex[8], org[5], dst[5], airline[sizeof(g_routeResAirline)];
-  bool final;
+  char key[sizeof(s_routeResKey)];
+  bool final, store;
   portENTER_CRITICAL(&g_dataMux);
+  strlcpy(key,     s_routeResKey,     sizeof(key));
+  store = s_routeResStore;
   strlcpy(hex,     g_routeResHex,     sizeof(hex));
   strlcpy(org,     g_routeResOrigin,  sizeof(org));
   strlcpy(dst,     g_routeResDest,    sizeof(dst));
@@ -467,6 +469,9 @@ bool enrichApplyRoute() {
   final = g_routeResFinal;
   g_routeResReady = false;
   portEXIT_CRITICAL(&g_dataMux);
+  // Store before the track lookup: the answer is about the callsign, and is
+  // worth keeping even if the aircraft dropped while it was being fetched.
+  if (store && final) routeStore(s_routes, key, org, dst, airline, millis());
   Track* t = tracksFindByHex(hex);
   if (!t) return false;                        // track dropped while fetching
   if (org[0]) strlcpy(t->origin, org, sizeof(t->origin));

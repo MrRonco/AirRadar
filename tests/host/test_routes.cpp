@@ -1,0 +1,132 @@
+// Host tests for logic/route_table (B7: security review C6).
+#include <stdio.h>
+#include <string.h>
+#include "minitest.h"
+#include "logic/route_table.h"
+
+static const uint32_t kFlush = 900000;   // the firmware's 15 min
+
+TEST(route_key_is_shared_by_lookup_and_store) {
+  char a[10], b[10], c[10];
+  routeKeyFromCallsign("UAL123  ", a);
+  routeKeyFromCallsign("  ual123", b);
+  routeKeyFromCallsign("UAL-123", c);
+  CHECK_EQ((const char*)a, "UAL123");
+  CHECK_EQ((const char*)b, "UAL123");
+  CHECK_EQ((const char*)c, "UAL123");                 // v7.2.6: lookup "UAL-123", store "UAL123"
+  char d[10];
+  routeKeyFromCallsign("ABCDEFGHIJKL", d);
+  CHECK_EQ((const char*)d, "ABCDEFGHI");              // 9 + NUL
+  char e[10];
+  routeKeyFromCallsign("<>\"'& ", e);
+  CHECK_EQ((const char*)e, "");
+  char f[10];
+  routeKeyFromCallsign("", f);
+  CHECK_EQ((const char*)f, "");
+}
+
+TEST(route_store_identical_does_not_dirty) {
+  RouteRec recs[4];
+  RouteTable t;
+  routeTableInit(t, recs, 4);
+  CHECK(routeStore(t, "UAL1", "ORD", "SFO", "United", 1000));
+  routeMarkFlushed(t);
+  // A cache hit re-posting the same route must not cost a flash write.
+  CHECK(!routeStore(t, "UAL1", "ORD", "SFO", "United", 2000));
+  CHECK(!t.dirty);
+  CHECK(routeStore(t, "UAL1", "ORD", "DEN", "United", 3000));
+  CHECK(t.dirty);
+  CHECK(!routeStore(t, "", "ORD", "DEN", "x", 3000));
+}
+
+TEST(route_flush_deadline_from_first_change) {
+  RouteRec recs[8];
+  RouteTable t;
+  routeTableInit(t, recs, 8);
+  routeStore(t, "A1", "AAA", "BBB", "", 0);
+  // A new callsign every 9 s (the route walk's cadence) must not keep
+  // pushing the flush out: v7.2.6 re-armed it on every store.
+  char key[10];
+  for (uint32_t ms = 9000; ms < kFlush; ms += 9000) {
+    snprintf(key, sizeof(key), "B%u", (unsigned)(ms / 9000));
+    routeStore(t, key, "AAA", "BBB", "", ms);
+  }
+  CHECK(routeFlushDue(t, kFlush, kFlush));
+  routeMarkFlushed(t);
+  CHECK(!routeFlushDue(t, kFlush + 1, kFlush));
+  routeStore(t, "C1", "AAA", "BBB", "", kFlush + 5);
+  CHECK(!routeFlushDue(t, kFlush + 6, kFlush));
+  CHECK(routeFlushDue(t, 2 * kFlush + 5, kFlush));
+}
+
+TEST(route_store_evicts_oldest_when_full) {
+  RouteRec recs[3];
+  RouteTable t;
+  routeTableInit(t, recs, 3);
+  routeStore(t, "A", "AAA", "BBB", "", 0);
+  routeStore(t, "B", "AAA", "BBB", "", 0);
+  routeStore(t, "C", "AAA", "BBB", "", 0);
+  routeStore(t, "D", "AAA", "BBB", "", 0);
+  CHECK_EQ(t.n, 3);
+  CHECK_EQ(routeFind(t, "A"), -1);
+  CHECK(routeFind(t, "D") >= 0);
+  CHECK(routeFind(t, "B") >= 0);
+}
+
+// A torn or hand-made /rt/tbl record with no terminator used to make strcmp
+// and strlcpy read into the next record (and past the end for the last one).
+TEST(route_load_forces_terminators) {
+  RouteRec recs[2];
+  memset(recs, 'X', sizeof(recs));        // no NUL anywhere
+  memcpy(recs[1].cs, "UAL1\0", 5);
+  memcpy(recs[1].org, "ORD\0", 4);
+  memcpy(recs[1].dst, "SFO\0", 4);
+  memcpy(recs[1].air, "United\0", 7);
+  RouteTable t;
+  routeTableInit(t, recs, 2);
+  routeLoadSanitize(t, 2);
+  for (int i = 0; i < t.n; i++) {
+    CHECK(memchr(t.recs[i].cs, 0, sizeof(t.recs[i].cs)) != nullptr);
+    CHECK(memchr(t.recs[i].org, 0, sizeof(t.recs[i].org)) != nullptr);
+    CHECK(memchr(t.recs[i].dst, 0, sizeof(t.recs[i].dst)) != nullptr);
+    CHECK(memchr(t.recs[i].air, 0, sizeof(t.recs[i].air)) != nullptr);
+  }
+  CHECK(routeFind(t, "UAL1") >= 0);
+  CHECK_EQ(routeLoadSanitize(t, -3), 0);
+  CHECK_EQ(routeLoadSanitize(t, 99) <= 2, true);
+}
+
+TEST(route_load_drops_invalid_and_duplicate_records) {
+  RouteRec recs[5];
+  memset(recs, 0, sizeof(recs));
+  strcpy(recs[0].cs, "UAL1");  strcpy(recs[0].org, "ORD");
+  strcpy(recs[1].cs, "");                                     // empty key
+  strcpy(recs[2].cs, "ual-1");                                // not canonical
+  strcpy(recs[3].cs, "UAL1");  strcpy(recs[3].org, "LAX");    // duplicate
+  strcpy(recs[4].cs, "DAL9");  strcpy(recs[4].org, "ATL");
+  RouteTable t;
+  routeTableInit(t, recs, 5);
+  CHECK_EQ(routeLoadSanitize(t, 5), 2);
+  CHECK_EQ((const char*)t.recs[0].cs, "UAL1");
+  CHECK_EQ((const char*)t.recs[0].org, "ORD");
+  CHECK_EQ((const char*)t.recs[1].cs, "DAL9");
+  CHECK(!t.dirty);
+}
+
+TEST(route_table_without_storage_is_inert) {
+  RouteTable t;
+  routeTableInit(t, nullptr, 192);
+  CHECK(!routeStore(t, "UAL1", "ORD", "SFO", "", 0));
+  CHECK_EQ(routeFind(t, "UAL1"), -1);
+  CHECK_EQ(routeFind(t, ""), -1);
+  CHECK(!routeFlushDue(t, 1u << 31, kFlush));
+}
+
+TEST(route_flush_deadline_survives_millis_wrap) {
+  RouteRec recs[2];
+  RouteTable t;
+  routeTableInit(t, recs, 2);
+  routeStore(t, "A1", "AAA", "BBB", "", 0xFFFFFF00u);
+  CHECK(!routeFlushDue(t, 0x100u, kFlush));
+  CHECK(routeFlushDue(t, 0xFFFFFF00u + kFlush, kFlush));
+}
