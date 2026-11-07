@@ -9,10 +9,11 @@ LOGIC    := $(wildcard $(SRC)/logic/*.cpp)
 # rather than logic/ alone -- the review's mutants survived in exactly the glue
 # the logic suite never compiled (R2-C2). Separate binary, separate include
 # path: desktop/shim must never become visible to the pure logic tests.
-CORE_TESTS := test_tracks_apply.cpp test_feed_stream_json.cpp test_deadline_reader.cpp
+CORE_TESTS := test_tracks_apply.cpp test_feed_stream_json.cpp test_deadline_reader.cpp \
+              test_stall_report.cpp
 CORE_SRC := $(SRC)/core/tracks.cpp $(SRC)/core/state.cpp $(SRC)/core/units.cpp \
             $(SRC)/logic/geo.cpp $(SRC)/logic/tls_policy.cpp $(SRC)/logic/track_evict.cpp \
-            $(SRC)/logic/json_walk.cpp $(SRC)/logic/fetch_budget.cpp
+            $(SRC)/logic/json_walk.cpp $(SRC)/logic/fetch_budget.cpp $(SRC)/core/stall.cpp
 # ArduinoJson from the library folder the firmware itself builds with (6.21.6,
 # MIT, header-only): nothing vendored, so the tests cannot drift from the pin.
 ARDUINOJSON ?= $(HOME)/Documents/Arduino/libraries/ArduinoJson/src

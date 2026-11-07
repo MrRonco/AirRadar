@@ -61,7 +61,8 @@ bool webFetchAllowed(const char* site, const char* mode, const char* dest, bool 
 }
 
 WebPrivacy webPrivacyFor(bool passwordSet) {
-  return passwordSet ? WebPrivacy{true, true, true, true} : WebPrivacy{false, false, false, false};
+  return passwordSet ? WebPrivacy{true, true, true, true, true}
+                     : WebPrivacy{false, false, false, false, false};
 }
 
 double webDistanceShown(double km, const WebPrivacy& p) {

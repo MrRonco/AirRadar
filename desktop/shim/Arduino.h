@@ -30,6 +30,11 @@ uint32_t millis(void);
 #include <algorithm>
 #include <chrono>
 
+// Flash strings are ordinary pointers on the ESP32 too (core/stall.cpp, R4-S2).
+#ifndef F
+#define F(s) (s)
+#endif
+
 // ---------- String ----------
 // Arduino's String over std::string. Only the methods the firmware actually
 // calls are here — the compiler will tell you if that set grows.

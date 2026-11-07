@@ -93,9 +93,9 @@ down; none blocks the release.
   - `GET /api/config` shows the feeder URL (since R2-S5 without any
     `user:pass` in it), the SSID and the static addressing. Neither the home
     position (R2-S6) nor the traffic list (R3-S3) is served without a
-    password; `/api/state` and `/metrics` keep aggregate counts only, and
-    `/api/stalls` keeps the bounding box of each long loop pass's repaint,
-    a union over the whole screen that names no aircraft.
+    password; `/api/state`, `/metrics` and `/api/stalls` keep aggregate
+    counts only. `/api/stalls` leaves out its event list, whose flush
+    bounding boxes could place an aircraft on the scope (R4-S2).
   - The settings write limiter is one for the device, so a LAN client that
     changes a setting every 3 s keeps the owner's own passwordless saves at
     429, and a home move by anyone locks home moves for a minute (R3-S6,

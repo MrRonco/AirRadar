@@ -65,7 +65,7 @@ void stallNote(uint8_t stage, uint32_t ms, uint8_t busy, uint32_t px,
   s_head = (s_head + 1) % kRing;
 }
 
-String stallReport() {
+String stallReport(bool withEvents) {
   String r;
   r.reserve(2048);
   char l[128];
@@ -82,6 +82,10 @@ String stallReport() {
     r += l;
   }
 
+  // R4-S2: a small flush box is a screen position, so with the scope's range
+  // an aircraft's offset from home. Without a password: the counts only.
+  if (!withEvents)
+    return r + F("\n(event list hidden: set a Web & API password to see it)\n");
   if (!s_ring) return r + F("\n(ring not allocated)\n");
   r += F("\nlast events (newest first)   busy: F=feeder R=route W=wx I=iss L=logo M=map\n");
   for (int n = 0; n < kRing; n++) {

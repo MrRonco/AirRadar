@@ -1632,7 +1632,7 @@ static void handleHeapWalk() {
 // Glitch hunt: which loop stage runs long, and what was in flight at the time.
 static void handleStalls() {
   if (!guard(WR_STALLS)) return;
-  server.send(200, "text/plain", stallReport());
+  server.send(200, "text/plain", stallReport(webPrivacyFor(passwordSet()).stallEvents));
 }
 
 static void handleNotFound() {

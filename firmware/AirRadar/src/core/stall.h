@@ -26,4 +26,6 @@ void   stallBegin();                                        // allocate the ring
 void   stallNote(uint8_t stage, uint32_t ms, uint8_t busy, uint32_t px = 0,
                  uint32_t n = 0, int16_t x1 = 0, int16_t y1 = 0,
                  int16_t x2 = 0, int16_t y2 = 0);
-String stallReport();                                       // human-readable dump
+// Human-readable dump. withEvents=false leaves out the per-event list and
+// its flush bounding boxes: /api/stalls without a password (R4-S2).
+String stallReport(bool withEvents = true);

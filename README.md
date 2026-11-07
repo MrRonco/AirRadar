@@ -240,7 +240,7 @@ from the feed or the route lookup is escaped.
 | `GET /screen.bmp` | The live 800×480 framebuffer as a BMP. Needs a password: it shows the map around home |
 | `POST /api/select` | Pin an aircraft on the panel by ICAO hex. Needs a password, like the track list |
 | `POST /api/probe` | Device-side fetch test — settles "is it my firewall or your firmware?" POST only; a GET answers 405 |
-| `GET /api/stalls` | Per-stage loop timing, flushed pixels and their bounding box |
+| `GET /api/stalls` | Per-stage loop timing; with a password, also the recent events with their flushed pixels and bounding box |
 | `GET /api/heapwalk` | Live heap blocks *with their contents*. **Bench builds only**: compiled in only when `AR_DIAG` is defined, never in a release |
 | `POST /update` | Signed OTA firmware upload (see [Updating](#updating-an-installed-device)) |
 
