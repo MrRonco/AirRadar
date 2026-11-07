@@ -1324,8 +1324,10 @@ static void handleUpdateDone() {
 //  Lifecycle
 // ============================================================
 
+#ifdef AR_DIAG
 // Leak hunt: GET /api/heapwalk?a=1 takes the baseline, ?b=1 takes the second
-// snapshot, and no argument returns the diff with block contents.
+// snapshot, and no argument returns the diff with block contents. Diagnostic
+// builds only: the contents can include freshly saved secrets (review S6).
 static void handleHeapWalk() {
   if (!guard(WR_HEAPWALK)) return;
   if (server.hasArg("a")) {
@@ -1340,6 +1342,7 @@ static void handleHeapWalk() {
   }
   server.send(200, "text/plain", heapWalkDiff());
 }
+#endif  // AR_DIAG
 
 
 // Glitch hunt: which loop stage runs long, and what was in flight at the time.
@@ -1366,7 +1369,9 @@ void webBegin() {
   server.on("/api/config", HTTP_POST, handleApiConfigPost);
   server.on("/screen.bmp", HTTP_GET, handleScreenBmp);
   server.on("/metrics", HTTP_GET, handleMetrics);
+#ifdef AR_DIAG
   server.on("/api/heapwalk", HTTP_GET, handleHeapWalk);
+#endif
   server.on("/api/stalls", HTTP_GET, handleStalls);
   server.on("/api/probe", HTTP_POST, handleApiProbe);
   server.on("/api/probe", HTTP_GET, handleApiProbeGet);

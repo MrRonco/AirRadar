@@ -268,3 +268,7 @@
 #define PW_BANNER_Y           4
 #define PW_BANNER_H          20
 #define PW_BANNER_PAD        10
+// Diagnostic endpoints that dump raw memory (/api/heapwalk). OFF in every
+// release: the dump can contain freshly saved secrets (review S6). Define it
+// here, or as -DAR_DIAG in a local build_opt.h, only on a bench unit.
+// #define AR_DIAG 1

@@ -19,6 +19,13 @@
 //
 // Loop context only. Walking takes a heap lock, so keep the callback trivial:
 // it records and returns, it never allocates or prints.
+//
+// DIAGNOSTIC BUILDS ONLY (AR_DIAG). The diff prints raw bytes of fresh heap
+// blocks, and the String copies of the Wi-Fi password, the MQTT URI and the
+// panel password are exactly that kind of block right after a settings save
+// (review S6). A release build carries none of this code.
+#include "../config.h"
+#ifdef AR_DIAG
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <string.h>
@@ -123,3 +130,4 @@ String heapWalkDiff() {
   if (survivors) r += "mean size: " + String(bytes / survivors) + " B\n";
   return r;
 }
+#endif  // AR_DIAG
