@@ -59,8 +59,10 @@ void scanKeys(lv_obj_t* o, KeyScan* k) {
   for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) scanKeys(lv_obj_get_child(o, i), k);
 }
 // The rows settingsBuild() makes with mkRow: 3 LOCATION, 6 DISPLAY,
-// 3 LAYERS, 3 FILTERS, 4 NETWORK, 2 SYSTEM. Counted from the source.
-const int kSettingsKeys = 21;
+// 3 LAYERS, 3 FILTERS, 4 NETWORK, 1 SYSTEM (Reboot), 2 WEB ACCESS
+// (Web password, Address) and 4 ABOUT (Version, Name, GitHub, Made by).
+// Counted from the design, before the build.
+const int kSettingsKeys = 26;
 }  // namespace
 
 bool checkKeys() {
@@ -78,7 +80,7 @@ bool checkKeys() {
          "the Web password key is one line, undotted");
   KeyScan k = {0, 0, 0};
   scanKeys(uiScreenRoot(SCR_SETTINGS), &k);
-  expect(k.keys == kSettingsKeys, "the scan finds all 21 settings keys at SET_KEY_W");
+  expect(k.keys == kSettingsKeys, "the scan finds all 26 settings keys at SET_KEY_W");
   expect(k.dotted == 0, "no settings key is cut to \"...\"");
   expect(k.wrapped == 0, "no settings key wraps onto a second line");
   return s_bad == 0;

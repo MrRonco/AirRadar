@@ -153,6 +153,19 @@ static void redrawAll() {
   lv_refr_now(nullptr);
 }
 
+// What act() repainted, for the checks (check_util.h): the pixels flushed,
+// their bounding box, and how many areas act() invalidated before the
+// refresh joined them (rule 20 counts those against LV_INV_BUF_SIZE).
+long harnessFlushOf(void (*act)(), lv_area_t* box, int* areas) {
+  lv_refr_now(nullptr);
+  flushReset();
+  act();
+  if (areas) *areas = lv_disp_get_default()->inv_p;
+  lv_refr_now(nullptr);
+  if (box) *box = s_flushBox;
+  return s_flushPx;
+}
+
 static void banner() {
   printf("\nAirRadar UI harness — %dx%d\n", SCR_W, SCR_H);
   printf("  1..%d  scenario      SPACE  next scenario\n", SCN_COUNT);

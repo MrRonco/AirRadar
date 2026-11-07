@@ -465,6 +465,8 @@ bool runCheck(const char* name) {
   else if (!strcmp(name, "feeder")) ok = checkFeederRun();   // check_settings.cpp
   else if (!strcmp(name, "keys")) ok = checkKeys();   // check_keys.cpp
   else if (!strcmp(name, "refuse")) ok = checkRefuseRun();   // check_settings.cpp
+  else if (!strcmp(name, "tabs")) ok = checkTabsRun();       // check_settings.cpp
+  else if (!strcmp(name, "banner")) ok = checkBannerRun();   // check_settings.cpp
   else { printf("  unknown check\n"); return false; }
   printf("%s %s\n", ok ? "PASS" : "FAIL", name);
   return ok;

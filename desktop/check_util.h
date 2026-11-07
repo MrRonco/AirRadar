@@ -8,6 +8,10 @@
 #include "../firmware/AirRadar/src/config.h"
 #include "../firmware/AirRadar/src/ui/ui.h"
 
+// main.cpp: run act() and refresh; the pixels flushed, their bounding box
+// and the areas act() invalidated (either pointer may be null).
+long harnessFlushOf(void (*act)(), lv_area_t* box, int* areas);
+
 namespace chk {
 
 extern int s_bad;                         // failed expectations in this check

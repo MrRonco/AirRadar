@@ -5,3 +5,5 @@
 // Each prints one line per expectation; false if any failed.
 bool checkFeederRun();
 bool checkRefuseRun();
+bool checkTabsRun();     // --check tabs: the four settings tabs
+bool checkBannerRun();   // --check banner: the no-password banner's copy
