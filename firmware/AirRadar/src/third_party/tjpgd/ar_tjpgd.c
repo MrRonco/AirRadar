@@ -44,11 +44,17 @@
 /      values left. Now: products in 64 bits, coefficients bounded at 2^18
 /      (twice any genuine one), the DC predictor at 2^20, IDCT intermediates
 /      in 64 bits, x2 for << 1, outputs clamped to int16. Found by the fuzz.
+/   9. mcu_output: the partial-MCU squeeze moves each row left inside the
+/      work buffer, and the rows overlap whenever the kept width exceeds the
+/      cut. Stock code used memcpy, undefined on overlap; now memmove. Only a
+/      frame that is not a whole number of MCUs reaches it, which jpeg_check
+/      and tileDecodeJpeg (edge % 16) both refuse. Found by the security
+/      review (a 268 x 256 4:2:0 frame).
 / Reviewed and left alone: huffext reads one byte past a 16-byte count table
 / before its end test -- always the next pool allocation, never past the pool.
 / logic/jpeg_check rejects everything 4-6 guard against (and the AC sizes
-/ above 10 that 8 also bounds) before this code runs; 1, 3, 7 and 8 are
-/ reachable through a file it accepts. Every patch holds on its own.
+/ above 10 that 8 also bounds) and everything 9 guards against before this
+/ code runs; 1, 3, 7 and 8 are reachable through a file it accepts. Every patch holds on its own.
 /----------------------------------------------------------------------------*/
 /*----------------------------------------------------------------------------/
 / TJpgDec - Tiny JPEG Decompressor R0.01c                     (C)ChaN, 2019
@@ -767,7 +773,7 @@ static JRESULT mcu_output (
 		uint8_t *s_, *d;
 		s_ = d = workbuf;
 		for (size_t y_ = 1; y_ < ry; ++y_) {
-			memcpy(d += rx * 3, s_ += mx * 3, rx * 3);	/* Copy effective pixels */
+			memmove(d += rx * 3, s_ += mx * 3, rx * 3);	/* Copy effective pixels (AirRadar patch 9: the rows overlap) */
 		}
 	}
 

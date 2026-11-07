@@ -232,6 +232,25 @@ TEST(tile_decode_bad_args) {
   CHECK(m.untouched());
 }
 
+// An edge that is not a whole number of 16 px MCUs would take the decoder's
+// partial-MCU squeeze (ar_tjpgd.c patch 9). The device's tiles are 256; any
+// other edge is a caller bug, refused before the body is even looked at.
+TEST(tile_decode_edge_must_be_whole_mcus) {
+  JpegSpec s;
+  s.w = s.h = 250;
+  const Bytes b = jpegBuild(s);
+  Mosaic m;
+  Pool pool;
+  JpegCheck why = JPG_OK;
+  for (uint16_t edge : {(uint16_t)250, (uint16_t)8, (uint16_t)255, (uint16_t)0}) {
+    CHECK_EQ((int)tileDecodeJpeg(b.data(), b.size(), kCap, edge, m.slot(0, 0), kStride, pool.p,
+                                 pool.n, &why, nullptr),
+             (int)TDEC_BAD_ARGS);
+  }
+  CHECK_EQ((int)why, (int)JPG_OK);                     // refused before jpeg_check ran
+  CHECK(m.untouched());
+}
+
 TEST(tile_decode_names) {
   CHECK(strcmp(tileDecodeName(TDEC_OK), "ok") == 0);
   CHECK(strcmp(tileDecodeName(TDEC_INVALID), "invalid") == 0);

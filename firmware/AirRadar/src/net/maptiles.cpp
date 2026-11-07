@@ -40,6 +40,7 @@
 
 // ---------- file-local constants ----------
 static const int      TILE_PX          = 256;                  // slippy tile edge
+static_assert(TILE_PX % kTileMcuPx == 0, "tileDecodeJpeg refuses a tile edge of partial MCUs");
 // 5x3, not 3x3: the output is now 800x480 at the disc's metres-per-pixel, so a
 // 768 px mosaic no longer spans it. Worst-case centring needs 2 tiles of margin
 // horizontally and 1 vertically.

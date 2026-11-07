@@ -244,6 +244,28 @@ TEST(tjpgd_extreme_coefficients_are_defined_arithmetic) {
   }
 }
 
+// Patch 9: a frame whose width is not a whole number of MCUs makes the
+// decoder squeeze each MCU's rows left inside its own work buffer -- the
+// source and destination overlap whenever the kept width exceeds the cut
+// (here 268 = 16 x 16 + 12: rows of 12 px moved by 16 px). Stock code did it
+// with memcpy, which is undefined on overlap (ASan: memcpy-param-overlap).
+// jpeg_check refuses any frame but edge x edge and tileDecodeJpeg refuses an
+// edge that is not a multiple of 16, so the device never takes this path;
+// the decoder must still be right on its own. The security review's repro.
+TEST(tjpgd_partial_mcu_squeeze_is_an_overlapping_move) {
+  for (uint8_t samp : {(uint8_t)0x22, (uint8_t)0x21, (uint8_t)0x11}) {
+    JpegSpec s;
+    s.w = 268;
+    s.h = 256;
+    s.ySamp = samp;
+    s.texture = true;
+    const Bytes b = jpegBuild(s);
+    CHECK_EQ((int)jpegCheck(b.data(), b.size(), kEdge, kEdge, 80 * 1024, nullptr),
+             (int)JPG_BAD_DIMS);
+    CHECK_EQ(rawDecode(b), (int)JDR_OK);
+  }
+}
+
 TEST(tile_jpeg_seeded_fuzz) {
   std::mt19937 rng(0x7A11E5u);
   const std::vector<Bytes> s = seeds();

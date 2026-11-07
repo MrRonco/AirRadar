@@ -23,14 +23,19 @@
 // (576 + 768) = 3,992 B. A smaller pool fails cleanly with JDR_MEM1.
 static const size_t kTileJpegPoolBytes = 4096;
 
+// The largest MCU jpeg_check accepts (4:2:0). A tile edge must be a whole
+// number of them.
+static const uint16_t kTileMcuPx = 16;
+
 enum TileDecodeResult : uint8_t {
   TDEC_OK = 0,
   TDEC_INVALID,   // jpeg_check refused the body: see *why
   TDEC_DECODE,    // the decoder failed (bad entropy data, pool too small)
-  TDEC_BAD_ARGS,  // null buffer, slot or pool
+  TDEC_BAD_ARGS,  // null buffer, slot or pool; stride < edge; edge not whole MCUs
 };
 
-// buf/len: the whole body. edge: the tile's width and height in pixels.
+// buf/len: the whole body. edge: the tile's width and height in pixels, a
+// non-zero multiple of kTileMcuPx.
 // slot: the slot's top-left pixel in the mosaic; stride: mosaic width in
 // pixels. pool/poolLen: decoder memory (kTileJpegPoolBytes). maxLen: the body
 // byte cap. why: jpeg_check's verdict, may be null; jdr: the decoder's JRESULT

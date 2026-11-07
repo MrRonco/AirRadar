@@ -47,7 +47,10 @@ uint32_t tileOut(void* dev, void* bitmap, JRECT* r) {
 TileDecodeResult tileDecodeJpeg(const uint8_t* buf, size_t len, size_t maxLen, uint16_t edge,
                                 uint16_t* slot, size_t stride, void* pool, size_t poolLen,
                                 JpegCheck* why, int* jdr) {
-  if (!buf || !slot || !pool || stride < edge) return TDEC_BAD_ARGS;
+  // edge: whole 16 px MCUs only, so the decoder never takes its partial-MCU
+  // squeeze (ar_tjpgd.c patch 9) -- a path the device has no use for.
+  if (!buf || !slot || !pool || stride < edge || edge == 0 || edge % kTileMcuPx)
+    return TDEC_BAD_ARGS;
   const JpegCheck chk = jpegCheck(buf, len, edge, edge, maxLen, nullptr);
   if (why) *why = chk;
   if (chk != JPG_OK) return TDEC_INVALID;
