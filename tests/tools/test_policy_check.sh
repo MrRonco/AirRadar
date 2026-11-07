@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Tests for tools/policy-check.sh (leak review r2: L10, L11 and the LOW notes).
+#
+# Every case runs the gate against a FIXTURE repo built in a temp dir, with a
+# copy of the script under test in its tools/. Every identifier, address and
+# path is synthetic, and is assembled at run time so this file does not itself
+# trip the gate. AR_PRIVATE_IDENTIFIERS is ALWAYS pointed at a fixture list:
+# the owner's real list is never read.
+#
+# Each case runs under every bash found (macOS /bin/bash 3.2, Homebrew bash 5,
+# or BASHES="..." to choose), because the two fail differently (L11).
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+fails=0
+ok()  { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fails=$((fails + 1)); }
+
+if [ -z "${BASHES:-}" ]; then
+  BASHES=""; seen=""
+  for b in /bin/bash /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
+    [ -x "$b" ] || continue
+    v=$("$b" -c 'echo ${BASH_VERSINFO[0]}')
+    case " $seen " in *" $v "*) continue ;; esac
+    seen="$seen $v"; BASHES="$BASHES $b"
+  done
+fi
+
+# Synthetic values, assembled so that no line of this file matches a rule.
+ID1="zebra-quokka-$((7000 + 731))"            # a "private identifier"
+ID2_RE="re:okapi-[a-z]+-[0-9]{4}"
+ID2="okapi-tapir-$((4000 + 242))"
+PRIV_IP="10.$((1 + 0)).2.3"                     # RFC 1918, synthetic
+HOST_PATH="/Us""ers/fixture-account/project"
+
+# mkfixture DIR -- a tree the gate passes as clean, committed to a new repo.
+mkfixture() {
+  local d=$1
+  mkdir -p "$d/tools" "$d/desktop" "$d/firmware/AirRadar/src" "$d/flasher"
+  cp "$ROOT/tools/policy-check.sh" "$d/tools/"
+  printf '#define AR_DEMO_LAT 0.0\n#define AR_DEMO_LON 0.0\n' > "$d/desktop/demo_home.h"
+  printf 'void f() { g_set.homeLat = AR_DEMO_LAT; g_set.homeLon = AR_DEMO_LON; }\n' > "$d/desktop/main.cpp"
+  {
+    echo '#define AR_DEFAULT_LAT 0.0'
+    echo '#define AR_DEFAULT_LON 0.0'
+    echo '#define AR_DEFAULT_TZ "UTC0"'
+    echo '#define AR_DEFAULT_FEED "http://adsb.local:8080/data/aircraft.json"'
+  } > "$d/firmware/AirRadar/src/config.h"
+  echo "fixture" > "$d/README.md"
+  mkdir -p "$d/firmware/tools"; echo "# fixture" > "$d/firmware/tools/fixture.py"
+  git -C "$d" init -q
+  git -C "$d" add -A
+  git -C "$d" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "fixture"
+}
+commit_all() {  # dir, message
+  git -C "$1" add -A
+  git -C "$1" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "$2"
+}
+# A binary with the identifier near the start and >256 KB of other strings
+# after it, so a reader that stops at the first match closes the pipe early.
+mkbin() {  # path, identifier
+  python3 - "$1" "$2" <<'PY'
+import os, sys
+path, ident = sys.argv[1], sys.argv[2].encode()
+out = bytearray(b"\xe9\x00\x00\x00" + os.urandom(64) + b"\x00" + ident + b"\x00")
+for i in range(40000):
+    out += b"filler-string-%06d\x00" % i
+open(path, "wb").write(out)
+PY
+  shasum -a 256 "$1" | awk -v f="$(basename "$1")" '{print $1"  "f}' > "$1.sha256"
+}
+# gate SHELL DIR [args...] -- output in $T/out, status in $rc
+gate() {
+  local sh=$1 d=$2; shift 2
+  "$sh" "$d/tools/policy-check.sh" "$@" >"$T/out" 2>&1; rc=$?
+}
+leaks() {  # true if the last output printed any synthetic value
+  grep -qF -e "$ID1" -e "$ID2" -e "$PRIV_IP" -e "$HOST_PATH" "$T/out"
+}
+
+printf '%s\n%s\n' "$ID1" "$ID2_RE" > "$T/ids.txt"
+chmod 600 "$T/ids.txt"
+
+for SH in $BASHES; do
+  V=$("$SH" -c 'echo $BASH_VERSION')
+  tag="[bash $V]"
+
+  # -- the fixture is clean -------------------------------------------------------
+  F="$T/clean-$RANDOM"; mkfixture "$F"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F" --require-private
+  [ $rc -eq 0 ] && grep -q "policy-check: clean" "$T/out" && ok "$tag clean fixture passes" ||
+    bad "$tag clean fixture: $(grep FAIL "$T/out" | head -3)"
+
+  # -- L10: an identifier inside a flasher binary must fail the gate ----------------
+  F="$T/l10-$RANDOM"; mkfixture "$F"
+  mkbin "$F/flasher/fw.bin" "$ID1"
+  git -C "$F" add -f flasher/fw.bin flasher/fw.bin.sha256; commit_all "$F" "bin"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -ne 0 ] && grep -q "FAIL \[bin-strings\] flasher/fw.bin: private identifier (entry #1)" "$T/out" &&
+    ok "$tag L10 identifier in a binary fails" || bad "$tag L10 identifier in a binary passed"
+  mkbin "$F/flasher/fw.bin" "$ID2"; commit_all "$F" "bin2"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  grep -q "FAIL \[bin-strings\] flasher/fw.bin: private identifier (entry #2)" "$T/out" &&
+    ok "$tag L10 regex entry in a binary fails" || bad "$tag L10 regex entry in a binary passed"
+  leaks && bad "$tag L10 printed a matched value"
+
+  # -- L11: --require-private fails closed on a missing, empty or comment-only list
+  F="$T/l11-$RANDOM"; mkfixture "$F"
+  : > "$T/empty.txt"
+  printf '# only a comment\n\n#another\n' > "$T/comments.txt"
+  for case in "missing:$T/none.txt" "empty:$T/empty.txt" "comment-only:$T/comments.txt"; do
+    what=${case%%:*}; list=${case#*:}
+    AR_PRIVATE_IDENTIFIERS="$list" gate "$SH" "$F" --require-private
+    if [ $rc -ne 0 ] && grep -q "FAIL \[private-id\]" "$T/out" && ! grep -q "unbound variable" "$T/out"; then
+      ok "$tag L11 --require-private fails when the list is $what"
+    else
+      bad "$tag L11 --require-private when the list is $what (rc $rc): $(tail -2 "$T/out")"
+    fi
+    grep -qF "$T/" "$T/out" && bad "$tag L11 printed the list's path"
+  done
+  # Without --require-private an empty list is a warning, not a crash (bash 3.2).
+  AR_PRIVATE_IDENTIFIERS="$T/empty.txt" gate "$SH" "$F"
+  [ $rc -eq 0 ] && grep -q "WARNING private-id" "$T/out" && ok "$tag L11 an empty list without --require-private warns" ||
+    bad "$tag L11 empty list without --require-private (rc $rc): $(tail -2 "$T/out")"
+  # A pinned entry count catches a list that is present but not the right one.
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" AR_PRIVATE_IDENTIFIERS_COUNT=3 gate "$SH" "$F" --require-private
+  [ $rc -ne 0 ] && grep -q "FAIL \[private-id\]" "$T/out" && ok "$tag L11 a wrong entry count fails" ||
+    bad "$tag L11 a wrong entry count passed"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" AR_PRIVATE_IDENTIFIERS_COUNT=2 gate "$SH" "$F" --require-private
+  [ $rc -eq 0 ] && ok "$tag L11 the right entry count passes" || bad "$tag L11 the right entry count failed"
+
+  # -- outside a git checkout every git grep fails: that must not read as clean
+  F="$T/export-$RANDOM"; mkfixture "$F"; rm -rf "$F/.git"
+  echo "feeder at $PRIV_IP" >> "$F/README.md"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  if [ $rc -ne 0 ] && grep -q "FAIL \[git\]" "$T/out" && ! grep -q "policy-check: clean" "$T/out"; then
+    ok "$tag an export that is not a git checkout fails"
+  else
+    bad "$tag an export that is not a git checkout (rc $rc): $(tail -1 "$T/out")"
+  fi
+  leaks && bad "$tag the export case printed a matched value"
+  grep -qF "$F" "$T/out" && bad "$tag the export case printed the tree's path"
+
+  # -- an invalid regex entry is an error, not "no match" -------------------------
+  F="$T/badre-$RANDOM"; mkfixture "$F"
+  mkbin "$F/flasher/fw.bin" "nothing-listed"
+  git -C "$F" add -f flasher/fw.bin flasher/fw.bin.sha256; commit_all "$F" "bin"
+  printf '%s\n%s\n' "$ID1" 're:okapi-([a-z' > "$T/badre.txt"
+  AR_PRIVATE_IDENTIFIERS="$T/badre.txt" gate "$SH" "$F" --require-private
+  if [ $rc -ne 0 ] && grep -q "FAIL \[private-id\].*entry #2" "$T/out" &&
+     grep -q "FAIL \[bin-strings\].*entry #2" "$T/out"; then
+    ok "$tag an invalid regex entry fails, in text and in binaries"
+  else
+    bad "$tag an invalid regex entry (rc $rc): $(grep FAIL "$T/out" | head -2)"
+  fi
+  grep -qF "okapi-([a-z" "$T/out" && bad "$tag the invalid entry was printed"
+
+  # -- the vendor bundle is excluded from the identifier check only ----------------
+  F="$T/vendor-$RANDOM"; mkfixture "$F"
+  mkdir -p "$F/flasher/vendor/pkg"
+  printf 'var a="%s";\nvar b="%s";\nvar c="%s";\n' "$PRIV_IP" "$HOST_PATH" "$ID1" > "$F/flasher/vendor/pkg/x.js"
+  (cd "$F/flasher/vendor/pkg" && shasum -a 256 x.js > SHA256SUMS)
+  commit_all "$F" "vendor"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  grep -q "FAIL \[private-ip\] flasher/vendor/pkg/x.js:1" "$T/out" &&
+    ok "$tag a private address in the vendor bundle fails" || bad "$tag a private address in vendor passed"
+  grep -q "FAIL \[host-path\] flasher/vendor/pkg/x.js:2" "$T/out" &&
+    ok "$tag a host path in the vendor bundle fails" || bad "$tag a host path in vendor passed"
+  grep -q "FAIL \[private-id\] flasher/vendor" "$T/out" &&
+    bad "$tag the identifier check scanned the vendor bundle" ||
+    ok "$tag the identifier check still skips the vendor bundle"
+  leaks && bad "$tag the vendor case printed a matched value"
+
+  # -- --commits RANGE scans commit messages ------------------------------------------
+  F="$T/msgs-$RANDOM"; mkfixture "$F"
+  base=$(git -C "$F" rev-parse HEAD)
+  echo a >> "$F/README.md"; commit_all "$F" "docs: tidy
+
+feeder lives at $PRIV_IP"
+  c1=$(git -C "$F" rev-parse --short=12 HEAD)
+  echo b >> "$F/README.md"; commit_all "$F" "fix: built in $HOST_PATH near $ID2"
+  c2=$(git -C "$F" rev-parse --short=12 HEAD)
+  echo c >> "$F/README.md"; commit_all "$F" "chore: nothing to see"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F" --commits "$base..HEAD"
+  if [ $rc -ne 0 ] && grep -q "FAIL \[commit-msg\] $c1: private address" "$T/out" &&
+     grep -q "FAIL \[commit-msg\] $c2: host path" "$T/out" &&
+     grep -q "FAIL \[commit-msg\] $c2: private identifier (entry #2)" "$T/out" &&
+     [ "$(grep -c "FAIL" "$T/out")" -eq 3 ]; then
+    ok "$tag --commits reports each message hit by commit and rule"
+  else
+    bad "$tag --commits (rc $rc): $(grep -c FAIL "$T/out") FAIL line(s): $(head -3 "$T/out")"
+  fi
+  leaks && bad "$tag --commits printed a matched value"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F" --commits "HEAD~1..HEAD"
+  [ $rc -eq 0 ] && grep -q "commit messages clean" "$T/out" && ok "$tag --commits passes clean messages" ||
+    bad "$tag --commits on a clean message (rc $rc): $(tail -1 "$T/out")"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F" --commits "no-such-ref..HEAD"
+  [ $rc -ne 0 ] && grep -q "FAIL \[commit-msg\]" "$T/out" && ok "$tag --commits fails on a bad range" ||
+    bad "$tag --commits on a bad range (rc $rc)"
+  AR_PRIVATE_IDENTIFIERS="$T/empty.txt" gate "$SH" "$F" --commits "HEAD~1..HEAD" --require-private
+  [ $rc -ne 0 ] && ok "$tag --commits --require-private fails on an empty list" ||
+    bad "$tag --commits --require-private on an empty list passed"
+done
+
+[ $fails -eq 0 ] && echo "policy-check tests: all passed" || echo "policy-check tests: $fails failed"
+exit $((fails > 0))

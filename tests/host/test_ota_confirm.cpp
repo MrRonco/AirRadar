@@ -6,7 +6,7 @@
 
 static OtaConfirmIn in(bool pending, bool wifi, uint32_t wifiSince, uint32_t now,
                        uint32_t passes = 1) {
-  OtaConfirmIn i = {pending, passes, wifi, wifiSince, now};
+  OtaConfirmIn i = {pending, passes, wifi, wifiSince, now, false, 0};
   return i;
 }
 
@@ -39,4 +39,36 @@ TEST(millis_wrap_does_not_confirm_early) {
   CHECK_EQ(otaConfirmDecide(in(true, true, since, since + 100)), OTA_CONFIRM_WAIT);
   CHECK_EQ(otaConfirmDecide(in(true, true, since, (uint32_t)(since + AR_OTA_CONFIRM_SETTLE_MS))),
            OTA_CONFIRM_NOW);
+}
+
+// Review R2-S9: a failed mark-valid was logged and then forgotten, so a good
+// image stayed PENDING_VERIFY and its next reboot rolled it back. It must be
+// retried -- spaced out, because every attempt is an otadata flash write
+// (rule 22) -- until it succeeds.
+TEST(a_failed_mark_valid_is_retried_after_the_backoff) {
+  OtaConfirmIn i = in(true, true, 0, 60000);
+  i.markFailed = true;
+  i.markFailedMs = 60000;
+  CHECK_EQ(otaConfirmDecide(i), OTA_CONFIRM_WAIT);
+  i.nowMs = 60000 + AR_OTA_CONFIRM_RETRY_MS - 1;
+  CHECK_EQ(otaConfirmDecide(i), OTA_CONFIRM_WAIT);
+  i.nowMs = 60000 + AR_OTA_CONFIRM_RETRY_MS;
+  CHECK_EQ(otaConfirmDecide(i), OTA_CONFIRM_NOW);
+}
+
+TEST(a_failed_mark_valid_is_retried_without_wifi_too) {
+  OtaConfirmIn i = in(true, false, 0, AR_OTA_CONFIRM_TIMEOUT_MS + 5000);
+  i.markFailed = true;
+  i.markFailedMs = AR_OTA_CONFIRM_TIMEOUT_MS;
+  CHECK_EQ(otaConfirmDecide(i), OTA_CONFIRM_WAIT);
+  i.nowMs = AR_OTA_CONFIRM_TIMEOUT_MS + AR_OTA_CONFIRM_RETRY_MS;
+  CHECK_EQ(otaConfirmDecide(i), OTA_CONFIRM_NOW);
+}
+
+TEST(the_retry_backoff_is_wrap_safe) {
+  OtaConfirmIn i = in(true, true, 0, 0xFFFFFF00u);
+  i.markFailed = true;
+  i.markFailedMs = 0xFFFFFF00u;
+  i.nowMs = 0x100u;                               // 512 ms later, across the wrap
+  CHECK_EQ(otaConfirmDecide(i), OTA_CONFIRM_WAIT);
 }

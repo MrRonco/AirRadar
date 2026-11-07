@@ -62,8 +62,10 @@ down; none blocks the release.
   underneath:
   - an authenticated `/update` streams through `loop()`, so the panel stalls for
     the length of the upload;
-  - a client that stops reading a large response (`/screen.bmp`, the console)
-    can hold a write for about 10 s, with no password needed;
+  - a client that reads its response slowly is cut off after 1.5 s (10 s for
+    `/screen.bmp`, which needs a password). It can still request again at once,
+    so a client that never reads holds `loop()` for about 1.5 s per request and
+    lets one pass run in between;
   - four connections can fill the gate's slots and deny the console, though not
     the panel;
   - a request head longer than one TCP segment is refused with 431.
@@ -85,10 +87,10 @@ down; none blocks the release.
   confirmation would remove the need for a cable.
 - **The open console still allows some things without a password.** These are
   the owner's design, and the review's remaining gaps:
-  - the feeder URL can be changed through `/save`, which chooses where the
-    device fetches from;
-  - `/api/state` and `GET /api/config` show the home coordinates, and
-    `GET /api/config` the feeder URL, including any credentials in it.
+  - `GET /api/config` shows the feeder URL (since R2-S5 without any
+    `user:pass` in it), the SSID and the static addressing. The home position
+    is no longer served without a password (R2-S6); aircraft positions are,
+    and with the range ring they bound home to the scope's disc.
 
 ## Still parked
 

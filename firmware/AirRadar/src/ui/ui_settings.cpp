@@ -273,8 +273,10 @@ static void refreshNetworkRows() {
   lv_label_set_text(s_vWifi,
                     g_set.wifiSsid.length() ? g_set.wifiSsid.c_str() : "none");
   lv_label_set_text(s_vIpMode, g_set.netStatic ? "STATIC" : "DHCP");
-  // show host part of feeder url
-  String u = g_set.feedUrl;
+  // show host part of feeder url, never its user:pass (R2-S5)
+  char red[AR_URL_MAX + 1];
+  httpUrlRedact(g_set.feedUrl.c_str(), red, sizeof(red));
+  String u = red;
   int p = u.indexOf("://");
   if (p >= 0) u = u.substring(p + 3);
   p = u.indexOf('/');
@@ -387,12 +389,16 @@ static void saveWatchlist(const char* v) {
   toast("Watchlist saved");
 }
 static void saveFeeder(const char* v) {
-  String s(v);
-  s.trim();
-  if (!s.length()) { toast("Feeder URL empty"); return; }
-  if (!s.startsWith("http://") && !s.startsWith("https://"))
-    s = "http://" + s;                     // bare host/IP entries are fine
-
+  // Trim, "http://" for a bare host, then the same checks as the console
+  // (review R2-S11): an over-long URL used to be stored and silently cut.
+  char url[AR_URL_MAX + 1];
+  if (!feedUrlFromPanel(v, url, sizeof(url))) {
+    String t(v);
+    t.trim();
+    toast(t.length() ? "Feeder URL invalid" : "Feeder URL empty");
+    return;
+  }
+  const String s(url);
   g_set.feedUrl = s;
   g_prefs.putString("feed", s);
   feederUpdateSrcName();
@@ -401,10 +407,11 @@ static void saveFeeder(const char* v) {
   toast("Feeder saved");
 }
 static void saveMqttUri(const char* v) {
+  const MqttUriAction a = mqttUriDecidePanel(v);   // review R2-S11
+  if (a == MQTT_URI_INVALID) { toast("Must be mqtt://host[:port]"); return; }
   String s(v);
   s.trim();
-  if (s.length() && !s.startsWith("mqtt://")) { toast("Must start mqtt://"); return; }
-  g_set.mqttUri = s;
+  g_set.mqttUri = (a == MQTT_URI_CLEAR) ? String() : s;
   settingsSaveNetworkExtras();
   mqttRestart();
   toast("MQTT saved");

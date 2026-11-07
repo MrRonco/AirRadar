@@ -5,6 +5,11 @@
 # policy-check.sh -- repo-policy gate. Run locally before a commit and in CI.
 #
 #   tools/policy-check.sh [--require-private]
+#   tools/policy-check.sh --commits BASE..HEAD [--require-private]
+#
+# The second form checks the MESSAGES of the commits in the range (git
+# rev-list syntax) against the private-ip, host-path and private-id rules,
+# instead of the tree; it reports the abbreviated commit id and the rule.
 #
 # Fails on anything this public repo must never carry. It prints the check,
 # file and line of every hit, NEVER the matched text: a gate that echoed what
@@ -36,19 +41,34 @@
 # "re:<ERE>" is a regular expression, anything else a literal; matching is
 # case-insensitive; a tab followed by "#? note" is a comment; '#' lines are
 # skipped. Hits are reported by entry NUMBER only.
-# Without the file the check is skipped with a warning, or fails with
-# --require-private (use that in CI, where the secret must be present).
+# Without the file, or with a file that has no entries, the check is skipped
+# with a warning, or fails with --require-private (use that in CI, where the
+# secret must be present: an unset secret writes an EMPTY file). Set
+# AR_PRIVATE_IDENTIFIERS_COUNT to the expected number of entries to also fail
+# on a list that is present but is not the right one.
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$REPO" || exit 2
+# Nearly every check reads tracked files through git. Outside a checkout (a
+# `git archive` export, a tarball) each one would find nothing and the gate
+# would report "clean" over a tree it never looked at (leak review r2).
+if [ "$(git rev-parse --show-toplevel 2>/dev/null)" != "$(pwd -P)" ]; then
+  echo "FAIL [git] this tree is not the top of a git checkout: nothing could be checked"
+  echo "policy-check: 1 failure(s)"
+  exit 1
+fi
 
 REQUIRE_PRIVATE=0
-for a in "$@"; do
-  case "$a" in
-    --require-private) REQUIRE_PRIVATE=1 ;;
-    -h|--help) sed -n '5,42p' "$0"; exit 0 ;;
-    *) echo "policy-check: unknown argument $a" >&2; exit 2 ;;
+COMMITS=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --require-private) REQUIRE_PRIVATE=1; shift ;;
+    --commits)
+      [ -n "${2:-}" ] || { echo "policy-check: --commits needs a range (base..head)" >&2; exit 2; }
+      COMMITS=$2; shift 2 ;;
+    -h|--help) sed -n '5,48p' "$0"; exit 0 ;;
+    *) echo "policy-check: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 
@@ -106,48 +126,68 @@ FAILS=0
 fail() { echo "FAIL [$1] $2"; FAILS=$((FAILS + 1)); }
 note() { echo "     $*"; }
 
-# Tracked text files, minus the vendored bundle and the lockfile. The bundle is
-# third-party code pinned by SHA256SUMS (checked below) and is mostly base64
+# The identifier check skips the vendored bundle and the lockfile. The bundle
+# is third-party code pinned by SHA256SUMS (checked below) and is mostly base64
 # stub-flasher images, where a short identifier pattern matches by coincidence;
-# the lockfile holds registry URLs only. git grep -I skips binaries by itself.
-EXCL=(':!flasher/vendor/*' ':!tests/web/package-lock.json')
+# the lockfile holds registry URLs only. That coincidence does not exist for
+# the private-ip and host-path rules, so those scan everything (leak review
+# r2: the exclusion was wider than it needed to be). git grep -I skips
+# binaries by itself.
+EXCL_ID=(':!flasher/vendor/*' ':!tests/web/package-lock.json')
 
-# grep_hits CHECK GITGREP-ARGS... -> one FAIL per file:line, no matched text
-grep_hits() {
-  local check=$1; shift
-  local hit
-  while IFS= read -r hit; do
-    [ -n "$hit" ] && fail "$check" "$hit"
-  done < <(git grep -nI "$@" 2>/dev/null | cut -d: -f1,2)
+TMPD=$(mktemp -d) || { echo "policy-check: mktemp failed" >&2; exit 2; }
+trap 'rm -rf "$TMPD"' EXIT
+GG_OUT="$TMPD/grep"
+STR_TMP="$TMPD/strings"
+
+# run_grep CHECK WHAT GITGREP-ARGS... -> matching lines in $GG_OUT. git grep
+# exits 1 for "no match" and above 1 for an error -- an invalid pattern, most
+# likely. That used to vanish into 2>/dev/null and read as no match, so a
+# broken list entry silently checked nothing (leak review r2). WHAT names the
+# pattern in the FAIL line, never the pattern itself.
+run_grep() {
+  local check=$1 what=$2 st; shift 2
+  git grep "$@" > "$GG_OUT" 2>/dev/null; st=$?
+  if [ $st -gt 1 ]; then
+    fail "$check" "$what: git grep failed (status $st; an invalid pattern?)"
+    : > "$GG_OUT"
+  fi
 }
 
-# ---- private-ip ---------------------------------------------------------------
+# grep_hits CHECK WHAT GITGREP-ARGS... -> one FAIL per file:line, no matched text
+grep_hits() {
+  local check=$1 what=$2 hit; shift 2
+  run_grep "$check" "$what" -nI "$@"
+  while IFS= read -r hit; do
+    [ -n "$hit" ] && fail "$check" "$hit"
+  done < <(cut -d: -f1,2 "$GG_OUT")
+}
+
+# ---- the text rules, shared by the tree scan and --commits -------------------
 PRIV='(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3})([^0-9]|$)'
 S='[[:space:]]*'   # POSIX ERE has no \s, and git grep -E is POSIX ERE
 PRIVC="IPAddress\\($S(10$S,|172$S,$S(1[6-9]|2[0-9]|3[01])$S,|192$S,${S}168$S,)"
-while IFS= read -r hit; do
-  [ -z "$hit" ] && continue
-  loc=$(echo "$hit" | cut -d: -f1,2); line=$(echo "$hit" | cut -d: -f3-)
-  allowed=0
-  for a in "${ALLOW_PRIVATE[@]+"${ALLOW_PRIVATE[@]}"}"; do
-    stripped=${line//"$a"/}
-    if ! echo "$stripped" | grep -qE "$PRIV"; then allowed=1; fi
-  done
-  [ $allowed -eq 1 ] || fail private-ip "$loc"
-done < <(git grep -nIE "$PRIV" -- . "${EXCL[@]}" 2>/dev/null)
-grep_hits private-ip -E "$PRIVC" -- . "${EXCL[@]}"
-
-# ---- host-path ------------------------------------------------------------------
 # A concrete account name after the prefix. "/Users/" alone, or a "/Users/*"
 # glob in documentation, names no one and passes.
-grep_hits host-path -E '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+' -- . "${EXCL[@]}"
-grep_hits host-path -E '[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+' -- . "${EXCL[@]}"
+HOST_UNIX='(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+'
+HOST_WIN='[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+'
 
-# ---- private-id -------------------------------------------------------------------
+# ---- the private identifier list ------------------------------------------------
 IDS=${AR_PRIVATE_IDENTIFIERS:-$HOME/.config/airradar/private-identifiers.txt}
+# Messages name the list, never print its expanded path: the default path
+# carries the account name, and a pasted log would publish it.
+if [ -n "${AR_PRIVATE_IDENTIFIERS:-}" ]; then IDS_SHOWN='$AR_PRIVATE_IDENTIFIERS'
+else IDS_SHOWN='~/.config/airradar/private-identifiers.txt'; fi
 TAB=$(printf '\t')
 PATTERNS=()
-if [ -f "$IDS" ]; then
+# Skipped, or under --require-private a failure (leak review r2, L11).
+no_list() {
+  if [ $REQUIRE_PRIVATE -eq 1 ]; then fail private-id "$1"
+  else note "WARNING private-id SKIPPED: $1"; fi
+}
+if [ -f "$IDS" ] && [ ! -r "$IDS" ]; then
+  no_list "the identifier list at $IDS_SHOWN is not readable"
+elif [ -f "$IDS" ]; then
   case "$(cd "$(dirname "$IDS")" && pwd)/" in
     "$REPO"/*) fail private-id "the identifier list is inside the repo; move it out before anything else" ;;
   esac
@@ -156,19 +196,84 @@ if [ -f "$IDS" ]; then
     PATTERNS+=("${line%%"$TAB"#\?*}")
   done < "$IDS"
   note "private-id: ${#PATTERNS[@]} entries from the identifier list"
-  n=0
-  for p in "${PATTERNS[@]}"; do
-    n=$((n + 1))
-    if [[ $p == re:* ]]; then args=(-iE -e "${p#re:}"); else args=(-iF -e "$p"); fi
-    while IFS= read -r hit; do
-      [ -n "$hit" ] && fail private-id "$hit (entry #$n)"
-    done < <(git grep -nI "${args[@]}" -- . "${EXCL[@]}" 2>/dev/null | cut -d: -f1,2)
-  done
-elif [ $REQUIRE_PRIVATE -eq 1 ]; then
-  fail private-id "no identifier list at \$AR_PRIVATE_IDENTIFIERS ($IDS)"
+  [ ${#PATTERNS[@]} -gt 0 ] || no_list "the identifier list at $IDS_SHOWN has no entries"
+  if [ -n "${AR_PRIVATE_IDENTIFIERS_COUNT:-}" ] &&
+     [ "${#PATTERNS[@]}" != "$AR_PRIVATE_IDENTIFIERS_COUNT" ]; then
+    fail private-id "the identifier list has ${#PATTERNS[@]} entries, AR_PRIVATE_IDENTIFIERS_COUNT expects $AR_PRIVATE_IDENTIFIERS_COUNT"
+  fi
 else
-  note "WARNING private-id SKIPPED: no identifier list at $IDS"
+  no_list "no identifier list at $IDS_SHOWN"
 fi
+
+# grep_file CHECK WHAT FILE GREP-ARGS... -> 0 match, 1 none; an error FAILs.
+grep_file() {
+  local check=$1 what=$2 file=$3 st; shift 3
+  grep -q "$@" "$file" 2>/dev/null; st=$?
+  [ $st -gt 1 ] && fail "$check" "$what: grep failed (status $st; an invalid pattern?)"
+  return $st
+}
+# id_args PATTERN -> grep arguments for one list entry, in $ID_ARGS
+id_args() {
+  if [[ $1 == re:* ]]; then ID_ARGS=(-iE -e "${1#re:}"); else ID_ARGS=(-iF -e "$1"); fi
+}
+
+# ---- --commits RANGE: the messages, not the tree --------------------------------
+# Round 1 found a location and addresses in commit MESSAGES, which no tree
+# scan sees (leak review r2). The same rules, one FAIL per commit and rule,
+# by abbreviated id; never the message.
+if [ -n "$COMMITS" ]; then
+  if ! git rev-list "$COMMITS" -- > "$TMPD/revs" 2>/dev/null; then
+    fail commit-msg "cannot list the commits in the given range"
+    : > "$TMPD/revs"
+  fi
+  note "commit-msg: $(wc -l < "$TMPD/revs" | tr -d ' ') commit(s)"
+  MSG="$TMPD/msg"
+  while IFS= read -r sha; do
+    git log -1 --format=%B "$sha" > "$MSG" 2>/dev/null || { fail commit-msg "${sha:0:12}: unreadable"; continue; }
+    c=${sha:0:12}
+    grep_file commit-msg "$c" "$MSG" -E "$PRIV" && fail commit-msg "$c: private address"
+    grep_file commit-msg "$c" "$MSG" -E "$PRIVC" && fail commit-msg "$c: private address (IPAddress form)"
+    grep_file commit-msg "$c" "$MSG" -E "$HOST_UNIX" && fail commit-msg "$c: host path"
+    grep_file commit-msg "$c" "$MSG" -E "$HOST_WIN" && fail commit-msg "$c: host path"
+    n=0
+    for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
+      n=$((n + 1)); id_args "$p"
+      grep_file commit-msg "$c: entry #$n" "$MSG" "${ID_ARGS[@]}" &&
+        fail commit-msg "$c: private identifier (entry #$n)"
+    done
+  done < "$TMPD/revs"
+  if [ $FAILS -eq 0 ]; then echo "policy-check: commit messages clean"; exit 0; fi
+  echo "policy-check: $FAILS failure(s)"
+  exit 1
+fi
+
+# ---- private-ip ---------------------------------------------------------------
+run_grep private-ip "the dotted-address rule" -nIE "$PRIV" -- .
+while IFS= read -r hit; do
+  [ -z "$hit" ] && continue
+  loc=$(echo "$hit" | cut -d: -f1,2); line=$(echo "$hit" | cut -d: -f3-)
+  allowed=0
+  for a in "${ALLOW_PRIVATE[@]+"${ALLOW_PRIVATE[@]}"}"; do
+    stripped=${line//"$a"/}
+    if ! grep -qE "$PRIV" <<< "$stripped"; then allowed=1; fi   # no pipe: see bin-strings
+  done
+  [ $allowed -eq 1 ] || fail private-ip "$loc"
+done < "$GG_OUT"
+grep_hits private-ip "the IPAddress() rule" -E "$PRIVC" -- .
+
+# ---- host-path ------------------------------------------------------------------
+grep_hits host-path "the Unix rule" -E "$HOST_UNIX" -- .
+grep_hits host-path "the Windows rule" -E "$HOST_WIN" -- .
+
+# ---- private-id -------------------------------------------------------------------
+n=0
+for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
+  n=$((n + 1)); id_args "$p"
+  run_grep private-id "entry #$n" -nI "${ID_ARGS[@]}" -- . "${EXCL_ID[@]}"
+  while IFS= read -r hit; do
+    [ -n "$hit" ] && fail private-id "$hit (entry #$n)"
+  done < <(cut -d: -f1,2 "$GG_OUT")
+done
 
 # ---- flasher ----------------------------------------------------------------------
 FL_OWN=$(git ls-files 'flasher/*.html' 'flasher/*.js' 'flasher/*.css' | grep -v '^flasher/vendor/' || true)
@@ -195,6 +300,10 @@ for d in $VD; do
   done
 done
 
+# `strings | grep -q` cannot be used here: grep -q exits at the first match,
+# strings dies of SIGPIPE, and under pipefail the pipeline then reads as "no
+# match" -- the check could only fire when there was nothing to find (leak
+# review r2, L10). The strings are written to a file once and grepped there.
 for b in flasher/*.bin; do
   [ -f "$b" ] || continue
   if [ ! -f "$b.sha256" ]; then
@@ -204,14 +313,15 @@ for b in flasher/*.bin; do
     have=$(shasum -a 256 "$b" | awk '{print $1}')
     [ "$want" = "$have" ] || fail flasher-hash "$b.sha256 does not match $b"
   fi
-  n=$(strings -a -n 5 "$b" | grep -cE '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+|/private/tmp/' || true)
+  strings -a -n 4 "$b" > "$STR_TMP" || fail bin-strings "$b: strings failed"
+  n=$(awk 'length($0) >= 5' "$STR_TMP" | grep -cE '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+|/private/tmp/' || true)
   [ "$n" -eq 0 ] || fail bin-strings "$b: $n string(s) with a host path (rebuild with tools/release-build.sh)"
   if [ ${#PATTERNS[@]} -gt 0 ]; then
     n=0
-    for p in "${PATTERNS[@]}"; do
-      n=$((n + 1))
-      if [[ $p == re:* ]]; then g=(-iE -e "${p#re:}"); else g=(-iF -e "$p"); fi
-      strings -a -n 4 "$b" | grep -q "${g[@]}" && fail bin-strings "$b: private identifier (entry #$n)"
+    for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
+      n=$((n + 1)); id_args "$p"
+      grep_file bin-strings "$b: entry #$n" "$STR_TMP" "${ID_ARGS[@]}" &&
+        fail bin-strings "$b: private identifier (entry #$n)"
     done
   fi
 done

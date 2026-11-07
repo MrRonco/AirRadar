@@ -6,6 +6,8 @@
 OtaConfirmAction otaConfirmDecide(const OtaConfirmIn& in) {
   if (!in.pendingVerify) return OTA_CONFIRM_NONE;
   if (in.loopPasses == 0) return OTA_CONFIRM_WAIT;
+  if (in.markFailed && (uint32_t)(in.nowMs - in.markFailedMs) < AR_OTA_CONFIRM_RETRY_MS)
+    return OTA_CONFIRM_WAIT;
   // Unsigned difference: correct across the 49-day millis() wrap.
   if (in.wifiUp && (uint32_t)(in.nowMs - in.wifiUpSinceMs) >= AR_OTA_CONFIRM_SETTLE_MS)
     return OTA_CONFIRM_NOW;

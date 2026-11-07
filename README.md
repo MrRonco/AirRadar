@@ -172,7 +172,10 @@ requester agrees with itself, which under DNS rebinding it always does.
   **403** with an explanation, before anything is changed;
 - `POST /api/config` refuses the fields that change where the device connects or who
   can log in: `ppass`, `ssid`, `pass`, the static-IP fields (`nstat`, `nip`, `ngw`,
-  `nmask`, `ndns`), `mqtturi` and `mqtten`;
+  `nmask`, `ndns`), `mqtturi`, `mqtten` and the feeder URL `feed`;
+- `/save` refuses a change of feeder URL (the console shows it read-only), because
+  it makes the device fetch whatever URL it names, every few seconds. The touchscreen
+  can still change it;
 - the panel shows a banner above the scope, **WEB CONSOLE OPEN · SET A PASSWORD IN
   SETTINGS**, which goes away as soon as a password is set.
 
@@ -182,21 +185,33 @@ reached the console first could set one and lock you out. After that it can also
 changed from the console. It must be **8–64 printable ASCII characters**. A shorter
 password set before v7.3.0 keeps working; it just cannot be set again.
 
-Without a password, the read-only routes, `/save` (location, feeder URL, labels,
-units and clock) and `/api/select` stay open on your LAN, as they always have. That means
-anyone on the LAN can read your home coordinates from `/api/state` and
-`/api/config`, and change the feeder URL.
+Without a password, the read-only routes, `/save` (location, labels, units and
+clock) and `/api/select` stay open on your LAN, as they always have, but they do
+not give away where the panel is: `/api/state` and `/api/config` leave out the
+home `lat`/`lon`, distances are rounded to whole kilometres, the nearest aircraft
+has no bearing, the console's location fields are blank (left blank, they keep the
+stored values), and `/screen.bmp`, which shows the map around home, answers 403.
+Once a password is set, whoever supplies it gets everything at full precision.
+MQTT is not affected.
+
+**Unauthenticated settings changes are spaced out.** Without a password, `/save` and
+`POST /api/config` accept a change at most every 3 s, and a change of home position
+(which refetches the map and writes it to flash) at most once a minute; sooner answers
+**429** with `Retry-After`. With a password there is no limit.
 
 **Failed logins back off.** After 5 wrong passwords from one address, the console
 answers **429** with `Retry-After`. The lockout starts at 30 s, doubles with each
 further failure up to 15 min, and is forgotten after a success or 15 min of quiet. The
-touchscreen is never locked out.
+same wrong password sent again counts once, so a console tab left open after a password
+change cannot lock its own machine out. The touchscreen is never locked out.
 
 **Requests are bounded,** so a slow or oversized request cannot hold up the display.
 The request line is at most 1,024 bytes, the head at most 1,436 bytes (one TCP
 segment) with up to 32 headers, and a body at most 4 KB (except `/update`). Chunked
 encoding is not accepted, and a request has 2 s to arrive. Anything else is refused
-with 400, 408, 413, 414, 431 or 501.
+with 400, 408, 413, 414, 431 or 501. Responses are bounded the same way: a client
+that reads slowly or not at all gets 1.5 s to take the whole response, and is then
+cut off. `/screen.bmp` (1.15 MB) gets 10 s.
 
 **Every response** carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`
 and `Referrer-Policy: no-referrer`. The console page also carries a
@@ -208,9 +223,9 @@ from the feed or the route lookup is escaped.
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/state` | Full track list + device state as JSON |
-| `GET` / `POST /api/config` | Read or write every setting. Booleans must be `1`/`0`/`true`/`false`/`on`/`off`; anything else is a 400 |
+| `GET` / `POST /api/config` | Read or write every setting. Booleans must be `1`/`0`/`true`/`false`/`on`/`off`; anything else is a 400. Secrets are never served: `mqtturi` and `feed` come back without their `user:pass`, and posting that redacted value back keeps the stored credentials |
 | `GET /metrics` | Prometheus format, including `heap_free` / `heap_min` / `heap_largest` and the series below |
-| `GET /screen.bmp` | The live 800×480 framebuffer as a BMP |
+| `GET /screen.bmp` | The live 800×480 framebuffer as a BMP. Needs a password: it shows the map around home |
 | `POST /api/select` | Pin an aircraft on the panel by ICAO hex |
 | `POST /api/probe` | Device-side fetch test — settles "is it my firewall or your firmware?" POST only; a GET answers 405 |
 | `GET /api/stalls` | Per-stage loop timing, flushed pixels and their bounding box |
@@ -377,12 +392,12 @@ it otherwise, and the failure mode is a confusing wall of missing-symbol errors.
 
 1. The panel scans for Wi-Fi. Pick your network, type the password on the touch keyboard.
 2. Enter your latitude and longitude on the numpad. This is the centre of the scope.
-3. Open `http://airradar.local/` and set your **Feeder URL**
-   (`http://<your-pi>:8080/data/aircraft.json`).
-4. On the panel, set a **Web & API password** (Settings → SYSTEM, 8–64 characters).
+3. On the panel, set a **Web & API password** (Settings → SYSTEM, 8–64 characters).
    Until you do, the panel shows a *WEB CONSOLE OPEN* banner and the console refuses
-   firmware updates and Wi-Fi, network, MQTT and password changes
+   firmware updates and Wi-Fi, network, MQTT, feeder-URL and password changes
    ([why](#access-and-the-web--api-password)).
+4. Set your **Feeder URL** (`http://<your-pi>:8080/data/aircraft.json`), either on the
+   panel (Settings → NETWORK) or in the console at `http://airradar.local/`.
 
 That is the whole setup. Everything else has a working default.
 
@@ -401,8 +416,9 @@ image. The plain `.bin` that `arduino-cli` builds is unsigned and is refused, an
 anything signed with another key or cut short in transit. A refused upload answers
 **500** with the reason (for example *image is not signed* or *signature does not match
 the release key*), and the device keeps running the version it had: no reboot, nothing
-changed. Updating also needs a Web & API password; with none set, `/update` answers
-403.
+changed. One request carries exactly one file: a request with a second file part is
+refused as a whole (**400**, nothing installed). Updating also needs a Web & API
+password; with none set, `/update` answers 403.
 
 A good upload answers *OK, rebooting*, and the panel restarts on the new version. That
 version is **on probation** until it has proved it runs: the display has come up, the

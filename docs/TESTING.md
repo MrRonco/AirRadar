@@ -42,7 +42,7 @@ in most rows.
 | Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **132 tests, 0 failed checks**, 25 logic files. It links OpenSSL 3's libcrypto as the oracle for the OTA framing. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
 | Coverage | `make -C tests/host coverage` (clang source-based). Every logic file is at **≥ 93% lines** (lowest `feed_policy.cpp` 93.3%); total 99.2% lines, 88.2% branches. | The 80% threshold is in the Makefile's comment and in `CLAUDE.md`, not in a checked-in file that fails the run (§4.3). |
 | Browser tests | `tests/web/`: Playwright tests for the console (`console_csp`, `console_xss`, via `run.sh`) and the flasher (`flasher.test.mjs`, via `npm test`, Playwright pinned by lockfile). | Not in CI; no axe scan. |
-| Release checks | `tests/release/no-diag-endpoints.sh` (no `AR_DIAG` endpoint in a release ELF) and `ota-rollback-hook.sh` (the `verifyRollbackLater` override is linked); `tests/tools/test_ota_sign.sh` (the signer, with throwaway keys). | Run by hand. |
+| Release checks | `tests/release/no-diag-endpoints.sh` (no `AR_DIAG` endpoint in a release ELF) and `ota-rollback-hook.sh` (the `verifyRollbackLater` override is linked); `tests/tools/test_ota_sign.sh` (the signer, with throwaway keys); `tests/tools/test_release_out.sh` (`release-build.sh --out` refuses anything but its own output). | Run by hand. |
 | UI harness | `desktop/` compiles the real `ui_*.cpp`, `theme.cpp`, `brandcolor.cpp`, `bezel.cpp`, `spark.cpp`, `state.cpp`, `tracks.cpp`, `units.cpp` and four `logic/` files against SDL2 and thin shims. It renders 9 scenarios and the settings, legend, time-zone and map screens, in a window or headless (`--shot`). It runs as a configured device with a password set; `--open-console` shows the no-password banner. `make shots` now renders all 9 scenarios. | Output is **not deterministic**: `millis()` and `time()` are real clocks, so the clock card and any in-flight blip glide differ between runs. There are no baselines and no comparison. |
 | Map preview | `firmware/tools/tintpreview.py` runs `maptiles.cpp`'s tint arithmetic over real CARTO tiles. | **Blocked**: CARTO's keyless tiles are now an "API KEY REQUIRED" placeholder, so it has nothing real to show until a map source is chosen (`ROADMAP.md`). |
 | Target build | Built on the owner's Mac with `arduino-cli` and exact pins: core 3.3.10, LVGL 8.3.11, LovyanGFX 1.2.25, ArduinoJson 6.21.6 and PubSubClient 2.8.0. Warnings are compared by hand with the baseline: the same 2 in `src/` as v7.2.6. | No CI compile. The pins are written out in three places and nothing checks that they agree. |
@@ -482,7 +482,14 @@ items below that it does not yet cover are still to do.
   secret, and as a local file outside the working tree for local runs
   (`$AR_PRIVATE_IDENTIFIERS`, default `~/.config/airradar/private-identifiers.txt`,
   mode 0600). That's what lets the check exist without itself publishing what
-  it looks for. Hits are reported by entry number.
+  it looks for. Hits are reported by entry number. Under `--require-private`
+  a missing, unreadable, empty or comment-only list fails the run, and
+  `AR_PRIVATE_IDENTIFIERS_COUNT` can pin how many entries it must have: in CI
+  an unset secret writes an empty file, which must not read as clean.
+- **Commit messages too.** `tools/policy-check.sh --commits BASE..HEAD` runs
+  the private-address, host-path and identifier rules over the messages of
+  the commits in the range instead of the tree, and reports the abbreviated
+  commit id and the rule. Run it over a branch before it is merged.
 - **Known leaked captures stay out.** The blob ids of every capture the
   2026-11-06 leak hunt found are listed in the script, so a revert or
   cherry-pick cannot bring one back.
@@ -563,7 +570,7 @@ and the result is stated in the merge message.
 |---|---|---|---|---|
 | Lint | actionlint, shellcheck, ruff | PR, push | 1 | Not started |
 | Secret scan | gitleaks | PR, push (full history once) | 1 | By hand, per work package |
-| Repo policy, docs sync, version consistency | `tools/policy-check.sh --require-private` | PR, push | 1 | **Exists** for identifiers, host paths, private IPs, flasher CDN/CSP/vendor/hashes, image metadata, leaked blobs, neutral defaults and internal docs. Docs sync and version consistency not yet |
+| Repo policy, docs sync, version consistency | `tools/policy-check.sh --require-private`; the gate itself by `tests/tools/test_policy_check.sh` (fixture repos, synthetic identifiers, bash 3.2 and 5) | PR, push | 1 | **Exists** for identifiers, host paths, private IPs, flasher CDN/CSP/vendor/hashes, image metadata, leaked blobs, neutral defaults and internal docs. Docs sync and version consistency not yet |
 | Licences and notices | `tools/policy-check.sh` (to extend) | PR, push | 1 | Not started |
 | Target compile and warnings baseline | arduino-cli | PR, push | 1 | By hand; the warnings baseline is compared by eye |
 | Size budgets | `xtensa-esp32s3-elf-size` | PR, push | 1 | Not started |
@@ -573,6 +580,7 @@ and the result is stated in the merge message.
 | Unit tests (64- and 32-bit), ASan + UBSan | `tests/host` (`minitest.h`) | PR, push | 2 | **Exists**, 64-bit only: 132 tests, 0 failed |
 | Coverage ≥ 80% per logic file | llvm-cov | PR, push | 2 | **Exists** as a report (lowest file 93.3%); the threshold is not enforced by the run |
 | OTA signer | `tests/tools/test_ota_sign.sh` | PR, push, release | 2 | **Exists** |
+| Release output guard | `tests/tools/test_release_out.sh` | PR, push, release | 2 | **Exists** |
 | Visual baselines, repaint budgets | harness in a pinned container | PR, push | 3 | Not started |
 | Static analysis with a baseline | cppcheck, clang-tidy | PR, push | 4 | Not started |
 | Console: CSP and XSS | Playwright (`tests/web/run.sh`) | PR, push | 4 | **Exists** |

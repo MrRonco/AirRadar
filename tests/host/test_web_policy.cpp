@@ -14,7 +14,7 @@ TEST(dangerous_routes_refused_without_password) {
 
 TEST(read_only_and_save_routes_unchanged) {
   const WebRoute allow[] = {WR_ROOT, WR_SAVE, WR_API_SELECT, WR_API_STATE,
-                            WR_API_CONFIG_GET, WR_API_CONFIG_POST, WR_SCREEN,
+                            WR_API_CONFIG_GET, WR_API_CONFIG_POST,
                             WR_METRICS, WR_STALLS, WR_NOT_FOUND};
   for (WebRoute r : allow) {
     CHECK_EQ(webRoutePolicy(r, false), WEB_ALLOW);
@@ -31,7 +31,7 @@ TEST(config_fields_that_move_the_device_or_its_login) {
       minitest::fail(__FILE__, __LINE__, std::string("allowed ") + f);
     CHECK_EQ(webFieldPolicy(f, true), WEB_ALLOW);
   }
-  const char* allow[] = {"lat", "lon", "rng", "feed", "lbl", "wxen", "units", "clk24",
+  const char* allow[] = {"lat", "lon", "rng", "lbl", "wxen", "units", "clk24",
                          "issen", "logoen", "mapen", "tz", "fcls", "faltlo", "falthi",
                          "watch"};
   for (const char* f : allow) CHECK_EQ(webFieldPolicy(f, false), WEB_ALLOW);
@@ -80,4 +80,37 @@ TEST(cross_site_top_level_navigation_still_opens_the_console) {
   CHECK(webFetchAllowed("cross-site", "navigate", "document", true));
   CHECK(webFetchAllowed("same-site", "navigate", "document", true));
   CHECK(!webFetchAllowed("cross-site", "navigate", nullptr, true));
+}
+
+// R2-S4, owner decision: the feeder URL makes the device fetch a URL of the
+// caller's choosing on a timer -- the /api/probe primitive, worse. Without a
+// password it is refused like Wi-Fi, network and MQTT. The touchscreen can
+// still set it.
+TEST(feeder_url_needs_a_password) {
+  CHECK_EQ(webFieldPolicy("feed", false), WEB_DENY_NO_PASSWORD);
+  CHECK_EQ(webFieldPolicy("FEED", false), WEB_DENY_NO_PASSWORD);
+  CHECK_EQ(webFieldPolicy("feed", true), WEB_ALLOW);
+}
+
+// R2-S6, owner decision: no home position to an unauthenticated client.
+TEST(home_privacy_without_password) {
+  const WebPrivacy open = webPrivacyFor(false);
+  CHECK(!open.homeCoords);
+  CHECK(!open.exactDistance);
+  CHECK(!open.bearing);
+  CHECK_EQ(webDistanceShown(23.04, open), 23.0);
+  CHECK_EQ(webDistanceShown(23.5, open), 24.0);
+  CHECK_EQ(webDistanceShown(0.4, open), 0.0);
+  CHECK(webDistanceShown(-1.0, open) == -1.0);      // "unknown" sentinel passes through
+  // The map around home cannot be redacted, so the mirror needs a password.
+  CHECK_EQ(webRoutePolicy(WR_SCREEN, false), WEB_DENY_NO_PASSWORD);
+  CHECK_EQ(webRoutePolicy(WR_SCREEN, true), WEB_ALLOW);
+}
+
+TEST(full_precision_once_a_password_is_set) {
+  const WebPrivacy p = webPrivacyFor(true);
+  CHECK(p.homeCoords);
+  CHECK(p.exactDistance);
+  CHECK(p.bearing);
+  CHECK_EQ(webDistanceShown(23.04, p), 23.04);
 }

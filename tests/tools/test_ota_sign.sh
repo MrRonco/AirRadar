@@ -71,5 +71,17 @@ expect_fail "refuses a missing key" \
 expect_fail "refuses in == out" \
   env AR_OTA_KEY="$T/a.pem" "$ROOT/tools/ota-sign.sh" "$T/fw.bin" "$T/fw.bin"
 
+# R2-S8: keygen must chmod only a directory it created. AR_OTA_KEY in an
+# existing shared directory used to tighten that directory to 0700.
+mkdir -p "$T/shared"; chmod 755 "$T/shared"
+AR_OTA_KEY="$T/shared/k.pem" "$ROOT/tools/ota-keygen.sh" >/dev/null 2>&1 || bad "keygen in a shared dir"
+mode=$(python3 -c 'import os,sys; print(format(os.stat(sys.argv[1]).st_mode & 0o777, "o"))' "$T/shared")
+[ "$mode" = "755" ] && ok "keygen leaves an existing directory's mode alone" ||
+  bad "keygen changed an existing directory to $mode"
+AR_OTA_KEY="$T/fresh/sub/k.pem" "$ROOT/tools/ota-keygen.sh" >/dev/null 2>&1 || bad "keygen in a new dir"
+mode=$(python3 -c 'import os,sys; print(format(os.stat(sys.argv[1]).st_mode & 0o777, "o"))' "$T/fresh/sub")
+[ "$mode" = "700" ] && ok "keygen makes a directory it creates 0700" ||
+  bad "keygen made its new directory $mode"
+
 [ $fails -eq 0 ] && echo "ota-sign: all checks passed" || echo "ota-sign: $fails check(s) failed"
 exit $((fails > 0))

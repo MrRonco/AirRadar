@@ -3,6 +3,7 @@
 // web_policy.cpp — see web_policy.h.
 #include "web_policy.h"
 #include <strings.h>
+#include <cmath>
 
 WebDecision webRoutePolicy(WebRoute r, bool passwordSet) {
   if (passwordSet) return WEB_ALLOW;
@@ -17,16 +18,21 @@ WebDecision webRoutePolicy(WebRoute r, bool passwordSet) {
     // may not (review S5), and /api/heapwalk dumps raw heap (S6).
     case WR_API_PROBE:
     case WR_HEAPWALK:
+    // R2-S6: the panel mirror shows the map around home. It cannot be
+    // redacted, so it is not served to an unauthenticated client.
+    case WR_SCREEN:
       return WEB_DENY_NO_PASSWORD;
     default:
       return WEB_ALLOW;
   }
 }
 
-// Fields that change where the device connects or who can log in. The rest of
-// /api/config is the same surface /save already exposes.
+// Fields that change where the device connects or who can log in. "feed"
+// joined in R2-S4 (owner decision): it makes the device fetch a URL of the
+// caller's choosing every few seconds, which is /api/probe on a timer.
 static const char* const kGuardedFields[] = {
     "ppass", "ssid", "pass", "nstat", "nip", "ngw", "nmask", "ndns", "mqtturi", "mqtten",
+    "feed",
 };
 
 WebDecision webFieldPolicy(const char* field, bool passwordSet) {
@@ -48,4 +54,13 @@ bool webFetchAllowed(const char* site, const char* mode, const char* dest, bool 
   if (eqi(site, "cross-site") || eqi(site, "same-site"))
     return isGet && eqi(mode, "navigate") && eqi(dest, "document");
   return false;                                 // a value no browser sends
+}
+
+WebPrivacy webPrivacyFor(bool passwordSet) {
+  return passwordSet ? WebPrivacy{true, true, true} : WebPrivacy{false, false, false};
+}
+
+double webDistanceShown(double km, const WebPrivacy& p) {
+  if (p.exactDistance || !std::isfinite(km)) return km;
+  return std::round(km);           // 1 km steps: three of them no longer pin a house
 }

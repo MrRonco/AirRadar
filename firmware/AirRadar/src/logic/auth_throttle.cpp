@@ -65,11 +65,14 @@ static AuthThrottle::Entry* slotFor(AuthThrottle* t, uint32_t ip, uint32_t now,
   return victim;                                     // null: every slot locked
 }
 
-void authThrottleFail(AuthThrottle* t, uint32_t ip, uint32_t nowMs, const AuthThrottleLimits& lim) {
+void authThrottleFail(AuthThrottle* t, uint32_t ip, uint32_t nowMs, const AuthThrottleLimits& lim,
+                      uint64_t cred) {
   if (!ip) return;
   AuthThrottle::Entry* e = slotFor(t, ip, nowMs, lim);
   if (!e) return;
   if (e->ip != ip) { memset(e, 0, sizeof(*e)); e->ip = ip; }
+  if (cred && e->fails && cred == e->lastCred) return;   // same guess again (R2-S7)
+  e->lastCred = cred;
   if (e->fails < 255) e->fails++;
   e->lastMs = nowMs;
   if (e->fails <= lim.freeFails) return;
@@ -83,4 +86,35 @@ void authThrottleFail(AuthThrottle* t, uint32_t ip, uint32_t nowMs, const AuthTh
 void authThrottleSuccess(AuthThrottle* t, uint32_t ip) {
   AuthThrottle::Entry* e = find(t, ip);
   if (e) memset(e, 0, sizeof(*e));
+}
+
+// FNV-1a 64 over the per-boot key and then the credential. Not a MAC; the
+// key only stops a guesser from choosing two guesses that collide, which
+// would make the second one free.
+uint64_t authCredHash(const char* s, size_t n, uint64_t key) {
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (int i = 0; i < 8; i++) {
+    h ^= (uint8_t)(key >> (8 * i));
+    h *= 0x100000001b3ull;
+  }
+  for (size_t i = 0; i < n; i++) {
+    h ^= (uint8_t)s[i];
+    h *= 0x100000001b3ull;
+  }
+  return h ? h : 1;
+}
+
+uint32_t authAddrKey(const uint8_t* b, size_t n) {
+  if (n == 4) {
+    uint32_t v;
+    memcpy(&v, b, 4);
+    return v;
+  }
+  if (n != 16) return 0;
+  uint32_t h = 2166136261u;                           // FNV-1a 32
+  for (size_t i = 0; i < n; i++) {
+    h ^= b[i];
+    h *= 16777619u;
+  }
+  return h ? h : 1;
 }

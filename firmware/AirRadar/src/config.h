@@ -286,6 +286,9 @@
 // A reset before that boots the previous image.
 #define AR_OTA_CONFIRM_SETTLE_MS   (15UL * 1000UL)
 #define AR_OTA_CONFIRM_TIMEOUT_MS  (120UL * 1000UL)
+// A failed mark-valid is retried this often until it succeeds (review R2-S9).
+// Each attempt is an otadata flash write, which shakes the panel (rule 22).
+#define AR_OTA_CONFIRM_RETRY_MS    (10UL * 1000UL)
 // Failed-login back-off (logic/auth_throttle.cpp, review S12), per client
 // address: free failures, then a lockout doubling per failure up to the cap.
 // Only attempts that carry credentials count. The touchscreen is never locked.
@@ -293,6 +296,21 @@
 #define AR_AUTH_LOCK_MS        (30UL * 1000UL)
 #define AR_AUTH_LOCK_MAX_MS    (15UL * 60UL * 1000UL)
 #define AR_AUTH_FORGET_MS      (15UL * 60UL * 1000UL)
+// Unauthenticated settings writes (logic/write_limit.cpp, review R2-S3): any
+// two at least this far apart, and two home moves (map + weather refetch, a
+// 750 KB flash write) at least a minute apart. Never applied once a password
+// exists, since every request is then authenticated.
+#define AR_WEB_WRITE_GAP_MS     (3UL * 1000UL)
+#define AR_WEB_HOME_MOVE_GAP_MS (60UL * 1000UL)
+// Response writes (svc/web_gate.cpp, logic/send_budget.cpp, review R2-S2): one
+// response may hold loop() this long, from its first byte, however slowly the
+// client reads; then it is cut off and the socket closed. The largest ordinary
+// response, the console page, needs a few ms on a LAN. /screen.bmp (1.15 MB,
+// password only) gets its own, longer budget. The slice is the longest single
+// wait for send-buffer space, and so the overrun past either budget.
+#define AR_WEB_SEND_BUDGET_MS   1500
+#define AR_WEB_BMP_BUDGET_MS    (10UL * 1000UL)
+#define AR_WEB_SEND_SLICE_MS      20
 
 // --- security review 2026-11 (WP-B) ---
 // Largest airline logo PNG we will hand to the decoder. The pack ships 90x90;

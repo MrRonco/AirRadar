@@ -2,6 +2,8 @@
 // /api/config and the form handlers share (CLAUDE.md rule 30, review C5/S10).
 #include "minitest.h"
 #include "logic/validate.h"
+#include <string.h>
+#include <string>
 
 static bool dbl(const char* s, double* v = nullptr) {
   double tmp = 0;
@@ -216,4 +218,85 @@ TEST(static_ip_form) {
   for (StaticIpResult r : {STATIC_IP_BAD_ADDR, STATIC_IP_BAD_MASK, STATIC_IP_BAD_GW,
                            STATIC_IP_BAD_DNS, STATIC_IP_BAD_FORMAT})
     CHECK(strlen(staticIpResultText(r)) > 0);
+}
+
+// R2-S5: credentials in the feeder URL are never echoed, and the redacted
+// echo coming back is not a change (rule 14).
+TEST(feed_url_redaction) {
+  char out[AR_URL_MAX + 1];
+  httpUrlRedact("http://u:p@feeder.example:8080/data/aircraft.json", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("http://feeder.example:8080/data/aircraft.json"));
+  httpUrlRedact("https://user@h/x", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("https://h/x"));
+  httpUrlRedact("http://u:p@ss@h:1/x", out, sizeof(out));         // '@' in the password
+  CHECK_EQ(std::string(out), std::string("http://h:1/x"));
+  httpUrlRedact("http://h/x?to=a@b", out, sizeof(out));           // '@' after the host is not userinfo
+  CHECK_EQ(std::string(out), std::string("http://h/x?to=a@b"));
+  httpUrlRedact("http://h:8080", out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string("http://h:8080"));
+  httpUrlRedact("http://u:p@h", out, sizeof(out));               // no path at all
+  CHECK_EQ(std::string(out), std::string("http://h"));
+  httpUrlRedact(nullptr, out, sizeof(out));
+  CHECK_EQ(std::string(out), std::string(""));
+  char tiny[10];
+  httpUrlRedact("http://u:p@feeder.example/x", tiny, sizeof(tiny));
+  CHECK_EQ(strlen(tiny), (size_t)9);                             // truncates, terminates
+  CHECK(!strstr(tiny, "u:p"));
+}
+
+TEST(feed_url_decision_keeps_credentials) {
+  const char* stored = "http://u:p@feeder.example:8080/data/aircraft.json";
+  CHECK_EQ(feedUrlDecide(stored, "http://feeder.example:8080/data/aircraft.json"), FEED_URL_KEEP);
+  CHECK_EQ(feedUrlDecide(stored, " http://feeder.example:8080/data/aircraft.json "), FEED_URL_KEEP);
+  CHECK_EQ(feedUrlDecide(stored, stored), FEED_URL_KEEP);
+  CHECK_EQ(feedUrlDecide(stored, "http://other:8080/data/aircraft.json"), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecide(stored, "http://x:y@feeder.example:8080/data/aircraft.json"), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecide(stored, ""), FEED_URL_INVALID);
+  CHECK_EQ(feedUrlDecide(stored, "ftp://h"), FEED_URL_INVALID);
+  CHECK_EQ(feedUrlDecide("http://h/a", "http://h/a"), FEED_URL_KEEP);
+  CHECK_EQ(feedUrlDecide(nullptr, "http://h/a"), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecide(stored, nullptr), FEED_URL_INVALID);
+}
+
+// --- review R2-S11: the touchscreen path ------------------------------------
+TEST(panel_feeder_entry_is_normalised_and_checked) {
+  char out[AR_URL_MAX + 1];
+  CHECK(feedUrlFromPanel("192.0.2.5:8080/data/aircraft.json", out, sizeof(out)));
+  CHECK(!strcmp(out, "http://192.0.2.5:8080/data/aircraft.json"));
+  CHECK(feedUrlFromPanel("  https://feeder.example/data/aircraft.json \n", out, sizeof(out)));
+  CHECK(!strcmp(out, "https://feeder.example/data/aircraft.json"));
+  CHECK(!feedUrlFromPanel("", out, sizeof(out)));
+  CHECK(!strcmp(out, ""));
+  CHECK(!feedUrlFromPanel("   ", out, sizeof(out)));
+  CHECK(!feedUrlFromPanel("http://", out, sizeof(out)));
+  CHECK(!feedUrlFromPanel("http://feeder example/", out, sizeof(out)));
+  CHECK(!feedUrlFromPanel(nullptr, out, sizeof(out)));
+}
+
+// The reviewer's case: longer than the feeder job's buffer, stored, then cut.
+TEST(panel_feeder_entry_respects_the_length_cap) {
+  char out[AR_URL_MAX + 1];
+  std::string host(AR_URL_MAX - 7, 'a');          // exactly AR_URL_MAX with "http://"
+  CHECK(feedUrlFromPanel(host.c_str(), out, sizeof(out)));
+  CHECK_EQ(strlen(out), (size_t)AR_URL_MAX);
+  host += "a";
+  CHECK(!feedUrlFromPanel(host.c_str(), out, sizeof(out)));
+  std::string longUrl = "http://" + std::string(200, 'b');
+  CHECK(!feedUrlFromPanel(longUrl.c_str(), out, sizeof(out)));
+  char tiny[8];
+  CHECK(!feedUrlFromPanel("feeder.example", tiny, sizeof(tiny)));   // never overruns `out`
+  CHECK(!strcmp(tiny, ""));
+}
+
+TEST(panel_mqtt_entry_clears_sets_or_refuses) {
+  CHECK_EQ(mqttUriDecidePanel(""), MQTT_URI_CLEAR);
+  CHECK_EQ(mqttUriDecidePanel("  "), MQTT_URI_CLEAR);
+  CHECK_EQ(mqttUriDecidePanel("-"), MQTT_URI_CLEAR);
+  CHECK_EQ(mqttUriDecidePanel(nullptr), MQTT_URI_CLEAR);
+  CHECK_EQ(mqttUriDecidePanel("mqtt://192.0.2.9:1883"), MQTT_URI_SET);
+  CHECK_EQ(mqttUriDecidePanel(" mqtt://u:p@broker.example "), MQTT_URI_SET);
+  CHECK_EQ(mqttUriDecidePanel("http://broker.example"), MQTT_URI_INVALID);
+  CHECK_EQ(mqttUriDecidePanel("mqtt://broker example"), MQTT_URI_INVALID);
+  const std::string longUri = "mqtt://" + std::string(200, 'c');
+  CHECK_EQ(mqttUriDecidePanel(longUri.c_str()), MQTT_URI_INVALID);
 }

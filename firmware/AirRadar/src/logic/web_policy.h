@@ -34,3 +34,20 @@ bool webUpdateShouldReboot(bool began, bool committed);
 // document, which is how a link to the console opens it. Any of the three
 // values may be null or empty when absent.
 bool webFetchAllowed(const char* site, const char* mode, const char* dest, bool isGet);
+
+// Home privacy (review R2-S6, owner decision 2026-11-07). While no password
+// is set nobody is authenticated, and every LAN client could read the home
+// position: outright as lat/lon, by trilateration from per-aircraft
+// distances and the nearest aircraft's bearing, or as the map in
+// /screen.bmp. Without a password the web serves no home lat/lon, distances
+// rounded to whole km and no bearing, and /screen.bmp is refused
+// (webRoutePolicy). With a password every route needs it, so whoever gets
+// this far has supplied it and sees full precision. MQTT is not the web and
+// is unaffected.
+struct WebPrivacy {
+  bool homeCoords;      // home lat/lon in JSON and in the console form
+  bool exactDistance;   // false: dist_km rounded to whole kilometres
+  bool bearing;         // nearest-aircraft bearing from home
+};
+WebPrivacy webPrivacyFor(bool passwordSet);
+double webDistanceShown(double km, const WebPrivacy& p);

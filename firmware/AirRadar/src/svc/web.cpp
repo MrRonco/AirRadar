@@ -38,6 +38,7 @@
 #include "../logic/auth_throttle.h"
 #include "../logic/validate.h"
 #include "../logic/web_headers.h"
+#include "../logic/write_limit.h"
 #include "../logic/web_policy.h"
 
 // Requests are parsed only once they have fully arrived (web_gate.h, S4).
@@ -90,6 +91,9 @@ static bool hostAllowed(const String& raw) {
 // could guess the password as fast as the server answered -- and the
 // password is what stands in front of /update.
 static AuthThrottle s_authThrottle;
+// Keys authCredHash, so a guesser cannot pick two guesses that hash alike and
+// get the second one free (R2-S7). Fresh each boot.
+static uint64_t s_credKey = 0;
 static const AuthThrottleLimits kAuthLimits = {AR_AUTH_FREE_FAILS, AR_AUTH_LOCK_MS,
                                                AR_AUTH_LOCK_MAX_MS, AR_AUTH_FORGET_MS};
 static const char kTooManyMsg[] =
@@ -97,7 +101,7 @@ static const char kTooManyMsg[] =
     "settings are never locked.";
 
 static bool checkPassword() {
-  const uint32_t ip = (uint32_t)server.client().remoteIP();
+  const uint32_t ip = GatedWebServer::clientKey(server.client().remoteIP());
   const uint32_t now = millis();
   uint32_t retry = 0;
   // Checked BEFORE the credentials: a lockout that a correct guess could
@@ -112,8 +116,12 @@ static bool checkPassword() {
     return true;
   }
   // A browser's first request carries no credentials; only a wrong guess counts.
+  // A repeat of the same wrong value (a stale tab polling after a password
+  // change) is one guess, not one per poll (R2-S7).
   if (server.hasHeader("Authorization")) {
-    authThrottleFail(&s_authThrottle, ip, now, kAuthLimits);
+    const String a = server.header("Authorization");
+    authThrottleFail(&s_authThrottle, ip, now, kAuthLimits,
+                     authCredHash(a.c_str(), a.length(), s_credKey));
     Serial.printf("[web] failed login from %s\n", server.client().remoteIP().toString().c_str());
   }
   server.requestAuthentication();
@@ -185,13 +193,24 @@ static void sendSecurityHeaders() {
     server.sendHeader(kWebSecurityHeaders[i].name, kWebSecurityHeaders[i].value);
 }
 
+static const char kNoPassScreenMsg[] =
+    "Refused: the panel mirror shows the map around your home, so it needs a "
+    "Web & API password. Set one on the panel (Settings > Web & API password).";
+
 static bool guard(WebRoute r) {
   sendSecurityHeaders();
   if (!authed()) return false;
   if (webRoutePolicy(r, passwordSet()) == WEB_ALLOW) return true;
   Serial.printf("[web] refused without a password: %s\n", server.uri().c_str());
-  server.send(403, "text/plain", kNoPassMsg);
+  server.send(403, "text/plain", r == WR_SCREEN ? kNoPassScreenMsg : kNoPassMsg);
   return false;
+}
+
+// The feeder URL as any web page or API may show it: never its user:pass.
+static String feedUrlShown() {
+  char red[AR_URL_MAX + 1];
+  httpUrlRedact(g_set.feedUrl.c_str(), red, sizeof(red));
+  return String(red);
 }
 
 static void redirectHome() {
@@ -435,23 +454,40 @@ static void htmlAppendLive(String& h) {
          "<tbody id=tb><tr><td colspan=7 class=n>loading&hellip;</td></tr></tbody></table></div></div>"
          "<div class=b><p class=t>Panel mirror</p>"
          "<img class='mir hid' id=mir alt='live panel'>"
-         "<p class=n id=mirh>Not loaded. The panel is only mirrored on demand.</p>"
-         "<button type=button id=mirb>Refresh</button>"
-         "<p class=n>Manual only &mdash; 1.1&nbsp;MB and it blocks the panel for ~2&nbsp;s.</p>"
-         "</div></div>");
+         "<p class=n id=mirh>Not loaded. The panel is only mirrored on demand.</p>");
+  // R2-S6: the mirror shows the map around home, so it needs a password.
+  if (passwordSet())
+    h += F("<button type=button id=mirb>Refresh</button>"
+           "<p class=n>Manual only &mdash; 1.1&nbsp;MB and it blocks the panel for ~2&nbsp;s.</p>");
+  else
+    h += F("<p class=n>The mirror shows the map around your home, so it needs a Web &amp; "
+           "API password. Set one on the panel.</p>");
+  h += F("</div></div>");
 }
 
 static void htmlAppendSettings(String& h) {
   h += F("<div class='g c3'>"
          "<div class=b><p class=t>Radar &amp; feed</p><form method=post action=/save>"
          "<label>Latitude</label><input name=lat value='");
-  h += String(g_set.homeLat, 6);
-  h += F("' type=number step=any min=-90 max=90 inputmode=decimal>"
-         "<label>Longitude</label><input name=lon type=number step=any "
+  // R2-S6: without a password the form does not reveal home either. Blank
+  // fields are a "keep" in /save, so saving the rest of the form is safe.
+  const bool showHome = webPrivacyFor(passwordSet()).homeCoords;
+  if (showHome) h += String(g_set.homeLat, 6);
+  h += F("' type=number step=any min=-90 max=90 inputmode=decimal");
+  if (!showHome) h += F(" placeholder='hidden until a password is set'");
+  h += F("><label>Longitude</label><input name=lon type=number step=any "
          "min=-180 max=180 inputmode=decimal value='");
-  h += String(g_set.homeLon, 6);
-  h += F("'><label>Feeder URL</label><input name=feed value='");
-  h += htmlEscape(g_set.feedUrl);
+  if (showHome) h += String(g_set.homeLon, 6);
+  h += F("'");
+  if (!showHome) h += F(" placeholder='hidden until a password is set'");
+  // R2-S4: without a password the feeder URL is read-only here. A disabled
+  // field is not submitted, so saving the rest of the form keeps it.
+  h += F("><label>Feeder URL");
+  if (!passwordSet()) h += F(" (set a password on the panel to change it)");
+  h += F("</label><input name=feed");
+  if (!passwordSet()) h += F(" disabled");
+  h += F(" value='");
+  h += htmlEscape(feedUrlShown());
   h += F("'><label>Target labels</label><select name=lbl><option value=1");
   if (g_set.showLabels) h += F(" selected");
   h += F(">On</option><option value=0");
@@ -690,19 +726,44 @@ static void handleRoot() {
 // redirected with no error and no confirmation. Reject rather than ignore, and
 // check the STRING before trusting the conversion. The check itself lives in
 // logic/validate.cpp so /api/config cannot drift from it again (review C5).
+// R2-S3: unauthenticated settings writes are spaced out, and home moves (a
+// map and weather refetch plus a 750 KB flash write) a minute apart. Returns
+// false after answering 429.
+static WriteLimiter s_writeLimit;
+static const WriteLimitCfg kWriteLimit = {AR_WEB_WRITE_GAP_MS, AR_WEB_HOME_MOVE_GAP_MS};
+
+static bool writeAllowed(bool movesHome) {
+  uint32_t retry = 0;
+  if (writeLimitAllow(&s_writeLimit, millis(), passwordSet(), movesHome, kWriteLimit, &retry))
+    return true;
+  server.sendHeader("Retry-After", String(retry));
+  server.send(429, "text/plain",
+              movesHome ? "Home was moved less than a minute ago - wait and retry, or set "
+                          "a Web & API password on the panel."
+                        : "Settings were changed seconds ago - wait and retry.");
+  return false;
+}
+
+static void noteWrite(bool movesHome) {
+  writeLimitNote(&s_writeLimit, millis(), passwordSet(), movesHome);
+}
+
 static void handleSave() {
   if (!guard(WR_SAVE)) return;
   double lat = g_set.homeLat, lon = g_set.homeLon;
-  bool locCh = false;
+  bool locCh = false, feedSet = false;
 
-  if (server.hasArg("lat")) {
+  // A blank coordinate is a keep: the console leaves both blank while no
+  // password is set (R2-S6), and rejecting them would block every save.
+  const auto blank = [](const String& v) { String t = v; t.trim(); return t.length() == 0; };
+  if (server.hasArg("lat") && !blank(server.arg("lat"))) {
     if (!parseLat(server.arg("lat").c_str(), &lat)) {
       server.send(400, "text/plain", "Latitude must be a number between -90 and 90");
       return;
     }
     locCh |= (lat != g_set.homeLat);
   }
-  if (server.hasArg("lon")) {
+  if (server.hasArg("lon") && !blank(server.arg("lon"))) {
     if (!parseLon(server.arg("lon").c_str(), &lon)) {
       server.send(400, "text/plain", "Longitude must be a number between -180 and 180");
       return;
@@ -712,14 +773,32 @@ static void handleSave() {
   if (server.hasArg("feed")) {
     String v = server.arg("feed");
     v.trim();
-    if (!httpUrlValid(v.c_str())) {
+    // The form shows the URL without its user:pass, so that echo coming back
+    // is not a change (rule 14, R2-S5).
+    const FeedUrlAction act = feedUrlDecide(g_set.feedUrl.c_str(), v.c_str());
+    if (act == FEED_URL_INVALID) {
       // Silently discarding this was worse than rejecting it: the field
       // reverted on reload and the owner concluded Save was broken.
       server.send(400, "text/plain",
                   "Feeder URL must start with http:// or https:// (max " AR_STR(AR_URL_MAX) " chars)");
       return;
     }
-    if (v != g_set.feedUrl) { g_set.feedUrl = v; g_prefs.putString("feed", v); locCh = true; }
+    // R2-S4: a CHANGE needs a password; the unchanged echo does not. Refused
+    // before anything in this request is applied.
+    if (act == FEED_URL_SET && webFieldPolicy("feed", passwordSet()) != WEB_ALLOW) {
+      server.send(403, "text/plain", kNoPassMsg);
+      return;
+    }
+    feedSet = (act == FEED_URL_SET);
+  }
+  // Everything is validated; nothing has been applied yet.
+  if (!writeAllowed(locCh)) return;
+  noteWrite(locCh);
+  if (feedSet) {
+    g_set.feedUrl = server.arg("feed");
+    g_set.feedUrl.trim();
+    g_prefs.putString("feed", g_set.feedUrl);
+    locCh = true;
   }
   g_set.homeLat = lat;
   g_set.homeLon = lon;
@@ -865,7 +944,7 @@ static void handleIntegrations() {
 // ============================================================
 //  JSON API
 // ============================================================
-static void jsonFillFlight(JsonObject o, const Track& t) {
+static void jsonFillFlight(JsonObject o, const Track& t, const WebPrivacy& pv) {
   o["hex"] = t.hex;
   o["flight"] = t.flight;
   o["reg"] = t.reg;
@@ -881,7 +960,7 @@ static void jsonFillFlight(JsonObject o, const Track& t) {
   o["mil"] = t.mil;
   o["origin"] = t.origin;
   o["dest"] = t.dest;
-  o["dist_km"] = haversineKm(g_set.homeLat, g_set.homeLon, t.lat, t.lon);
+  o["dist_km"] = webDistanceShown(haversineKm(g_set.homeLat, g_set.homeLon, t.lat, t.lon), pv);
 }
 
 static void handleApiState() {
@@ -896,8 +975,12 @@ static void handleApiState() {
   doc["coasting"] = tracksCoastingCount(millis());
   doc["in_range_total"] = g_inRangeTotal;   // before the AR_MAX_TRACKS cap
   doc["msg_rate"] = g_feedMsgRate;
-  doc["lat"] = g_set.homeLat;
-  doc["lon"] = g_set.homeLon;
+  // R2-S6: no home position to an unauthenticated client (webPrivacyFor).
+  const WebPrivacy pv = webPrivacyFor(passwordSet());
+  if (pv.homeCoords) {
+    doc["lat"] = g_set.homeLat;
+    doc["lon"] = g_set.homeLon;
+  }
   doc["range_km"] = g_set.rangeKm;
   WeatherState wx; IssState iss;                 // copy under the data mutex
   portENTER_CRITICAL(&g_dataMux);
@@ -919,14 +1002,16 @@ static void handleApiState() {
     JsonObject jn = doc.createNestedObject("nearest");
     jn["hex"] = near->hex;
     jn["flight"] = near->flight;
-    jn["dist_km"] = haversineKm(g_set.homeLat, g_set.homeLon, near->lat, near->lon);
-    jn["bearing_deg"] = bearingTo(g_set.homeLat, g_set.homeLon, near->lat, near->lon);
+    jn["dist_km"] =
+        webDistanceShown(haversineKm(g_set.homeLat, g_set.homeLon, near->lat, near->lon), pv);
+    if (pv.bearing)
+      jn["bearing_deg"] = bearingTo(g_set.homeLat, g_set.homeLon, near->lat, near->lon);
   }
   Track* sel = tracksSelected();
-  if (sel) jsonFillFlight(doc.createNestedObject("selected"), *sel);
+  if (sel) jsonFillFlight(doc.createNestedObject("selected"), *sel, pv);
   JsonArray fl = doc.createNestedArray("flights");
   for (int i = 0; i < g_orderN; i++)
-    jsonFillFlight(fl.createNestedObject(), g_tracks[g_orderIdx[i]]);
+    jsonFillFlight(fl.createNestedObject(), g_tracks[g_orderIdx[i]], pv);
   String out;
   out.reserve(kStateOutReserve);
   serializeJson(doc, out);
@@ -938,11 +1023,13 @@ static void handleApiConfigGet() {
   DynamicJsonDocument doc(kCfgDocBytes);
   doc["version"] = AR_VERSION;
   doc["ssid"] = g_set.wifiSsid;                  // pass intentionally omitted
-  doc["lat"] = g_set.homeLat;
-  doc["lon"] = g_set.homeLon;
+  if (webPrivacyFor(passwordSet()).homeCoords) { // R2-S6
+    doc["lat"] = g_set.homeLat;
+    doc["lon"] = g_set.homeLon;
+  }
   doc["rng"] = g_set.rangeKm;
   doc["lbl"] = g_set.showLabels;
-  doc["feed"] = g_set.feedUrl;
+  doc["feed"] = feedUrlShown();                  // user:pass stripped (R2-S5)
   doc["tz"] = g_set.tz;
   doc["tz_name"] = tzNameOf(g_set.tz.c_str());
   doc["nstat"] = g_set.netStatic;
@@ -992,8 +1079,7 @@ static bool apiCfgValidate(String& err) {
     err = "lon must be a number between -180 and 180"; return false;
   }
   if (server.hasArg("feed")) {
-    String v = server.arg("feed"); v.trim();
-    if (!httpUrlValid(v.c_str())) {
+    if (feedUrlDecide(g_set.feedUrl.c_str(), server.arg("feed").c_str()) == FEED_URL_INVALID) {
       err = "feed must be an http(s):// URL of at most " AR_STR(AR_URL_MAX) " chars"; return false;
     }
   }
@@ -1040,8 +1126,9 @@ static void apiCfgApply() {
   if (server.hasArg("lat")) { parseLat(server.arg("lat").c_str(), &g_set.homeLat); loc = true; }
   if (server.hasArg("lon")) { parseLon(server.arg("lon").c_str(), &g_set.homeLon); loc = true; }
   if (server.hasArg("rng")) { g_set.rangeKm = (int)argIntV("rng"); loc = true; }
-  if (server.hasArg("feed")) {
-    String v = server.arg("feed"); v.trim();
+  if (server.hasArg("feed") &&
+      feedUrlDecide(g_set.feedUrl.c_str(), server.arg("feed").c_str()) == FEED_URL_SET) {
+    String v = server.arg("feed"); v.trim();   // redacted echo = KEEP (rule 14)
     g_set.feedUrl = v;
     g_prefs.putString("feed", g_set.feedUrl);
     feedCh = true;
@@ -1090,6 +1177,11 @@ static void handleApiConfigPost() {
   // exposes, but nothing that moves the device or its login (S1).
   for (int i = 0; i < server.args(); i++) {
     const String k = server.argName(i);
+    // The redacted feed GET served, posted back unchanged, is not a change
+    // (rule 14): a read-modify-write client must still work without a password.
+    if (k.equalsIgnoreCase("feed") &&
+        feedUrlDecide(g_set.feedUrl.c_str(), server.arg(i).c_str()) == FEED_URL_KEEP)
+      continue;
     if (webFieldPolicy(k.c_str(), passwordSet()) != WEB_ALLOW) {
       server.send(403, "application/json",
                   String(F("{\"ok\":false,\"err\":\"")) + k +
@@ -1104,6 +1196,10 @@ static void handleApiConfigPost() {
                 String(F("{\"ok\":false,\"err\":\"")) + err + F("\"}"));
     return;
   }
+  // R2-S3. lat, lon and rng are what make apiCfgApply() refetch the map.
+  const bool moves = server.hasArg("lat") || server.hasArg("lon") || server.hasArg("rng");
+  if (!writeAllowed(moves)) return;
+  noteWrite(moves);
   apiCfgApply();
   server.send(200, "application/json", F("{\"ok\":true}"));
 }
@@ -1138,16 +1234,14 @@ static void handleScreenBmp() {
   uint8_t hdr[kBmpHeaderBytes];
   buildBmpHeader(hdr, imgBytes);
   server.setContentLength(kBmpHeaderBytes + imgBytes);
+  // 1.15 MB does not fit the ordinary response budget, so it gets its own --
+  // still a bound: a client that stops reading is cut off at it (R2-S2).
+  server.setResponseBudget(AR_WEB_BMP_BUDGET_MS);
   server.send(200, "image/bmp", "");
-  WiFiClient c = server.client();
-  c.write(hdr, kBmpHeaderBytes);
+  if (server.writeBudgeted(hdr, kBmpHeaderBytes) != (size_t)kBmpHeaderBytes) return;
   uint16_t row[SCR_W];
   uint8_t rowbuf[kBmpRowBytes];
   for (int y = SCR_H - 1; y >= 0; y--) {       // BMP rows run bottom-up
-    if (!c.connected()) {
-      Serial.println("[web] screen.bmp client dropped - aborting");
-      return;
-    }
     halReadRect(0, y, SCR_W, 1, row);
     for (int x = 0; x < SCR_W; x++) {
       uint16_t px = row[x];
@@ -1158,10 +1252,10 @@ static void handleScreenBmp() {
       rowbuf[x * 3 + 1] = (uint8_t)((g6 << 2) | (g6 >> 4));
       rowbuf[x * 3 + 2] = (uint8_t)((r5 << 3) | (r5 >> 2));
     }
-    // A client that stops reading must not hold loop() for 480 rows of the
-    // socket's write timeout (review C14): a short write ends the stream.
-    if (c.write(rowbuf, kBmpRowBytes) != (size_t)kBmpRowBytes) {
-      Serial.println("[web] screen.bmp client stalled - aborting");
+    // A short write means the budget is spent or the client went away; the
+    // socket is already closed (review C14, R2-S2).
+    if (server.writeBudgeted(rowbuf, kBmpRowBytes) != (size_t)kBmpRowBytes) {
+      Serial.println("[web] screen.bmp cut off");
       return;
     }
   }
@@ -1360,56 +1454,39 @@ static void handleMetrics() {
 // ============================================================
 //  /update — signed OTA firmware upload (svc/ota.cpp, app slot)
 // ============================================================
-// Which request began the update. handleUpdateDone must only reboot for an
-// image committed in ITS OWN request: an empty-body POST used to reboot
-// unconditionally (Update.hasError() is false when nothing ever began), and a
-// stale "committed" left by an earlier request whose multipart tail failed to
-// parse must not be picked up by the next one.
-static bool      s_otaBegan = false, s_otaCommitted = false;
-static IPAddress s_otaPeer;
-static uint16_t  s_otaPeerPort = 0;
-
-static bool otaSameRequest() {
-  WiFiClient& c = server.client();
-  return c.remoteIP() == s_otaPeer && c.remotePort() == s_otaPeerPort;
-}
-
+// R2-S1. One request, one file part, one commit -- and the commit happens
+// HERE, in the done handler, after the parse completed: never at a part's
+// END. Committing at END let a second part rewrite the slot that the first
+// part had just selected for boot. logic/ota_upload.cpp holds the state;
+// the server's request serial ties every callback to its own request.
 static void handleUpdateUpload() {
   HTTPUpload& up = server.upload();
+  const uint32_t serial = server.requestSerial();
   if (up.status == UPLOAD_FILE_START) {
-    s_otaBegan = s_otaCommitted = false;
-    s_otaPeer = server.client().remoteIP();
-    s_otaPeerPort = server.client().remotePort();
     // The refusal is sent from INSIDE the multipart parse, then the socket is
     // closed so the parser stops reading: otherwise an unauthorised client
     // still streams megabytes through loop() before anyone says no.
     if (!guard(WR_UPDATE)) { server.client().stop(); return; }
-    Serial.printf("[web] OTA start: %s\n", up.filename.c_str());
-    if (!otaUploadBegin()) return;
-    s_otaBegan = true;
-  } else if (!s_otaBegan || !otaSameRequest()) {
-    return;                       // nothing began in this request: write nothing
+    Serial.printf("[web] OTA part start: %s\n", up.filename.c_str());
+    if (!otaUploadPartStart(serial)) {
+      server.send(400, "text/plain", String(F("Update refused: ")) + otaUploadError());
+      server.client().stop();
+    }
   } else if (up.status == UPLOAD_FILE_WRITE) {
-    otaUploadWrite(up.buf, up.currentSize);     // a failure is latched; End reports it
+    otaUploadPartWrite(serial, up.buf, up.currentSize);   // failures latch; Finish reports
   } else if (up.status == UPLOAD_FILE_END) {
-    s_otaCommitted = otaUploadEnd();            // verifies the signature, then commits
-    if (s_otaCommitted)
-      Serial.printf("[web] OTA done: %u bytes\n", (unsigned)up.totalSize);
+    otaUploadPartEnd(serial);                             // frames + verifies, never commits
   } else if (up.status == UPLOAD_FILE_ABORTED) {
-    otaUploadAbort();
-    s_otaBegan = false;
+    otaUploadPartAborted(serial);
     Serial.println("[web] OTA aborted by client");
   }
 }
 
 static void handleUpdateDone() {
   if (!guard(WR_UPDATE)) return;
-  const bool mine = otaSameRequest();
-  const bool reboot = mine && webUpdateShouldReboot(s_otaBegan, s_otaCommitted);
-  const bool began = mine && s_otaBegan;
-  s_otaBegan = s_otaCommitted = false;
-  if (!reboot) {
-    if (!began) {
+  const OtaReqResult r = otaUploadFinish(server.requestSerial());
+  if (!webUpdateShouldReboot(r != OTA_REQ_NONE, r == OTA_REQ_COMMITTED)) {
+    if (r == OTA_REQ_NONE) {
       server.send(400, "text/plain", "No firmware received - nothing was changed.");
     } else {
       server.send(500, "text/plain",
@@ -1470,13 +1547,15 @@ static int uploadPreAuth(uint32_t ip, const char* auth, size_t len) {
     authThrottleSuccess(&s_authThrottle, ip);
     return 0;
   }
-  if (len) authThrottleFail(&s_authThrottle, ip, now, kAuthLimits);
+  if (len) authThrottleFail(&s_authThrottle, ip, now, kAuthLimits, authCredHash(auth, len, s_credKey));
   return 401;
 }
 
 void webBegin() {
   if (s_serverUp) return;
   authThrottleInit(&s_authThrottle);
+  s_credKey = ((uint64_t)esp_random() << 32) | esp_random();
+  writeLimitInit(&s_writeLimit);
   server.setUploadAuth(uploadPreAuth);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);
