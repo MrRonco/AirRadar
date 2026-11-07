@@ -26,6 +26,70 @@ could not know (nearest-40 selection, `OF n` disclosure, `LIVE` on a departed
 pin), gained an approach readout and one hour of traffic history, and the
 console became usable on a phone.
 
+**v7.3.0** — the security review, and every HIGH and MEDIUM firmware and
+flasher finding it returned. The console refuses firmware, Wi-Fi, network,
+MQTT and password changes until a password is set on the touchscreen, and the
+panel shows a banner until then. Passwords are 8–64 characters, logins back
+off, upstream strings are escaped, the console runs under a nonce CSP, and
+`/api/probe` is POST-only. A slow client can no longer hold the loop, and
+`/api/heapwalk` is a bench-only build. OTA images are signed, and rollback
+works. Every PNG is validated before decode. The feed is streamed per
+aircraft, and the cloud fallback is used only when the feeder is unreachable.
+Every upstream body has a deadline, and caches prove what they hold. The
+README images are synthetic. ESP Web Tools is vendored with a CSP and hashes.
+Release builds carry no host paths and are signed by script. A repo-policy
+check holds all of it. See [`HISTORY.md`](HISTORY.md).
+
+## Open from the v7.3.0 review
+
+Decisions and residues the release ships with. Each is known and written
+down; none blocks the release.
+
+- **A base map source.** CARTO's raster basemaps now need an API key, and
+  keyless requests get an "API KEY REQUIRED" placeholder tile. v7.3.0 refuses
+  it and never caches it, so every panel currently draws its scope with no map
+  (`airradar_map_status{reason="provider_placeholder"}`), including devices
+  upgraded from v7.2.6, whose old caches fail the new integrity check. The
+  options are a key stored in NVS, another keyless provider, or no map. **Owner
+  decision pending.** `firmware/tools/tintpreview.py` and the harness's `--map`
+  path are blocked on the same answer.
+- **History rewrite.** Real captures and personal values remain in old commits.
+  The `git filter-repo` plan, its verification and the GitHub purge request are
+  written up. It runs only after v7.3.0 has merged and soaked, and only with the
+  owner's OK. It changes every commit SHA.
+- **The WebServer slow-client mitigation leaves a residue.** `GatedWebServer`
+  bounds what an *unauthenticated* client can cost, but the stock server is still
+  underneath:
+  - an authenticated `/update` streams through `loop()`, so the panel stalls for
+    the length of the upload;
+  - a client that stops reading a large response (`/screen.bmp`, the console)
+    can hold a write for about 10 s, with no password needed;
+  - four connections can fill the gate's slots and deny the console, though not
+    the panel;
+  - a request head longer than one TCP segment is refused with 431.
+
+  A full fix means replacing the server.
+- **HTTPClient's header phase has no overall deadline.** Every body read has
+  one, but `handleHeaderResponse` restarts its timer on each header line, so an
+  upstream that sends a header line every few seconds is unbounded. It needs a
+  library change or a replacement client.
+- **A 404 route is cached with no expiry.** A callsign adsbdb did not know is
+  stored as an empty route and not asked again for as long as the record is
+  kept, across reboots.
+  A TTL needs a field in the 48-byte record.
+- **A corrupted cache partition needs a manual erase.** The partition is
+  formatted only when it is fully erased (CLAUDE.md rule 38), so one damaged
+  by, say, a power cut during its first format stays unmounted, with the caches
+  off and everything else working, until it is erased with esptool
+  (`firmware/BUILD.md` §E). A console "format cache" action with an explicit
+  confirmation would remove the need for a cable.
+- **The open console still allows some things without a password.** These are
+  the owner's design, and the review's remaining gaps:
+  - the feeder URL can be changed through `/save`, which chooses where the
+    device fetches from;
+  - `/api/state` and `GET /api/config` show the home coordinates, and
+    `GET /api/config` the feeder URL, including any credentials in it.
+
 ## Still parked
 
 - **Aircraft type silhouettes** on the Selected card — the conventional
@@ -49,6 +113,9 @@ console became usable on a phone.
   project is built on. Same wall as standalone heap tracing.
 - **Time zones are a curated table, not tzdata**, so a DST-rule change needs a
   firmware update.
+- **The OTA release key is a single point of failure.** If it is lost, every
+  v7.3.0+ device can only be updated over USB. The only mitigation is an
+  offline backup, which is the owner's job.
 
 ## Solved since this list was first written
 
