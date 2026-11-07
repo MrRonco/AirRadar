@@ -25,8 +25,12 @@ if [ "${1:-}" != "--header" ]; then
   if [ -e "$KEY" ]; then
     echo "ota-keygen: $KEY already exists - not touching it"
   else
-    mkdir -p "$(dirname "$KEY")"
-    chmod 700 "$(dirname "$KEY")"
+    # Tighten only a directory made here: AR_OTA_KEY may point into a shared
+    # one whose mode is not ours to change (review R2-S8).
+    if [ ! -d "$(dirname "$KEY")" ]; then
+      mkdir -p "$(dirname "$KEY")"
+      chmod 700 "$(dirname "$KEY")"
+    fi
     tmp="$(mktemp "$(dirname "$KEY")/.keygen.XXXXXX")"
     trap 'rm -f "$tmp"' EXIT
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:$BITS -out "$tmp" 2>/dev/null

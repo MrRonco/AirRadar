@@ -12,6 +12,11 @@
 #                            web flasher (a FIRST-INSTALL image: it wipes NVS)
 #   *.bin.sha256, SHA256SUMS sha256sum-format hashes
 #
+# --out must not exist yet, be empty, or be a previous output of this script
+# (it holds .airradar-release). Only the files named above are replaced; the
+# directory itself is never deleted (review R2-S8: `--out .` used to run
+# rm -rf on the working directory).
+#
 # It never touches flasher/. Copying these into flasher/ is the release commit,
 # made by a person, after the RC soak (CLAUDE.md "Testing and review" 6-7).
 #
@@ -50,10 +55,23 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT=${2:?--out needs a directory}; shift 2 ;;
     --build-path) BUILD_PATH=${2:?--build-path needs a directory}; shift 2 ;;
-    -h|--help) sed -n '5,36p' "$0"; exit 0 ;;
+    -h|--help) sed -n '5,40p' "$0"; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
   esac
 done
+
+# ---- --out: never anything but our own output (review R2-S8) ----------------
+MARKER=.airradar-release
+OUT_FILES=(airradar-ota.bin airradar-merged.bin airradar-ota.bin.sha256
+           airradar-merged.bin.sha256 SHA256SUMS)
+if [ -e "$OUT" ] || [ -L "$OUT" ]; then
+  { [ -d "$OUT" ] && [ ! -L "$OUT" ]; } ||
+    die "--out $OUT exists and is not a directory: refusing to touch it"
+  { [ -r "$OUT" ] && [ -x "$OUT" ]; } || die "--out $OUT is not readable: refusing to touch it"
+  if [ ! -f "$OUT/$MARKER" ] && [ -n "$(ls -A "$OUT")" ]; then
+    die "--out $OUT is not empty and is not a previous release output (no $MARKER): refusing to touch it"
+  fi
+fi
 
 # ---- preflight: everything that can fail without a compile fails first ------
 step "preflight"
@@ -99,8 +117,9 @@ case "$HOME" in *[[:space:]]*) die "\$HOME contains whitespace; the prefix map c
 MAP="-ffile-prefix-map=$HOME=~"
 
 step "compile"
-rm -rf "$OUT"
 mkdir -p "$OUT" "$BUILD_PATH"
+for f in "${OUT_FILES[@]}"; do rm -f "$OUT/$f"; done   # ours only, never the directory
+: > "$OUT/$MARKER"
 args=(compile --fqbn "$FQBN" --warnings default --build-path "$BUILD_PATH"
       --build-property "compiler.c.extra_flags=$MAP"
       --build-property "compiler.cpp.extra_flags=$MAP"

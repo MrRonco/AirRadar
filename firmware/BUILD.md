@@ -103,6 +103,10 @@ tools/release-build.sh --out DIR --build-path DIR
 AR_CTAGS=/path/to/native/ctags tools/release-build.sh   # Apple silicon without Rosetta
 ```
 
+`--out` must not exist yet, be empty, or be an earlier output of the script (it
+holds a `.airradar-release` marker). Anything else is refused before the
+preflight, and only the release files themselves are ever replaced.
+
 1. **Preflight**, before any compile: `arduino-cli`, core **3.3.10**, `esptool`,
    `boot_app0.bin`, `tools/ota-sign.sh` present and executable, and the signing key
    named by **`$AR_OTA_KEY`** (default `~/.config/airradar/ota-signing-key.pem`)
