@@ -95,6 +95,18 @@ static bool authed() {
     server.send(403, "text/plain", "unrecognised Host");
     return false;
   }
+  // Fetch metadata next (review S5). The Origin test below only runs when an
+  // Origin is sent, and a browser sends none on a GET -- so an <img> on any
+  // page could drive GET /api/probe from the victim's browser, credentials
+  // attached. Sec-Fetch-Site is browser-set and covers every method.
+  const String sfs = server.header("Sec-Fetch-Site");
+  if (!webFetchAllowed(sfs.c_str(), server.header("Sec-Fetch-Mode").c_str(),
+                       server.header("Sec-Fetch-Dest").c_str(),
+                       server.method() == HTTP_GET)) {
+    Serial.printf("[web] rejected, Sec-Fetch-Site: %s\n", sfs.c_str());
+    server.send(403, "text/plain", "cross-site request rejected");
+    return false;
+  }
   // Cross-site guard: browsers auto-attach Basic credentials, so a malicious
   // page could POST here from another origin. A browser always sends Origin
   // on cross-site POSTs — reject any Origin that isn't this device.
@@ -1070,10 +1082,17 @@ static void handleScreenBmp() {
 // ============================================================
 //  /metrics — Prometheus text exposition
 // ============================================================
-// GET /api/probe?url=http://x/y — the device fetches the URL itself and
+// POST /api/probe with url=http://x/y — the device fetches the URL itself and
 // reports what IT saw. Settles "is it my firewall or the firmware?" forever.
 // Plain-HTTP only (LAN diagnostics); blocking (~4s max) is fine for a manual
 // support call. Auth-guarded like everything else.
+//
+// POST only (review S5): as a GET it could be fired by an <img> tag on any
+// page, with no Origin for authed() to check, turning the panel into a blind
+// SSRF and port-scan oracle for networks the attacker cannot reach. With
+// curl (it prompts for the password):
+//   curl -u admin --data-urlencode url=http://feeder:8080/data/aircraft.json
+//        http://airradar.local/api/probe
 // D3 (part). The console showed a live traffic table and clicking a row did
 // nothing, while the device already tracks g_selHex. This is the one thing a
 // mouse can do that tapping a 26 px glyph never will, and it is ten lines.
@@ -1099,6 +1118,12 @@ static void handleApiSelect() {
   // not: the handler mutates state and uiTick renders it on the next 250 ms
   // pass, which is the same separation every other setting already uses.
   server.send(200, "application/json", "{\"ok\":true}");
+}
+
+static void handleApiProbeGet() {
+  if (!guard(WR_API_PROBE)) return;
+  server.sendHeader("Allow", "POST");
+  server.send(405, "text/plain", "POST url=http://... to /api/probe");
 }
 
 static void handleApiProbe() {
@@ -1343,13 +1368,15 @@ void webBegin() {
   server.on("/metrics", HTTP_GET, handleMetrics);
   server.on("/api/heapwalk", HTTP_GET, handleHeapWalk);
   server.on("/api/stalls", HTTP_GET, handleStalls);
-  server.on("/api/probe", HTTP_GET, handleApiProbe);
+  server.on("/api/probe", HTTP_POST, handleApiProbe);
+  server.on("/api/probe", HTTP_GET, handleApiProbeGet);
   server.on("/api/select", HTTP_POST, handleApiSelect);
   server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
   server.onNotFound(handleNotFound);
   // WebServer only retains headers we explicitly collect (for the CSRF guard).
-  static const char* kHdrs[] = {"Origin", "Host"};
-  server.collectHeaders(kHdrs, 2);
+  static const char* kHdrs[] = {"Origin", "Host", "Sec-Fetch-Site", "Sec-Fetch-Mode",
+                                "Sec-Fetch-Dest"};
+  server.collectHeaders(kHdrs, sizeof(kHdrs) / sizeof(kHdrs[0]));
   if (MDNS.begin(AR_MDNS_NAME)) MDNS.addService("http", "tcp", 80);
   else Serial.println("[web] mDNS start failed");
   server.begin();

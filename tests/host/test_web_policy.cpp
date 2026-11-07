@@ -55,3 +55,29 @@ TEST(update_reboots_only_after_a_committed_image) {
   CHECK(webUpdateShouldReboot(true, true));
   CHECK(!webUpdateShouldReboot(false, true));    // cannot commit what never began
 }
+
+// S5: GET /api/probe had no Origin to check, so <img src=...> on any page made
+// the device fetch an attacker-chosen URL. Sec-Fetch-Site is set by the
+// browser and cannot be forged by page script.
+TEST(sec_fetch_site_rejects_cross_and_same_site) {
+  CHECK(!webFetchAllowed("cross-site", "no-cors", "image", true));
+  CHECK(!webFetchAllowed("same-site", "cors", "empty", false));   // a sibling LAN host
+  CHECK(!webFetchAllowed("Cross-Site", "cors", "empty", false));
+  CHECK(!webFetchAllowed("bogus", "cors", "empty", true));        // fail closed
+  CHECK(!webFetchAllowed("cross-site", "navigate", "document", false));  // form POST
+  CHECK(!webFetchAllowed("cross-site", "navigate", "iframe", true));     // framing
+  CHECK(webFetchAllowed("same-origin", "cors", "empty", false));
+  CHECK(webFetchAllowed("none", "navigate", "document", true));   // typed URL
+  CHECK(webFetchAllowed("", "", "", false));                       // curl, scripts
+  CHECK(webFetchAllowed(nullptr, nullptr, nullptr, false));
+}
+
+// Following a link to the console from another page is a top-level GET
+// navigation: it carries no credentials-bearing side effect the guard exists
+// for (every GET here is read-only, and framing is refused by header), and
+// refusing it would make the console unreachable from a bookmark page.
+TEST(cross_site_top_level_navigation_still_opens_the_console) {
+  CHECK(webFetchAllowed("cross-site", "navigate", "document", true));
+  CHECK(webFetchAllowed("same-site", "navigate", "document", true));
+  CHECK(!webFetchAllowed("cross-site", "navigate", nullptr, true));
+}

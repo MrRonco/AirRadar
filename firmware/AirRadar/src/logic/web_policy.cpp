@@ -39,3 +39,13 @@ WebDecision webFieldPolicy(const char* field, bool passwordSet) {
 bool webUpdateShouldReboot(bool began, bool committed) {
   return began && committed;
 }
+
+static bool eqi(const char* a, const char* b) { return a && !strcasecmp(a, b); }
+
+bool webFetchAllowed(const char* site, const char* mode, const char* dest, bool isGet) {
+  if (!site || !*site) return true;             // not a browser, or a very old one
+  if (eqi(site, "same-origin") || eqi(site, "none")) return true;
+  if (eqi(site, "cross-site") || eqi(site, "same-site"))
+    return isGet && eqi(mode, "navigate") && eqi(dest, "document");
+  return false;                                 // a value no browser sends
+}

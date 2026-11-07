@@ -12,6 +12,7 @@
 //   GET  /screen.bmp   live 800x480 screenshot (BMP24, streamed from panel FB)
 //   GET  /metrics      Prometheus text (aircraft counts, rates, heap, rssi)
 //   POST /update       OTA firmware upload (Update.h, app slot; reboots on OK)
+//   POST /api/probe    url=http://... fetched BY THE DEVICE (code, ms, len)
 //
 // Security rules: validate every argument; never echo stored passwords.
 // Until a Web & API password is set (on the touchscreen only), /update,

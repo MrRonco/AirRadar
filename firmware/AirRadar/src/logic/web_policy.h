@@ -26,3 +26,11 @@ WebDecision webRoutePolicy(WebRoute r, bool passwordSet);
 WebDecision webFieldPolicy(const char* field, bool passwordSet);
 // /update reboots only when this request began an update and committed it.
 bool webUpdateShouldReboot(bool began, bool committed);
+
+// Fetch metadata, which the browser sets and page script cannot forge
+// (review S5). same-origin, none (typed or bookmarked) and absent (curl,
+// scripts) pass. cross-site is CSRF and same-site is a sibling host on the
+// LAN, so both are refused -- except a top-level GET navigation to a
+// document, which is how a link to the console opens it. Any of the three
+// values may be null or empty when absent.
+bool webFetchAllowed(const char* site, const char* mode, const char* dest, bool isGet);
