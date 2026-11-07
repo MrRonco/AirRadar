@@ -131,7 +131,7 @@ while IFS= read -r hit; do
   allowed=0
   for a in "${ALLOW_PRIVATE[@]+"${ALLOW_PRIVATE[@]}"}"; do
     stripped=${line//"$a"/}
-    if ! echo "$stripped" | grep -qE "$PRIV"; then allowed=1; fi
+    if ! grep -qE "$PRIV" <<< "$stripped"; then allowed=1; fi   # no pipe: see bin-strings
   done
   [ $allowed -eq 1 ] || fail private-ip "$loc"
 done < <(git grep -nIE "$PRIV" -- . "${EXCL[@]}" 2>/dev/null)
@@ -195,6 +195,12 @@ for d in $VD; do
   done
 done
 
+# `strings | grep -q` cannot be used here: grep -q exits at the first match,
+# strings dies of SIGPIPE, and under pipefail the pipeline then reads as "no
+# match" -- the check could only fire when there was nothing to find (leak
+# review r2, L10). The strings are written to a file once and grepped there.
+STR_TMP=$(mktemp) || { echo "policy-check: mktemp failed" >&2; exit 2; }
+trap 'rm -f "$STR_TMP"' EXIT
 for b in flasher/*.bin; do
   [ -f "$b" ] || continue
   if [ ! -f "$b.sha256" ]; then
@@ -204,14 +210,15 @@ for b in flasher/*.bin; do
     have=$(shasum -a 256 "$b" | awk '{print $1}')
     [ "$want" = "$have" ] || fail flasher-hash "$b.sha256 does not match $b"
   fi
-  n=$(strings -a -n 5 "$b" | grep -cE '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+|/private/tmp/' || true)
+  strings -a -n 4 "$b" > "$STR_TMP" || fail bin-strings "$b: strings failed"
+  n=$(awk 'length($0) >= 5' "$STR_TMP" | grep -cE '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+|/private/tmp/' || true)
   [ "$n" -eq 0 ] || fail bin-strings "$b: $n string(s) with a host path (rebuild with tools/release-build.sh)"
   if [ ${#PATTERNS[@]} -gt 0 ]; then
     n=0
     for p in "${PATTERNS[@]}"; do
       n=$((n + 1))
       if [[ $p == re:* ]]; then g=(-iE -e "${p#re:}"); else g=(-iF -e "$p"); fi
-      strings -a -n 4 "$b" | grep -q "${g[@]}" && fail bin-strings "$b: private identifier (entry #$n)"
+      grep -q "${g[@]}" "$STR_TMP" && fail bin-strings "$b: private identifier (entry #$n)"
     done
   fi
 done

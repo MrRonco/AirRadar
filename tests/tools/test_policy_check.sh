@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Tests for tools/policy-check.sh (leak review r2: L10, L11 and the LOW notes).
+#
+# Every case runs the gate against a FIXTURE repo built in a temp dir, with a
+# copy of the script under test in its tools/. Every identifier, address and
+# path is synthetic, and is assembled at run time so this file does not itself
+# trip the gate. AR_PRIVATE_IDENTIFIERS is ALWAYS pointed at a fixture list:
+# the owner's real list is never read.
+#
+# Each case runs under every bash found (macOS /bin/bash 3.2, Homebrew bash 5,
+# or BASHES="..." to choose), because the two fail differently (L11).
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+fails=0
+ok()  { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fails=$((fails + 1)); }
+
+if [ -z "${BASHES:-}" ]; then
+  BASHES=""; seen=""
+  for b in /bin/bash /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
+    [ -x "$b" ] || continue
+    v=$("$b" -c 'echo ${BASH_VERSINFO[0]}')
+    case " $seen " in *" $v "*) continue ;; esac
+    seen="$seen $v"; BASHES="$BASHES $b"
+  done
+fi
+
+# Synthetic values, assembled so that no line of this file matches a rule.
+ID1="zebra-quokka-$((7000 + 731))"            # a "private identifier"
+ID2_RE="re:okapi-[a-z]+-[0-9]{4}"
+ID2="okapi-tapir-$((4000 + 242))"
+PRIV_IP="10.$((1 + 0)).2.3"                     # RFC 1918, synthetic
+HOST_PATH="/Us""ers/fixture-account/project"
+
+# mkfixture DIR -- a tree the gate passes as clean, committed to a new repo.
+mkfixture() {
+  local d=$1
+  mkdir -p "$d/tools" "$d/desktop" "$d/firmware/AirRadar/src" "$d/flasher"
+  cp "$ROOT/tools/policy-check.sh" "$d/tools/"
+  printf '#define AR_DEMO_LAT 0.0\n#define AR_DEMO_LON 0.0\n' > "$d/desktop/demo_home.h"
+  printf 'void f() { g_set.homeLat = AR_DEMO_LAT; g_set.homeLon = AR_DEMO_LON; }\n' > "$d/desktop/main.cpp"
+  {
+    echo '#define AR_DEFAULT_LAT 0.0'
+    echo '#define AR_DEFAULT_LON 0.0'
+    echo '#define AR_DEFAULT_TZ "UTC0"'
+    echo '#define AR_DEFAULT_FEED "http://adsb.local:8080/data/aircraft.json"'
+  } > "$d/firmware/AirRadar/src/config.h"
+  echo "fixture" > "$d/README.md"
+  git -C "$d" init -q
+  git -C "$d" add -A
+  git -C "$d" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "fixture"
+}
+commit_all() {  # dir, message
+  git -C "$1" add -A
+  git -C "$1" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "$2"
+}
+# A binary with the identifier near the start and >256 KB of other strings
+# after it, so a reader that stops at the first match closes the pipe early.
+mkbin() {  # path, identifier
+  python3 - "$1" "$2" <<'PY'
+import os, sys
+path, ident = sys.argv[1], sys.argv[2].encode()
+out = bytearray(b"\xe9\x00\x00\x00" + os.urandom(64) + b"\x00" + ident + b"\x00")
+for i in range(40000):
+    out += b"filler-string-%06d\x00" % i
+open(path, "wb").write(out)
+PY
+  shasum -a 256 "$1" | awk -v f="$(basename "$1")" '{print $1"  "f}' > "$1.sha256"
+}
+# gate SHELL DIR [args...] -- output in $T/out, status in $rc
+gate() {
+  local sh=$1 d=$2; shift 2
+  "$sh" "$d/tools/policy-check.sh" "$@" >"$T/out" 2>&1; rc=$?
+}
+leaks() {  # true if the last output printed any synthetic value
+  grep -qF -e "$ID1" -e "$ID2" -e "$PRIV_IP" -e "$HOST_PATH" "$T/out"
+}
+
+printf '%s\n%s\n' "$ID1" "$ID2_RE" > "$T/ids.txt"
+chmod 600 "$T/ids.txt"
+
+for SH in $BASHES; do
+  V=$("$SH" -c 'echo $BASH_VERSION')
+  tag="[bash $V]"
+
+  # -- the fixture is clean -------------------------------------------------------
+  F="$T/clean-$RANDOM"; mkfixture "$F"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F" --require-private
+  [ $rc -eq 0 ] && grep -q "policy-check: clean" "$T/out" && ok "$tag clean fixture passes" ||
+    bad "$tag clean fixture: $(grep FAIL "$T/out" | head -3)"
+
+  # -- L10: an identifier inside a flasher binary must fail the gate ----------------
+  F="$T/l10-$RANDOM"; mkfixture "$F"
+  mkbin "$F/flasher/fw.bin" "$ID1"
+  git -C "$F" add -f flasher/fw.bin flasher/fw.bin.sha256; commit_all "$F" "bin"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -ne 0 ] && grep -q "FAIL \[bin-strings\] flasher/fw.bin: private identifier (entry #1)" "$T/out" &&
+    ok "$tag L10 identifier in a binary fails" || bad "$tag L10 identifier in a binary passed"
+  mkbin "$F/flasher/fw.bin" "$ID2"; commit_all "$F" "bin2"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  grep -q "FAIL \[bin-strings\] flasher/fw.bin: private identifier (entry #2)" "$T/out" &&
+    ok "$tag L10 regex entry in a binary fails" || bad "$tag L10 regex entry in a binary passed"
+  leaks && bad "$tag L10 printed a matched value"
+done
+
+[ $fails -eq 0 ] && echo "policy-check tests: all passed" || echo "policy-check tests: $fails failed"
+exit $((fails > 0))
