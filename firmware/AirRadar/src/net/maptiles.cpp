@@ -29,13 +29,13 @@
 // Pixel arithmetic only -- no LVGL, no globals -- so it is safe on core 0.
 #include "../ui/bezel.h"
 #include "fscache.h"
-#include "../logic/png_check.h"
 #include "../logic/tile_decode.h"
 #include "../logic/tile_provider.h"
 #include "../logic/map_sched.h"
 #include "../logic/cache_rec.h"
 #include "../logic/crc32.h"
 #include "../logic/tile_guard.h"
+#include "tile_slot.h"
 #include "../logic/fetch_budget.h"
 
 // ---------- file-local constants ----------
@@ -319,10 +319,9 @@ static int chooseZoom(double latDeg, int rangeKm) {
 }
 
 // GET one tile body into s_tileBuf (readBytes loop honouring Content-Length,
-// same pattern as the proven v6 Esri fetch). A PNG is validated here
-// (logic/png_check); a JPEG is validated by tileDecodeJpeg itself, which runs
-// logic/jpeg_check before the decoder. Either way the decoder never sees a
-// body that fails its check.
+// same pattern as the proven v6 Esri fetch). Nothing is validated here:
+// net/tile_slot sniffs the body and runs png_check or jpeg_check before
+// either decoder sees it.
 static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y, size_t& outLen) {
   outLen = 0;
   char url[kTileUrlBytes];
@@ -377,71 +376,22 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y, size_t
   return true;                          // validated by decodeTileToMosaic's path
 }
 
-// The PNG path: png_check, then LovyanGFX's decoder into the sprite, then a
-// row copy into the slot. The sprite is made on the first PNG tile unless
-// the provider is configured as PNG (then buildMosaic made it up front).
-static bool decodePngToSlot(LGFX_Sprite& spr, size_t len, uint16_t* slot, int gx, int gy) {
-  // Before drawPng, always: lgfx_pngle's 32-bit stride wraps on a crafted
-  // IHDR and reads far past its scanline buffer (security review S2). The
-  // tile is a TILE_PX square; anything else is not a tile.
-  const PngCheck pc = pngCheck(s_tileBuf, len, TILE_PX, TILE_PX, nullptr);
-  if (pc != PNG_OK) {
-    Serial.printf("[map] PNG tile (grid %d,%d) rejected: %s (%u B)\n", gx, gy,
-                  pngCheckName(pc), (unsigned)len);
-    return false;
-  }
-  if (!spr.getBuffer() && !spr.createSprite(TILE_PX, TILE_PX)) {
-    Serial.println("[map] tile sprite alloc failed");
-    return false;
-  }
-  spr.fillScreen(0);
-  if (!spr.drawPng(s_tileBuf, (uint32_t)len, 0, 0)) {
-    Serial.printf("[map] PNG decode failed (grid %d,%d)\n", gx, gy);
-    return false;
-  }
-  const uint16_t* src = (const uint16_t*)spr.getBuffer();
-  if (!src) return false;
-  for (int row = 0; row < TILE_PX; row++) {
-    memcpy(&slot[(size_t)row * MOSAIC_W], &src[(size_t)row * TILE_PX], (size_t)TILE_PX * 2);
-  }
-  return true;
-}
-
-// Decode s_tileBuf into the mosaic at grid slot (gx,gy), by what the body
-// IS, not what the provider is configured as: Esri's metadata says MIXED
-// (code review C-L7), and one PNG among JPEGs used to fail jpeg_check's
-// bad-soi and with it the whole mosaic. Both paths leave swap565 in the
-// slot, which the resampler reads either way.
-// stats: measured in the slot (logic/tile_guard) -- flat is open water, which
-// the identical-tile rule must not mistake for a placeholder (R2-C3), and a
-// bright tile is the provider's no-data stand-in.
+// Decode s_tileBuf into the mosaic at grid slot (gx,gy): net/tile_slot,
+// by what the body is (JPEG or PNG).
 static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t len, int gx, int gy,
                                TileStats& stats) {
-  uint16_t* slot = &s_mosaic[(size_t)gy * TILE_PX * MOSAIC_W + (size_t)gx * TILE_PX];
-  const TileBody kind = tileBodySniff(s_tileBuf, len);
-  if (kind == TILEB_JPEG) {
-    // Straight into the slot: no sprite, and every output rectangle is
-    // bounds-checked against the tile (logic/tile_decode).
-    JpegCheck chk = JPG_OK;
-    int jdr = 0;
-    const TileDecodeResult r = tileDecodeJpeg(s_tileBuf, len, TILE_BUF_BYTES, TILE_PX, slot,
-                                              MOSAIC_W, s_jpegPool, kTileJpegPoolBytes, &chk,
-                                              &jdr);
-    if (r != TDEC_OK) {
-      Serial.printf("[map] JPEG tile (grid %d,%d) %s: %s / jdr %d (%u B)\n", gx, gy,
-                    tileDecodeName(r), jpegCheckName(chk), jdr, (unsigned)len);
-      return false;
-    }
-  } else if (kind == TILEB_PNG) {
-    if (!decodePngToSlot(spr, len, slot, gx, gy)) return false;
-  } else {
-    Serial.printf("[map] tile (grid %d,%d) is neither JPEG nor PNG: %02x %02x %02x %02x (%u B)\n",
-                  gx, gy, len > 0 ? s_tileBuf[0] : 0, len > 1 ? s_tileBuf[1] : 0,
-                  len > 2 ? s_tileBuf[2] : 0, len > 3 ? s_tileBuf[3] : 0, (unsigned)len);
-    return false;
-  }
-  stats = tileSlotStats(slot, MOSAIC_W, TILE_PX);
-  return true;
+  TileSlotJob j;
+  j.body = s_tileBuf;
+  j.len = len;
+  j.maxLen = TILE_BUF_BYTES;
+  j.slot = &s_mosaic[(size_t)gy * TILE_PX * MOSAIC_W + (size_t)gx * TILE_PX];
+  j.stride = MOSAIC_W;
+  j.edge = TILE_PX;
+  j.pool = s_jpegPool;
+  j.poolLen = kTileJpegPoolBytes;
+  j.gx = gx;
+  j.gy = gy;
+  return tileSlotDecode(spr, j, stats);
 }
 
 // Fetch + stitch the 3x3 grid around home into s_mosaic. Outputs the home
