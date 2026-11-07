@@ -91,6 +91,9 @@ static bool hostAllowed(const String& raw) {
 // could guess the password as fast as the server answered -- and the
 // password is what stands in front of /update.
 static AuthThrottle s_authThrottle;
+// Keys authCredHash, so a guesser cannot pick two guesses that hash alike and
+// get the second one free (R2-S7). Fresh each boot.
+static uint64_t s_credKey = 0;
 static const AuthThrottleLimits kAuthLimits = {AR_AUTH_FREE_FAILS, AR_AUTH_LOCK_MS,
                                                AR_AUTH_LOCK_MAX_MS, AR_AUTH_FORGET_MS};
 static const char kTooManyMsg[] =
@@ -98,7 +101,7 @@ static const char kTooManyMsg[] =
     "settings are never locked.";
 
 static bool checkPassword() {
-  const uint32_t ip = (uint32_t)server.client().remoteIP();
+  const uint32_t ip = GatedWebServer::clientKey(server.client().remoteIP());
   const uint32_t now = millis();
   uint32_t retry = 0;
   // Checked BEFORE the credentials: a lockout that a correct guess could
@@ -113,8 +116,12 @@ static bool checkPassword() {
     return true;
   }
   // A browser's first request carries no credentials; only a wrong guess counts.
+  // A repeat of the same wrong value (a stale tab polling after a password
+  // change) is one guess, not one per poll (R2-S7).
   if (server.hasHeader("Authorization")) {
-    authThrottleFail(&s_authThrottle, ip, now, kAuthLimits);
+    const String a = server.header("Authorization");
+    authThrottleFail(&s_authThrottle, ip, now, kAuthLimits,
+                     authCredHash(a.c_str(), a.length(), s_credKey));
     Serial.printf("[web] failed login from %s\n", server.client().remoteIP().toString().c_str());
   }
   server.requestAuthentication();
@@ -1540,13 +1547,14 @@ static int uploadPreAuth(uint32_t ip, const char* auth, size_t len) {
     authThrottleSuccess(&s_authThrottle, ip);
     return 0;
   }
-  if (len) authThrottleFail(&s_authThrottle, ip, now, kAuthLimits);
+  if (len) authThrottleFail(&s_authThrottle, ip, now, kAuthLimits, authCredHash(auth, len, s_credKey));
   return 401;
 }
 
 void webBegin() {
   if (s_serverUp) return;
   authThrottleInit(&s_authThrottle);
+  s_credKey = ((uint64_t)esp_random() << 32) | esp_random();
   writeLimitInit(&s_writeLimit);
   server.setUploadAuth(uploadPreAuth);
   server.on("/", HTTP_GET, handleRoot);

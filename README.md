@@ -202,7 +202,8 @@ MQTT is not affected.
 **Failed logins back off.** After 5 wrong passwords from one address, the console
 answers **429** with `Retry-After`. The lockout starts at 30 s, doubles with each
 further failure up to 15 min, and is forgotten after a success or 15 min of quiet. The
-touchscreen is never locked out.
+same wrong password sent again counts once, so a console tab left open after a password
+change cannot lock its own machine out. The touchscreen is never locked out.
 
 **Requests are bounded,** so a slow or oversized request cannot hold up the display.
 The request line is at most 1,024 bytes, the head at most 1,436 bytes (one TCP

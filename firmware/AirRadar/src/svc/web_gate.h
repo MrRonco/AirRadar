@@ -44,6 +44,9 @@ class GatedWebServer : public WebServer {
   // Increments once per request handed to the parser; never 0. Identifies
   // "this request" exactly, where IP and port could in principle repeat.
   uint32_t requestSerial() const { return _reqSerial; }
+  // The failed-login throttle's key for a client: its IPv4 address, or a
+  // non-zero hash of its IPv6 one ((uint32_t)IPAddress is 0 for IPv6).
+  static uint32_t clientKey(const IPAddress& a);
   // Restarts the current response's budget at `ms` from now. For a handler
   // that writes more than one budget's worth on purpose (/screen.bmp).
   void setResponseBudget(uint32_t ms);

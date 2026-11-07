@@ -15,8 +15,19 @@
 // untracked clients are refused too (fail closed) until one expires. The
 // touchscreen is never throttled.
 //
+// Review R2-S7. A REPEAT of the last wrong credential from the same client is
+// not a new guess and does not count: a console tab left open after a
+// password change polls with the old one every few seconds, and counting
+// those locked the owner's own machine out for up to 15 minutes. Repeating a
+// guess tells a guesser nothing, so nothing is given away. The credential is
+// remembered as a keyed 64-bit hash (the key is random per boot), never as
+// text. A client is keyed by its IPv4 address, or by a hash of its IPv6
+// address -- which (uint32_t)IPAddress turns into 0, the "no client" value
+// that is never throttled.
+//
 // Plain C++17, no Arduino types. Times are millis() and wrap-safe.
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #define AUTH_THROTTLE_SLOTS 8
@@ -30,7 +41,8 @@ struct AuthThrottleLimits {
 
 struct AuthThrottle {
   struct Entry {
-    uint32_t ip;          // IPv4 as a host-order integer; 0 = slot unused
+    uint32_t ip;          // client key (authAddrKey); 0 = slot unused
+    uint64_t lastCred;    // authCredHash of the last counted wrong credential
     uint8_t  fails;
     uint32_t lastMs;      // last failure
     uint32_t lockUntilMs;
@@ -43,5 +55,15 @@ void authThrottleInit(AuthThrottle* t);
 // at least 1, for a Retry-After header.
 bool authThrottleBlocked(AuthThrottle* t, uint32_t ip, uint32_t nowMs,
                          const AuthThrottleLimits& lim, uint32_t* retryS);
-void authThrottleFail(AuthThrottle* t, uint32_t ip, uint32_t nowMs, const AuthThrottleLimits& lim);
+// `cred` is authCredHash of the wrong Authorization value; a repeat of the
+// client's last one is not counted. 0 = unknown: always counted.
+void authThrottleFail(AuthThrottle* t, uint32_t ip, uint32_t nowMs, const AuthThrottleLimits& lim,
+                      uint64_t cred = 0);
 void authThrottleSuccess(AuthThrottle* t, uint32_t ip);
+
+// Keyed hash of a credential as sent; never 0.
+uint64_t authCredHash(const char* s, size_t n, uint64_t key);
+// Client key from the address bytes as stored (4 for IPv4, 16 for IPv6).
+// IPv4 reads the four bytes as (uint32_t)IPAddress does; IPv6 is hashed and
+// never 0. Any other length gives 0.
+uint32_t authAddrKey(const uint8_t* b, size_t n);

@@ -5,6 +5,7 @@
 #include <lwip/sockets.h>
 #include <esp_heap_caps.h>
 #include "../config.h"
+#include "../logic/auth_throttle.h"
 
 static const ReqGateLimits kLimits = {
     AR_WEB_LINE_MAX, AR_WEB_HEAD_MAX, AR_WEB_HEADERS_MAX, AR_WEB_BODY_MAX,
@@ -78,7 +79,7 @@ bool GatedWebServer::inspect(Slot& s) {
                                    millis() - s.t0, kLimits);
   if (r.verdict == RG_WAIT) return false;
   if (r.verdict == RG_PASS && r.upload && _uploadAuth) {
-    const int st = _uploadAuth((uint32_t)s.c.remoteIP(), r.authLen ? _peek + r.authOff : "",
+    const int st = _uploadAuth(clientKey(s.c.remoteIP()), r.authLen ? _peek + r.authOff : "",
                                r.authLen);
     if (st) { r.verdict = RG_REJECT; r.status = st; }
   }
@@ -109,6 +110,13 @@ void GatedWebServer::refuse(Slot& s, int status) {
   Serial.printf("[web] gate refused %d after %lu ms\n", status,
                 (unsigned long)(millis() - s.t0));
   drop(s);
+}
+
+uint32_t GatedWebServer::clientKey(const IPAddress& a) {
+  uint8_t b[16];
+  const size_t n = a.type() == IPv6 ? 16 : 4;
+  for (size_t i = 0; i < n; i++) b[i] = a[(int)i];
+  return authAddrKey(b, n);
 }
 
 // --- response side (review R2-S2) -------------------------------------------
