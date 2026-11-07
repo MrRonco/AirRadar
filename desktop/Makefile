@@ -77,7 +77,7 @@ shots: $(BIN)
 
 # Behaviour checks that drive the real screens through the real handlers
 # (checks.cpp). Each exits non-zero on a failed expectation.
-CHECKS = wifi
+CHECKS = wifi coords
 checks: $(BIN)
 	@for c in $(CHECKS); do ./$(BIN) --check $$c || exit 1; done
 

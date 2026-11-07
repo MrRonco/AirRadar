@@ -799,11 +799,12 @@ static void coordFocusCb(lv_event_t* e) {
   lv_keyboard_set_textarea(s_coordKb, lv_event_get_target(e));
 }
 static void coordSave(lv_event_t*) {
-  double la = atof(lv_textarea_get_text(s_taLat));
-  double lo = atof(lv_textarea_get_text(s_taLon));
-  size_t ll = strlen(lv_textarea_get_text(s_taLat));
-  size_t lo2 = strlen(lv_textarea_get_text(s_taLon));
-  if (!ll || !lo2 || la < -90 || la > 90 || lo < -180 || lo > 180) {
+  // Rule 30, on the panel. The fields accept 0-9 . - in any order, and atof()
+  // read the leading number and dropped the rest, so "12.5.3" was saved as
+  // 12.5 and a lone "-" as 0. The web forms' whole-string parsers serve here.
+  double la = 0, lo = 0;
+  if (!parseLat(lv_textarea_get_text(s_taLat), &la) ||
+      !parseLon(lv_textarea_get_text(s_taLon), &lo)) {
     toast("Invalid coordinates");
     return;
   }

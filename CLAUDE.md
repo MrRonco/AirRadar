@@ -235,7 +235,9 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    character, count the digits and the decimal points, and reject on anything
    else. This one damaged live stored data during its own test, which is the
    argument for testing input guards with input that is *wrong*, not input that
-   is empty.
+   is empty. The panel's own location editor had the same bug through
+   `atof()` until v7.3 (`12.5.3` saved as 12.5); every entry point now goes
+   through `logic/validate`'s `parseLat`/`parseLon`.
 
 Rules 31-38 came out of the v7.3.0 security review rather than out of a
 failure on the panel, which is the point of most of them: they are the

@@ -128,6 +128,46 @@ bool checkWifi() {
   return s_bad == 0;
 }
 
+// The two coordinate fields, latitude first (creation order).
+void coordsEnter(const char* lat, const char* lon) {
+  lv_obj_t* root = scr(SCR_COORDS);
+  lv_obj_t* tas[2] = {nullptr, nullptr};
+  int n = 0;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(root) && n < 2; i++) {
+    lv_obj_t* c = lv_obj_get_child(root, i);
+    if (lv_obj_check_type(c, &lv_textarea_class)) tas[n++] = c;
+  }
+  if (n < 2) { expect(false, "the location screen has two fields"); return; }
+  lv_textarea_set_text(tas[0], lat);
+  lv_textarea_set_text(tas[1], lon);
+  clickLabel(SCR_COORDS, "SAVE");
+}
+
+// Rule 30 on the panel. The editor accepts 0-9 . - in any order, and
+// coordSave() ran atof(), which reads the leading number and drops the
+// rest: "12.5.3" was saved as 12.5, "1-2" as 1.
+bool checkCoords() {
+  const double lat0 = g_set.homeLat, lon0 = g_set.homeLon;
+  const char* bad[][2] = {{"12.5.3", "45"}, {"1-2", "45"}, {"12", "45-"},
+                          {"-", "45"}, {"12", "."}, {"91", "45"}, {"12", "180.5"}};
+  for (const auto& b : bad) {
+    g_set.homeLat = lat0;              // each case on its own
+    g_set.homeLon = lon0;
+    uiShow(SCR_COORDS);
+    ticks(1);
+    coordsEnter(b[0], b[1]);
+    char what[64];
+    snprintf(what, sizeof(what), "\"%s\", \"%s\" is refused", b[0], b[1]);
+    expect(g_screen == SCR_COORDS && g_set.homeLat == lat0 && g_set.homeLon == lon0, what);
+  }
+  uiShow(SCR_COORDS);
+  ticks(1);
+  coordsEnter("12.5", "-45.25");
+  expect(g_set.homeLat == 12.5 && g_set.homeLon == -45.25, "a whole number pair is saved");
+  expect(g_screen == SCR_SETTINGS, "and the editor returns to settings");
+  return s_bad == 0;
+}
+
 }  // namespace
 
 bool runCheck(const char* name) {
@@ -135,6 +175,7 @@ bool runCheck(const char* name) {
   s_bad = 0;
   bool ok = false;
   if (!strcmp(name, "wifi")) ok = checkWifi();
+  else if (!strcmp(name, "coords")) ok = checkCoords();
   else { printf("  unknown check\n"); return false; }
   printf("%s %s\n", ok ? "PASS" : "FAIL", name);
   return ok;
