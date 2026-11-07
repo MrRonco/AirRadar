@@ -52,6 +52,34 @@ down; none blocks the release.
   cached map until a verified Esri fetch replaces it (R2-C1, and an older
   recipe is kept the same way). `firmware/tools/tintpreview.py` previews it.
   The panel and the web console carry Esri's credit.
+- **A forged base map, once cached, stays.** Tiles come over TLS with no
+  certificate check, like every fetch here. An attacker on the path of one
+  successful fetch (an open network at first run, a hostile router) can serve
+  15 valid JPEGs that the no-data and identical-tile guards pass — flat dark
+  tiles are deliberately accepted as open water — and the result is stitched,
+  cached with a valid trailer and, by rule 24, never refetched while the
+  recipe, range and home are unchanged: an attacker-chosen picture inside the
+  disc across reboots. Display integrity only; the parser chain held under
+  every test and fuzz run (security review S-S2, LOW, accepted). Two fixes,
+  the owner's call:
+  - **pin one trust anchor for the tile client only**: Amazon Root CA 1
+    (about 1.2 KB of PEM, `setCACert`) for `server.arcgisonline.com`, which
+    closes it for the map at the cost of one certificate in flash, a
+    verification in the handshake the TLS gate already budgets, and a
+    firmware update if Esri's CDN ever changes CA;
+  - **a cache lifetime**: refetch a verified file, say, weekly — which does
+    not stop the forgery but makes it heal by itself.
+  Testable only on a bench: a TLS server with a self-signed certificate
+  serving flat dark tiles gives `reason="ok"` and a `/mp/r*` file today, and
+  `tile_fetch_failed` with no write once pinned.
+- **`net/maptiles.cpp` and `ui/ui_scope.cpp` are at their size limits.**
+  maptiles is 764 lines after the per-tile decode moved to `net/tile_slot`
+  (v7.3.0), with `buildMosaic` at 83; the next map change should move the
+  flash cache code out too. ui_scope is 900 lines, over the 800 cap since
+  before v7.3.0 (876 at the code review; the two-line credit and its
+  provenance added the rest), and wants its map image and credit split out
+  (code review C-L10). The vendored
+  `third_party/tjpgd/ar_tjpgd.c` is 1,129 lines and kept whole on purpose.
 - **History rewrite.** Real captures and personal values remain in old commits.
   The `git filter-repo` plan, its verification and the GitHub purge request are
   written up. It runs only after v7.3.0 has merged and soaked, and only with the
