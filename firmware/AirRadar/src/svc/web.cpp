@@ -457,7 +457,13 @@ static void htmlAppendSettings(String& h) {
          "<label>Longitude</label><input name=lon type=number step=any "
          "min=-180 max=180 inputmode=decimal value='");
   h += String(g_set.homeLon, 6);
-  h += F("'><label>Feeder URL</label><input name=feed value='");
+  // R2-S4: without a password the feeder URL is read-only here. A disabled
+  // field is not submitted, so saving the rest of the form keeps it.
+  h += F("'><label>Feeder URL");
+  if (!passwordSet()) h += F(" (set a password on the panel to change it)");
+  h += F("</label><input name=feed");
+  if (!passwordSet()) h += F(" disabled");
+  h += F(" value='");
   h += htmlEscape(feedUrlShown());
   h += F("'><label>Target labels</label><select name=lbl><option value=1");
   if (g_set.showLabels) h += F(" selected");
@@ -727,6 +733,12 @@ static void handleSave() {
       // reverted on reload and the owner concluded Save was broken.
       server.send(400, "text/plain",
                   "Feeder URL must start with http:// or https:// (max " AR_STR(AR_URL_MAX) " chars)");
+      return;
+    }
+    // R2-S4: a CHANGE needs a password; the unchanged echo does not. Refused
+    // before anything in this request is applied.
+    if (act == FEED_URL_SET && webFieldPolicy("feed", passwordSet()) != WEB_ALLOW) {
+      server.send(403, "text/plain", kNoPassMsg);
       return;
     }
     if (act == FEED_URL_SET) { g_set.feedUrl = v; g_prefs.putString("feed", v); locCh = true; }
@@ -1100,6 +1112,11 @@ static void handleApiConfigPost() {
   // exposes, but nothing that moves the device or its login (S1).
   for (int i = 0; i < server.args(); i++) {
     const String k = server.argName(i);
+    // The redacted feed GET served, posted back unchanged, is not a change
+    // (rule 14): a read-modify-write client must still work without a password.
+    if (k.equalsIgnoreCase("feed") &&
+        feedUrlDecide(g_set.feedUrl.c_str(), server.arg(i).c_str()) == FEED_URL_KEEP)
+      continue;
     if (webFieldPolicy(k.c_str(), passwordSet()) != WEB_ALLOW) {
       server.send(403, "application/json",
                   String(F("{\"ok\":false,\"err\":\"")) + k +

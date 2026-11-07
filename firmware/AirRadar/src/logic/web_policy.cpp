@@ -23,10 +23,12 @@ WebDecision webRoutePolicy(WebRoute r, bool passwordSet) {
   }
 }
 
-// Fields that change where the device connects or who can log in. The rest of
-// /api/config is the same surface /save already exposes.
+// Fields that change where the device connects or who can log in. "feed"
+// joined in R2-S4 (owner decision): it makes the device fetch a URL of the
+// caller's choosing every few seconds, which is /api/probe on a timer.
 static const char* const kGuardedFields[] = {
     "ppass", "ssid", "pass", "nstat", "nip", "ngw", "nmask", "ndns", "mqtturi", "mqtten",
+    "feed",
 };
 
 WebDecision webFieldPolicy(const char* field, bool passwordSet) {

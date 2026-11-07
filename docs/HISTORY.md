@@ -526,8 +526,9 @@ written down so it is a decision rather than a surprise:
 - HTTPClient's header phase has no overall deadline.
 - A route that adsbdb answered with 404 is cached with no expiry.
 - A corrupted cache partition stays unmounted until it is erased by hand.
-- Without a password, the feeder URL can still be changed through `/save`,
-  and `/api/state` and `/api/config` still show the home coordinates. That
+- Without a password, `/api/state` and `/api/config` still show the home
+  coordinates. (The feeder URL, also open at first, now needs a password:
+  review R2-S4.) That
   follows from keeping the read-only console open, and it is stated in the
   README.
 - Airline names lose accented letters, which the panel's fonts could never

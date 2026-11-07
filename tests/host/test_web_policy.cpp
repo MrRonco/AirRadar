@@ -31,7 +31,7 @@ TEST(config_fields_that_move_the_device_or_its_login) {
       minitest::fail(__FILE__, __LINE__, std::string("allowed ") + f);
     CHECK_EQ(webFieldPolicy(f, true), WEB_ALLOW);
   }
-  const char* allow[] = {"lat", "lon", "rng", "feed", "lbl", "wxen", "units", "clk24",
+  const char* allow[] = {"lat", "lon", "rng", "lbl", "wxen", "units", "clk24",
                          "issen", "logoen", "mapen", "tz", "fcls", "faltlo", "falthi",
                          "watch"};
   for (const char* f : allow) CHECK_EQ(webFieldPolicy(f, false), WEB_ALLOW);
@@ -80,4 +80,14 @@ TEST(cross_site_top_level_navigation_still_opens_the_console) {
   CHECK(webFetchAllowed("cross-site", "navigate", "document", true));
   CHECK(webFetchAllowed("same-site", "navigate", "document", true));
   CHECK(!webFetchAllowed("cross-site", "navigate", nullptr, true));
+}
+
+// R2-S4, owner decision: the feeder URL makes the device fetch a URL of the
+// caller's choosing on a timer -- the /api/probe primitive, worse. Without a
+// password it is refused like Wi-Fi, network and MQTT. The touchscreen can
+// still set it.
+TEST(feeder_url_needs_a_password) {
+  CHECK_EQ(webFieldPolicy("feed", false), WEB_DENY_NO_PASSWORD);
+  CHECK_EQ(webFieldPolicy("FEED", false), WEB_DENY_NO_PASSWORD);
+  CHECK_EQ(webFieldPolicy("feed", true), WEB_ALLOW);
 }

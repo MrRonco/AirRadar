@@ -172,7 +172,10 @@ requester agrees with itself, which under DNS rebinding it always does.
   **403** with an explanation, before anything is changed;
 - `POST /api/config` refuses the fields that change where the device connects or who
   can log in: `ppass`, `ssid`, `pass`, the static-IP fields (`nstat`, `nip`, `ngw`,
-  `nmask`, `ndns`), `mqtturi` and `mqtten`;
+  `nmask`, `ndns`), `mqtturi`, `mqtten` and the feeder URL `feed`;
+- `/save` refuses a change of feeder URL (the console shows it read-only), because
+  it makes the device fetch whatever URL it names, every few seconds. The touchscreen
+  can still change it;
 - the panel shows a banner above the scope, **WEB CONSOLE OPEN · SET A PASSWORD IN
   SETTINGS**, which goes away as soon as a password is set.
 
@@ -182,10 +185,10 @@ reached the console first could set one and lock you out. After that it can also
 changed from the console. It must be **8–64 printable ASCII characters**. A shorter
 password set before v7.3.0 keeps working; it just cannot be set again.
 
-Without a password, the read-only routes, `/save` (location, feeder URL, labels,
-units and clock) and `/api/select` stay open on your LAN, as they always have. That means
+Without a password, the read-only routes, `/save` (location, labels, units and
+clock) and `/api/select` stay open on your LAN, as they always have. That means
 anyone on the LAN can read your home coordinates from `/api/state` and
-`/api/config`, and change the feeder URL.
+`/api/config`.
 
 **Failed logins back off.** After 5 wrong passwords from one address, the console
 answers **429** with `Retry-After`. The lockout starts at 30 s, doubles with each

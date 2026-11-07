@@ -85,8 +85,6 @@ down; none blocks the release.
   confirmation would remove the need for a cable.
 - **The open console still allows some things without a password.** These are
   the owner's design, and the review's remaining gaps:
-  - the feeder URL can be changed through `/save`, which chooses where the
-    device fetches from;
   - `/api/state` and `GET /api/config` show the home coordinates, and
     `GET /api/config` the feeder URL (since R2-S5 without any `user:pass` in
     it).
