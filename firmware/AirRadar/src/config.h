@@ -299,6 +299,15 @@
 // exists, since every request is then authenticated.
 #define AR_WEB_WRITE_GAP_MS     (3UL * 1000UL)
 #define AR_WEB_HOME_MOVE_GAP_MS (60UL * 1000UL)
+// Response writes (svc/web_gate.cpp, logic/send_budget.cpp, review R2-S2): one
+// response may hold loop() this long, from its first byte, however slowly the
+// client reads; then it is cut off and the socket closed. The largest ordinary
+// response, the console page, needs a few ms on a LAN. /screen.bmp (1.15 MB,
+// password only) gets its own, longer budget. The slice is the longest single
+// wait for send-buffer space, and so the overrun past either budget.
+#define AR_WEB_SEND_BUDGET_MS   1500
+#define AR_WEB_BMP_BUDGET_MS    (10UL * 1000UL)
+#define AR_WEB_SEND_SLICE_MS      20
 
 // --- security review 2026-11 (WP-B) ---
 // Largest airline logo PNG we will hand to the decoder. The pack ships 90x90;

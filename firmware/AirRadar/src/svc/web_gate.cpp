@@ -111,6 +111,55 @@ void GatedWebServer::refuse(Slot& s, int status) {
   drop(s);
 }
 
+// --- response side (review R2-S2) -------------------------------------------
+
+static int sockSend(void* ctx, const uint8_t* p, size_t n) {
+  const int fd = *static_cast<const int*>(ctx);
+  const ssize_t r = lwip_send(fd, p, n, MSG_DONTWAIT);
+  if (r >= 0) return (int)r;
+  return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
+}
+
+static void sockWait(void* ctx, uint32_t ms) {
+  const int fd = *static_cast<const int*>(ctx);
+  fd_set set;
+  FD_ZERO(&set);
+  FD_SET(fd, &set);
+  struct timeval tv = {(time_t)(ms / 1000), (suseconds_t)((ms % 1000) * 1000)};
+  lwip_select(fd + 1, nullptr, &set, nullptr, &tv);
+}
+
+static uint32_t sockNow(void*) { return millis(); }
+
+void GatedWebServer::setResponseBudget(uint32_t ms) {
+  _sendSerial = _reqSerial;
+  sendBudgetStart(_send, millis(), ms, AR_WEB_SEND_SLICE_MS);
+}
+
+size_t GatedWebServer::writeBudgeted(const uint8_t* p, size_t n) {
+  if (_sendSerial != _reqSerial) setResponseBudget(AR_WEB_SEND_BUDGET_MS);
+  if (_send.spent) return 0;
+  int fd = _currentClient.fd();
+  if (fd < 0) return 0;
+  const SendOps ops = {&fd, sockSend, sockWait, sockNow};
+  const size_t done = sendBudgetWrite(_send, ops, p, n);
+  if (_send.spent) {
+    Serial.printf("[web] response %s after %u bytes - closing\n",
+                  _send.failed ? "failed" : "budget spent", (unsigned)_send.sent);
+    _currentClient.stop();
+  }
+  return done;
+}
+
+size_t GatedWebServer::_currentClientWrite(const char* b, size_t l) {
+  return writeBudgeted(reinterpret_cast<const uint8_t*>(b), l);
+}
+
+// PGM_P is an ordinary pointer on the ESP32: flash is memory-mapped.
+size_t GatedWebServer::_currentClientWrite_P(PGM_P b, size_t l) {
+  return writeBudgeted(reinterpret_cast<const uint8_t*>(b), l);
+}
+
 void GatedWebServer::drop(Slot& s) {
   s.c.stop();
   s.c = NetworkClient();

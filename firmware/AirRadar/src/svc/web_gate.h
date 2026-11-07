@@ -18,9 +18,18 @@
 // The one body that is not buffered first is the OTA upload (megabytes). Its
 // head is checked for valid credentials before the multipart parser starts,
 // so only an authenticated client can stream through loop().
+//
+// The response side is bounded too (review R2-S2). Every byte the stock
+// server writes goes through _currentClientWrite, which this class overrides
+// with a non-blocking writer under one total budget per response
+// (logic/send_budget.cpp, AR_WEB_SEND_BUDGET_MS from the first byte). A
+// client that reads slowly or not at all gets a truncated response and a
+// closed socket; it can no longer hold loop() for the core's 10 s of retries,
+// nor indefinitely by reading a byte at a time.
 #pragma once
 #include <WebServer.h>
 #include "../logic/req_gate.h"
+#include "../logic/send_budget.h"
 
 class GatedWebServer : public WebServer {
  public:
@@ -35,6 +44,16 @@ class GatedWebServer : public WebServer {
   // Increments once per request handed to the parser; never 0. Identifies
   // "this request" exactly, where IP and port could in principle repeat.
   uint32_t requestSerial() const { return _reqSerial; }
+  // Restarts the current response's budget at `ms` from now. For a handler
+  // that writes more than one budget's worth on purpose (/screen.bmp).
+  void setResponseBudget(uint32_t ms);
+  // Writes on the current response under its budget. A short count means the
+  // budget is spent or the socket failed, and the socket is already closed.
+  size_t writeBudgeted(const uint8_t* p, size_t n);
+
+ protected:
+  size_t _currentClientWrite(const char* b, size_t l) override;
+  size_t _currentClientWrite_P(PGM_P b, size_t l) override;
 
  private:
   struct Slot {
@@ -53,4 +72,6 @@ class GatedWebServer : public WebServer {
   char*        _peek = nullptr;
   UploadAuthFn _uploadAuth = nullptr;
   uint32_t     _reqSerial = 0;
+  SendBudget   _send = {};
+  uint32_t     _sendSerial = 0;   // the request _send belongs to
 };

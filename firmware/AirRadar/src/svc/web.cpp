@@ -1227,16 +1227,14 @@ static void handleScreenBmp() {
   uint8_t hdr[kBmpHeaderBytes];
   buildBmpHeader(hdr, imgBytes);
   server.setContentLength(kBmpHeaderBytes + imgBytes);
+  // 1.15 MB does not fit the ordinary response budget, so it gets its own --
+  // still a bound: a client that stops reading is cut off at it (R2-S2).
+  server.setResponseBudget(AR_WEB_BMP_BUDGET_MS);
   server.send(200, "image/bmp", "");
-  WiFiClient c = server.client();
-  c.write(hdr, kBmpHeaderBytes);
+  if (server.writeBudgeted(hdr, kBmpHeaderBytes) != (size_t)kBmpHeaderBytes) return;
   uint16_t row[SCR_W];
   uint8_t rowbuf[kBmpRowBytes];
   for (int y = SCR_H - 1; y >= 0; y--) {       // BMP rows run bottom-up
-    if (!c.connected()) {
-      Serial.println("[web] screen.bmp client dropped - aborting");
-      return;
-    }
     halReadRect(0, y, SCR_W, 1, row);
     for (int x = 0; x < SCR_W; x++) {
       uint16_t px = row[x];
@@ -1247,10 +1245,10 @@ static void handleScreenBmp() {
       rowbuf[x * 3 + 1] = (uint8_t)((g6 << 2) | (g6 >> 4));
       rowbuf[x * 3 + 2] = (uint8_t)((r5 << 3) | (r5 >> 2));
     }
-    // A client that stops reading must not hold loop() for 480 rows of the
-    // socket's write timeout (review C14): a short write ends the stream.
-    if (c.write(rowbuf, kBmpRowBytes) != (size_t)kBmpRowBytes) {
-      Serial.println("[web] screen.bmp client stalled - aborting");
+    // A short write means the budget is spent or the client went away; the
+    // socket is already closed (review C14, R2-S2).
+    if (server.writeBudgeted(rowbuf, kBmpRowBytes) != (size_t)kBmpRowBytes) {
+      Serial.println("[web] screen.bmp cut off");
       return;
     }
   }

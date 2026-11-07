@@ -62,8 +62,10 @@ down; none blocks the release.
   underneath:
   - an authenticated `/update` streams through `loop()`, so the panel stalls for
     the length of the upload;
-  - a client that stops reading a large response (`/screen.bmp`, the console)
-    can hold a write for about 10 s, with no password needed;
+  - a client that reads its response slowly is cut off after 1.5 s (10 s for
+    `/screen.bmp`, which needs a password). It can still request again at once,
+    so a client that never reads holds `loop()` for about 1.5 s per request and
+    lets one pass run in between;
   - four connections can fill the gate's slots and deny the console, though not
     the panel;
   - a request head longer than one TCP segment is refused with 431.
