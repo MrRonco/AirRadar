@@ -25,8 +25,9 @@
 class GatedWebServer : public WebServer {
  public:
   // Decides an upload head before its body is read: returns 0 to proceed or an
-  // HTTP status to refuse with. `auth` is the Authorization value ("" if none).
-  typedef int (*UploadAuthFn)(const char* auth, size_t len);
+  // HTTP status to refuse with. `auth` is the Authorization value ("" if none);
+  // `ip` identifies the client for the failed-login back-off.
+  typedef int (*UploadAuthFn)(uint32_t ip, const char* auth, size_t len);
 
   explicit GatedWebServer(int port) : WebServer(port) {}
   void handleClient() override;

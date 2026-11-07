@@ -78,7 +78,8 @@ bool GatedWebServer::inspect(Slot& s) {
                                    millis() - s.t0, kLimits);
   if (r.verdict == RG_WAIT) return false;
   if (r.verdict == RG_PASS && r.upload && _uploadAuth) {
-    const int st = _uploadAuth(r.authLen ? _peek + r.authOff : "", r.authLen);
+    const int st = _uploadAuth((uint32_t)s.c.remoteIP(), r.authLen ? _peek + r.authOff : "",
+                               r.authLen);
     if (st) { r.verdict = RG_REJECT; r.status = st; }
   }
   if (r.verdict == RG_REJECT) { refuse(s, r.status); return false; }

@@ -34,6 +34,7 @@
 #include "../net/maptiles.h"
 #include "../ui/theme.h"
 #include "../hal/hal_display.h"
+#include "../logic/auth_throttle.h"
 #include "../logic/validate.h"
 #include "../logic/web_policy.h"
 
@@ -83,6 +84,40 @@ static bool hostAllowed(const String& raw) {
          h.equals(WiFi.localIP().toString());
 }
 
+// S12: failed-login back-off per client address. Without it a LAN client
+// could guess the password as fast as the server answered -- and the
+// password is what stands in front of /update.
+static AuthThrottle s_authThrottle;
+static const AuthThrottleLimits kAuthLimits = {AR_AUTH_FREE_FAILS, AR_AUTH_LOCK_MS,
+                                               AR_AUTH_LOCK_MAX_MS, AR_AUTH_FORGET_MS};
+static const char kTooManyMsg[] =
+    "Too many failed logins from this address. Wait and retry; the panel's own "
+    "settings are never locked.";
+
+static bool checkPassword() {
+  const uint32_t ip = (uint32_t)server.client().remoteIP();
+  const uint32_t now = millis();
+  uint32_t retry = 0;
+  // Checked BEFORE the credentials: a lockout that a correct guess could
+  // pass through would only tell the guesser when they had won.
+  if (authThrottleBlocked(&s_authThrottle, ip, now, kAuthLimits, &retry)) {
+    server.sendHeader("Retry-After", String(retry));
+    server.send(429, "text/plain", kTooManyMsg);
+    return false;
+  }
+  if (server.authenticate("admin", g_set.panelPass.c_str())) {
+    authThrottleSuccess(&s_authThrottle, ip);
+    return true;
+  }
+  // A browser's first request carries no credentials; only a wrong guess counts.
+  if (server.hasHeader("Authorization")) {
+    authThrottleFail(&s_authThrottle, ip, now, kAuthLimits);
+    Serial.printf("[web] failed login from %s\n", server.client().remoteIP().toString().c_str());
+  }
+  server.requestAuthentication();
+  return false;
+}
+
 static bool authed() {
   // Host FIRST, because the cross-origin test below cannot see the attack it
   // matters for. That test only ever proved Origin and Host AGREE — and both
@@ -127,9 +162,7 @@ static bool authed() {
     }
   }
   if (!g_set.panelPass.length()) return true;
-  if (server.authenticate("admin", g_set.panelPass.c_str())) return true;
-  server.requestAuthentication();
-  return false;
+  return checkPassword();
 }
 
 static bool passwordSet() { return g_set.panelPass.length() > 0; }
@@ -1360,13 +1393,21 @@ static void handleNotFound() {
 // Decided on the peeked head of POST /update, before the multipart parser
 // reads a byte of the body: without it an unauthenticated client could still
 // stream megabytes through loop() before the upload callback said no.
-static int uploadPreAuth(const char* auth, size_t len) {
+static int uploadPreAuth(uint32_t ip, const char* auth, size_t len) {
   if (!passwordSet()) return 403;                       // S1 policy
-  return basicAuthMatches(auth, len, "admin", g_set.panelPass.c_str()) ? 0 : 401;
+  const uint32_t now = millis();
+  if (authThrottleBlocked(&s_authThrottle, ip, now, kAuthLimits, nullptr)) return 429;
+  if (basicAuthMatches(auth, len, "admin", g_set.panelPass.c_str())) {
+    authThrottleSuccess(&s_authThrottle, ip);
+    return 0;
+  }
+  if (len) authThrottleFail(&s_authThrottle, ip, now, kAuthLimits);
+  return 401;
 }
 
 void webBegin() {
   if (s_serverUp) return;
+  authThrottleInit(&s_authThrottle);
   server.setUploadAuth(uploadPreAuth);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);

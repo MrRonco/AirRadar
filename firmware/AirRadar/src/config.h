@@ -287,3 +287,10 @@
 // A reset before that boots the previous image.
 #define AR_OTA_CONFIRM_SETTLE_MS   (15UL * 1000UL)
 #define AR_OTA_CONFIRM_TIMEOUT_MS  (120UL * 1000UL)
+// Failed-login back-off (logic/auth_throttle.cpp, review S12), per client
+// address: free failures, then a lockout doubling per failure up to the cap.
+// Only attempts that carry credentials count. The touchscreen is never locked.
+#define AR_AUTH_FREE_FAILS          5
+#define AR_AUTH_LOCK_MS        (30UL * 1000UL)
+#define AR_AUTH_LOCK_MAX_MS    (15UL * 60UL * 1000UL)
+#define AR_AUTH_FORGET_MS      (15UL * 60UL * 1000UL)
