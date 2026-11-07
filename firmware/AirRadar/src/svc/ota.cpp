@@ -42,6 +42,8 @@ static bool     s_pending = false;
 static uint32_t s_passes = 0;
 static bool     s_wifiWasUp = false;
 static uint32_t s_wifiSince = 0;
+static bool     s_markFailed = false;
+static uint32_t s_markFailedMs = 0;
 
 static bool runningImagePendingVerify() {
   const esp_partition_t* p = esp_ota_get_running_partition();
@@ -69,13 +71,23 @@ void otaLoop(uint32_t nowMs) {
   s_passes++;
   if (g_wifiUp && !s_wifiWasUp) s_wifiSince = nowMs;
   s_wifiWasUp = g_wifiUp;
-  const OtaConfirmIn in = {true, s_passes, g_wifiUp, s_wifiSince, nowMs};
+  const OtaConfirmIn in = {true,     s_passes,     g_wifiUp, s_wifiSince,
+                           nowMs,    s_markFailed, s_markFailedMs};
   if (otaConfirmDecide(in) != OTA_CONFIRM_NOW) return;
   const esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
-  Serial.printf("[ota] image confirmed after %lu s (%s)%s\n", (unsigned long)(nowMs / 1000),
-                g_wifiUp ? "Wi-Fi up" : "no Wi-Fi, timeout",
-                e == ESP_OK ? "" : " - mark_valid FAILED");
+  if (e != ESP_OK) {
+    // Still PENDING_VERIFY in otadata: forgetting it here would roll a good
+    // image back on its next reboot (review R2-S9). Ask again later.
+    Serial.printf("[ota] mark_valid FAILED (%s) - retrying in %lu s\n", esp_err_to_name(e),
+                  (unsigned long)(AR_OTA_CONFIRM_RETRY_MS / 1000));
+    s_markFailed = true;
+    s_markFailedMs = nowMs;
+    return;
+  }
+  Serial.printf("[ota] image confirmed after %lu s (%s)\n", (unsigned long)(nowMs / 1000),
+                g_wifiUp ? "Wi-Fi up" : "no Wi-Fi, timeout");
   s_pending = false;
+  s_markFailed = false;
 }
 
 // ---- signed upload ----------------------------------------------------------

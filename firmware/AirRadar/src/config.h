@@ -286,6 +286,9 @@
 // A reset before that boots the previous image.
 #define AR_OTA_CONFIRM_SETTLE_MS   (15UL * 1000UL)
 #define AR_OTA_CONFIRM_TIMEOUT_MS  (120UL * 1000UL)
+// A failed mark-valid is retried this often until it succeeds (review R2-S9).
+// Each attempt is an otadata flash write, which shakes the panel (rule 22).
+#define AR_OTA_CONFIRM_RETRY_MS    (10UL * 1000UL)
 // Failed-login back-off (logic/auth_throttle.cpp, review S12), per client
 // address: free failures, then a lockout doubling per failure up to the cap.
 // Only attempts that carry credentials count. The touchscreen is never locked.

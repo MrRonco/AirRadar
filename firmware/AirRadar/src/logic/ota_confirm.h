@@ -9,7 +9,9 @@
 // now defers that (verifyRollbackLater) and asks this function, once per loop
 // pass, whether the image has done enough: one full loop pass with the
 // display up, then either Wi-Fi up for a settle period or, for a unit with no
-// network, a timeout. A reset before then boots the previous image.
+// network, a timeout. A reset before then boots the previous image. If the
+// mark itself fails (a flash write error), the image is still pending and is
+// asked about again after AR_OTA_CONFIRM_RETRY_MS (review R2-S9).
 //
 // Plain C++17, no Arduino types.
 #pragma once
@@ -22,6 +24,8 @@ struct OtaConfirmIn {
   bool     wifiUp;
   uint32_t wifiUpSinceMs;  // millis() when Wi-Fi last came up
   uint32_t nowMs;
+  bool     markFailed;     // the last mark-valid attempt failed (review R2-S9)
+  uint32_t markFailedMs;   // ...at this millis()
 };
 
 enum OtaConfirmAction { OTA_CONFIRM_NONE, OTA_CONFIRM_WAIT, OTA_CONFIRM_NOW };
