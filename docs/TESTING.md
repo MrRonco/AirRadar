@@ -39,12 +39,12 @@ in most rows.
 | Area | Today | Gap |
 |---|---|---|
 | CI | **None.** There is no workflow; `.github/` holds only `FUNDING.yml`. | Every gate below. |
-| Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **276 + 22 tests, 0 failed checks**, 33 logic files. It links OpenSSL 3's libcrypto as the oracle for the OTA framing. A second binary, `run_core`, links real firmware modules the logic suite cannot reach (`core/tracks.cpp` with `desktop/shim/`, and `net/feed_stream.h` with ArduinoJson 6.21.6 from the Arduino library folder), because the round-2 review's mutants survived exactly there. Since rc3 it also runs the production feed reader, `DeadlineStream` and `StreamByteReader` from `net/deadline_stream.h`, over a scripted client (`tests/host/net_shim/Client.h` carries the core's `Stream`/`Client` interface), so the budget stops and the no-over-read property are tested on the classes the device runs. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
+| Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **329 + 22 tests, 0 failed checks**, 36 logic files, plus the vendored TJpgDec (`third_party/tjpgd/`, C, same sanitizers). It links OpenSSL 3's libcrypto as the oracle for the OTA framing. A second binary, `run_core`, links real firmware modules the logic suite cannot reach (`core/tracks.cpp` with `desktop/shim/`, and `net/feed_stream.h` with ArduinoJson 6.21.6 from the Arduino library folder), because the round-2 review's mutants survived exactly there. Since rc3 it also runs the production feed reader, `DeadlineStream` and `StreamByteReader` from `net/deadline_stream.h`, over a scripted client (`tests/host/net_shim/Client.h` carries the core's `Stream`/`Client` interface), so the budget stops and the no-over-read property are tested on the classes the device runs. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
 | Coverage | `make -C tests/host coverage` (clang source-based) over **both** binaries, one merged profile. It reports every logic file plus `net/feed_stream.h` and `net/deadline_stream.h`, and `tests/host/cov_floor.sh` **fails the run** if any of them, or `tracksApplyPending` in `core/tracks.cpp`, is below 80% of lines. At rc3: lowest file `feed_policy.cpp` 89.6%, both readers 100%, `tracksApplyPending` 98.7%; total 99.1% lines. | The rest of `core/tracks.cpp` (selection, dead reckoning) is reported per function but not gated: 51.7% of the file. |
 | Browser tests | `tests/web/`: Playwright tests for the console (`console_csp`, `console_xss`, via `run.sh`) and the flasher (`flasher.test.mjs`, via `npm test`, Playwright pinned by lockfile). | Not in CI; no axe scan. |
 | Release checks | `tests/release/no-diag-endpoints.sh` (no `AR_DIAG` endpoint in a release ELF) and `ota-rollback-hook.sh` (the `verifyRollbackLater` override is linked); `tests/tools/test_ota_sign.sh` (the signer, with throwaway keys); `tests/tools/test_release_out.sh` (`release-build.sh --out` refuses anything but its own output). | Run by hand. |
-| UI harness | `desktop/` compiles the real `ui_*.cpp`, `theme.cpp`, `brandcolor.cpp`, `bezel.cpp`, `spark.cpp`, `state.cpp`, `tracks.cpp`, `units.cpp` and seven `logic/` files against SDL2 and thin shims. It renders 9 scenarios and the settings, legend, time-zone, map and seven first-run screens (`--firstrun`), in a window or headless (`--shot`). `--check` drives the real screens through four behaviour sequences (`wifi`, `coords`, `firstrun`, `feeder`) against a model of the core's station in `shim/WiFi.h`. It runs as a configured device with a password set; `--open-console` shows the no-password banner. `make shots` renders all 9 scenarios and the first-run screens and runs every check. | Output is **not deterministic**: `millis()` and `time()` are real clocks, so the clock card and any in-flight blip glide differ between runs. There are no baselines and no comparison. |
-| Map preview | `firmware/tools/tintpreview.py` runs `maptiles.cpp`'s tint arithmetic over real CARTO tiles. | **Blocked**: CARTO's keyless tiles are now an "API KEY REQUIRED" placeholder, so it has nothing real to show until a map source is chosen (`ROADMAP.md`). |
+| UI harness | `desktop/` compiles the real `ui_*.cpp`, `theme.cpp`, `brandcolor.cpp`, `bezel.cpp`, `spark.cpp`, `state.cpp`, `tracks.cpp`, `units.cpp` and seven `logic/` files against SDL2 and thin shims. It renders 9 scenarios and the settings, legend, time-zone, map and seven first-run screens (`--firstrun`), and the map credit (`--screen credit`, which checks its box, clearance and contrast against values worked out from `config.h`; `--legacy-map` credits a kept older-recipe ground, `--map` loads a real ground from `tintpreview.py --rgb565`), in a window or headless (`--shot`). `--check` drives the real screens through four behaviour sequences (`wifi`, `coords`, `firstrun`, `feeder`) against a model of the core's station in `shim/WiFi.h`. It runs as a configured device with a password set; `--open-console` shows the no-password banner. `make shots` renders all 9 scenarios, the credit and the first-run screens and runs every check. | Output is **not deterministic**: `millis()` and `time()` are real clocks, so the clock card and any in-flight blip glide differ between runs. There are no baselines and no comparison. |
+| Map preview | `firmware/tools/tintpreview.py` reads the provider block of `config.h` and runs `maptiles.cpp`'s RGB565 quantisation, tone, tint and lens arithmetic over real Esri tiles; `--selftest` checks the tone against the same hand values as `test_tile_provider.cpp`. | For JPEG, Pillow's decoder rounds YCbCr slightly differently from TJpgDec; no bezel. |
 | Target build | Built on the owner's Mac with `arduino-cli` and exact pins: core 3.3.10, LVGL 8.3.11, LovyanGFX 1.2.25, ArduinoJson 6.21.6 and PubSubClient 2.8.0. Warnings are compared by hand with the baseline: the same 2 in `src/` as v7.2.6. | No CI compile. The pins are written out in three places and nothing checks that they agree. |
 | Size | The v7.3.0 integration build is 1,687,727 bytes, about 54% of the 3 MB app slot (v7.2.6: 1,657,552). Globals 83,128 B. | No budget, so nothing notices growth. Static internal DRAM, the resource that actually runs out (rules 9 and 11), isn't tracked. |
 | Static analysis | None. | cppcheck and clang-tidy with a baseline. |
@@ -380,7 +380,8 @@ untrusted input:
 | `/api/config` POST body through `apiCfgValidate` | LAN client | Untrusted |
 | Form validators: `numericArg`, hex, range, Host and Origin pair | LAN client | Untrusted |
 | `buildAltUrl`, `urlAuthority`, callsign sanitising, logo key/path | Settings and wire data | Mixed |
-| PNG decode of tiles and logos (LovyanGFX's decoder, if it builds on the host) | CARTO and logo hosts over TLS | Untrusted (later phase) |
+| JPEG base-map tiles through `tileDecodeJpeg` (jpeg_check + the vendored TJpgDec), then the bare decoder with no validator. **Exists, by hand:** `make -C tests/host fuzz-tile` (below). The oracle, `tileJpegFuzzOne` in `tests/host/test_tile_fuzz.cpp`, is also the libFuzzer entry under `-DAR_LIBFUZZER`, and runs in the unit suite as a seeded 6,000-mutant loop | Esri over TLS with no certificate validation | Untrusted |
+| PNG decode of logos (LovyanGFX's decoder, if it builds on the host) | Logo host over TLS | Untrusted (later phase) |
 
 Run settings:
 
@@ -388,6 +389,40 @@ Run settings:
   so the run can be reproduced.
 - **Nightly:** 30 minutes per target. New crashes open an issue with the
   minimised input.
+
+**The tile fuzzer, today.** Apple clang ships no libFuzzer runtime, so
+`tests/host/fuzz_tile.cpp` is a small coverage-guided driver of our own on
+SanitizerCoverage's `trace-pc-guard`, adopted from the v7.3.0 security
+review's scratch fuzzer. It calls the same `LLVMFuzzerTestOneInput` libFuzzer
+would, under ASan + UBSan, and mixes mutation of the corpus (header-aware:
+scan bytes, length fields, table bytes, header/scan splicing) with a
+generator of random valid prefix codes, quantisers, sampling and restarts.
+
+```sh
+make -C tests/host fuzz-tile                  # 60 s, seed 1
+make -C tests/host fuzz-tile FUZZ_SECS=1800 FUZZ_SEED=7
+make -C tests/host fuzz-tile-redzone-check    # the redzones are live
+```
+
+- **Intra-pool redzones.** The decoder's pool is one heap block, so plain
+  ASan cannot see one table overrunning into the next. The fuzz build
+  defines `AR_JD_REDZONES` (a test hook in `ar_tjpgd.c`'s `alloc_pool`,
+  never in the firmware or the unit suite): every allocation is followed by
+  4 B of slack and 60 B of poisoned memory, the work buffer excepted (its
+  spill into the MCU buffer is by design). The slack exists for one reviewed
+  read, `huffext`'s `pb[16]`; `fuzz-tile-redzone-check` removes it and must
+  see ASan report exactly that read, which proves the hook is live. A clean
+  fuzz run without that check proves nothing about the pool.
+- **Corpus.** `FUZZ_CORPUS` (default `tests/host/build/fuzz/corpus`, never
+  committed) is seeded with 22 synthetic files from `jpeg_builder.h` (every
+  sampling, with and without restarts and texture, grey, the patch 1
+  overflow, the patch 8 extreme coefficients), and collects every input that
+  reaches a new edge, one file each, the layout libFuzzer reads. No real
+  tile is committed: they are Esri's content, and a tile near a home locates
+  it. Real tiles of public places can be dropped into the directory by hand.
+- **Measured:** 60 s from the seeds is ~106,000 executions, 316 of 740 edges,
+  0 findings (seed 1). The security review ran ~5.8 M executions of the same
+  driver, also 0 on the validated path.
 
 **Corpus inputs are synthetic.** A real `aircraft.json` from the owner's
 feeder is a map of the sky around the owner's home: positions cluster on the
@@ -579,7 +614,7 @@ and the result is stated in the merge message.
 | Merged-image and manifest test | script | PR, push, release | 1 | **Exists** inside `tools/release-build.sh` (components byte-identical, byte 2 = DIO, NVS all `0xFF`, hashes); no manifest check |
 | Release ELF checks | `tests/release/*.sh` | release | 1 | **Exists**: no `AR_DIAG` endpoint, rollback hook linked |
 | Harness build and headless smoke | make, SDL2 | PR, push | 1 | By hand (`make shots`, all 9 scenarios) |
-| Unit tests (64- and 32-bit), ASan + UBSan | `tests/host` (`minitest.h`) | PR, push | 2 | **Exists**, 64-bit only: 276 + 22 tests, 0 failed |
+| Unit tests (64- and 32-bit), ASan + UBSan | `tests/host` (`minitest.h`) | PR, push | 2 | **Exists**, 64-bit only: 329 + 22 tests, 0 failed |
 | Coverage ≥ 80% per logic file | llvm-cov | PR, push | 2 | **Exists and fails the run** locally (`cov_floor.sh`, since rc3); not yet in CI |
 | OTA signer | `tests/tools/test_ota_sign.sh` | PR, push, release | 2 | **Exists** |
 | Release output guard | `tests/tools/test_release_out.sh` | PR, push, release | 2 | **Exists** |
@@ -587,7 +622,7 @@ and the result is stated in the merge message.
 | Static analysis with a baseline | cppcheck, clang-tidy | PR, push | 4 | Not started |
 | Console: CSP and XSS | Playwright (`tests/web/run.sh`) | PR, push | 4 | **Exists** |
 | Flasher: Playwright, axe, CSP | Playwright (`npm test`) | PR, push | 4 | **Exists** without axe |
-| Fuzzing | libFuzzer | PR (60 s), nightly | 5 | Not started |
+| Fuzzing | libFuzzer; for tiles, `make fuzz-tile` (own driver) | PR (60 s), nightly | 5 | Tile path only, by hand (§4.8) |
 | Release: checksums, cosign, provenance, SBOM | release workflow | tag | 5 | SHA-256 files and the OTA signature only, from the owner's Mac |
 | Advisory watch | scheduled job | weekly | 5 | Not started |
 
@@ -694,9 +729,10 @@ install is tested on a **spare or deliberately erased board**.
 | 17 | Rollback: a signed test image that resets in `setup()` after the display comes up | Boots the previous image within 2 resets |
 | 18 | Six wrong passwords from one address | 401 ×5, then 429 with `Retry-After: 30`; the panel's own settings stay usable |
 | 19 | Four connections each sending one header byte a second | `/api/stalls` web stage stays under 100 ms; each connection gets 408 at about 2 s |
-| 20 | Map with today's keyless CARTO | `airradar_map_status{reason="provider_placeholder"}`, no `/mp/r*` written (FATFS free bytes unchanged), at most one fetch per backoff step |
+| 20 | Map from Esri World Dark Gray Base | `airradar_map_status{reason="ok"}` within one fetch; the credit under the disc, both lines, legible at 0.9 m (and on `/screen.bmp` its brightest ink at least 3:1 against the ground beside it; do not publish that capture); one `/mp/r*` write per range. On an upgraded panel, while the kept pre-7.3.0 map is still shown, the credit reads "(c) OpenStreetMap contributors (c) CARTO" |
+| 21 | Tile decode cost on core 0 (security review S-S6, code review HIL 3) | Serial `[map] decode N ms in all, worst tile W ms, stack free S B` after each 15-tile fetch: **N at most 1,500**, **W at most 1,000**, **S at least 2,048**; no task-watchdog line and no reboot during the fetch; `airradar_heap_largest` never below 20 KB around it. Record N, W and S. |
 
-Items 16–20 are a summary. The full v7.3.0 HIL list, with every expected
+Items 16–21 are a summary. The full v7.3.0 HIL list, with every expected
 value, is in the work-package reports and belongs in `docs/hil/v7.3.0.md`
 when the RC is soaked.
 
@@ -733,7 +769,7 @@ change:
   - the feeder JSON (plain HTTP on the LAN, and the cloud fallback);
   - adsbdb, Open-Meteo and open-notify (the last is plain HTTP on purpose,
     so it is MITM-able);
-  - CARTO tiles and logo PNGs, decoded on the device;
+  - Esri JPEG tiles and logo PNGs, decoded on the device;
   - MQTT;
   - any buffer, `strlcpy`, `snprintf` or ArduinoJson capacity change in these
     paths.
@@ -783,7 +819,7 @@ fixture, an HIL record), a separate pass checks for personal data. It covers
 all text, fixtures and image metadata, and **what the screenshots actually
 show**:
 
-- **Never publish a device capture.** `/screen.bmp` renders the CARTO
+- **Never publish a device capture.** `/screen.bmp` renders the map
   ground around the owner's location, with the bearing bezel centred on it,
   so a panel screenshot is a map of where the owner lives. Worse, it carries
   real traffic, a date and a time, and per-aircraft distances: anyone with

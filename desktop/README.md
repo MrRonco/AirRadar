@@ -54,6 +54,8 @@ Mouse is touch. Clicking the range chevrons, the gear and the `?` all work.
 ./airradar-ui --shot out.bmp --screen settings --scroll 170
 ./airradar-ui --shot out.bmp --screen map          # the base-map layer alone
 ./airradar-ui --shot out.bmp --screen update       # OTA notice; checks it flushes once
+./airradar-ui --shot out.bmp --screen credit --scenario 8   # map credit; checks its box
+./airradar-ui --shot out.bmp --legacy-map          # credit a kept CARTO image instead
 ./airradar-ui --shot out.bmp --map ground.rgb565   # a real ground instead
 ./airradar-ui --shot out.bmp --open-console        # no Web & API password
 ./airradar-ui --shot out.bmp --firstrun location   # a first-run step (below)
@@ -143,7 +145,7 @@ Everything about *the panel* is absent:
 - **Not the panel's colour.** sRGB on a Mac display is not the IPS. The map
   tint constants in `maptiles.cpp` were calibrated on the real thing.
 - **Not cartography.** The ground is synthetic. Its *statistics* are now
-  calibrated against a real z8 `dark_nolabels` mosaic — water at luma 9, land
+  calibrated against a real z8 `dark_nolabels` mosaic — land at luma 9, water
   at 38, mean 19 — because the first version was a smooth field averaging 76
   and made the map look four times brighter than the device draws it. It still
   cannot show you a label, a coastline you would recognise, or what a style
@@ -211,6 +213,6 @@ browser at `http://airradar.local/` with every request intercepted:
 
 `--map` takes the 800x480 RGB565 dump that
 `firmware/tools/tintpreview.py --rgb565` writes, for a real ground instead of
-the synthetic one. It needs CARTO tiles, and CARTO's raster basemaps now
-answer keyless requests with an "API KEY REQUIRED" placeholder tile, so the
-current images use the synthetic ground.
+the synthetic one. It fetches the provider config.h names (Esri World Dark
+Gray Base since v7.3.0) and applies its tone remap; the published images
+still use the synthetic ground.

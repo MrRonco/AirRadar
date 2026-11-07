@@ -315,15 +315,20 @@ reviews.
    2,513-byte "API KEY REQUIRED" PNG: HTTP 200, a well-formed 256x256 image
    that passes every decode check. v7.2.6 would have stitched fifteen of them,
    and because a cache file is trusted forever, shown the placeholder on that
-   device permanently. `logic/tile_guard.cpp` refuses a mosaic when a tile's
-   ETag starts with `"wm-` or when every tile has the same CRC, and a refused
-   mosaic is never resampled or written; `/metrics` reports
-   `airradar_map_status{reason="provider_placeholder"}` for the ETag and
+   device permanently. That is why v7.3.0 moved to Esri World Dark Gray Base,
+   which has a stand-in of its own: past its coverage it serves one light-grey
+   "Map data not yet available" JPEG (mean luma 204.7 against 65-76 for real
+   tiles). `logic/tile_guard.cpp` judges PIXELS measured in the mosaic slot:
+   a tile at or above `AR_TILE_NODATA_LUMA` stops the mosaic, and so does a
+   mosaic whose every tile has the same CRC. A refused mosaic is never
+   resampled or written; `/metrics` reports
+   `airradar_map_status{reason="provider_placeholder"}` for the stand-in and
    `identical_tiles` for the CRC rule, which is a suspicion rather than the
-   provider's mark. Same lesson as RainViewer's "Zoom Level Not Supported"
-   tile in v7.2.3: a decodable image proves nothing about what it shows. A
-   mosaic of identical tiles that are each one flat colour is open water (a
-   receiver at sea), not a placeholder, and is accepted (R2-C3).
+   provider's mark. (CARTO's ETag rule went with CARTO; Esri's ETags differ
+   for identical bytes.) Same lesson as RainViewer's "Zoom Level Not
+   Supported" tile in v7.2.3: a decodable image proves nothing about what it
+   shows. A mosaic of identical tiles that are each one flat colour is open
+   water (a receiver at sea), not a placeholder, and is accepted (R2-C3).
 36. **(v7.3) A parser's buffer does not bound the body, and a parse failure is
    not an outage.** The feed was deserialised whole into a 64 KB document; at
    about 540 B per fully populated aircraft on the device, it overflowed
@@ -353,7 +358,9 @@ reviews.
    record by record at load instead. A v7.2.x map has no trailer; while
    `/mp/key` still names the same home and a pre-trailer recipe, it is **kept
    and shown** for its own range until a verified fetch overwrites it
-   (`mapCacheClassify`, R2-C1). Rc1 wiped them instead, which on a placeholder
+   (`mapCacheClassify`, R2-C1). A file whose intact trailer names an OLDER
+   recipe but this range and place is treated the same way, so a recipe bump
+   (rule 24) refetches without ever blanking the map. Rc1 wiped them instead, which on a placeholder
    provider left the panel with no map at all, and the wipe added no safety the
    trailer did not already give.
 38. **(v7.3) Format the cache partition only when it is erased, and decide
@@ -498,14 +505,28 @@ README lists the sources; these are the details that matter in the code.
   less competitor for the single-slot TLS gate at a 15 s cadence. (The original
   "esp-tls leaks ~1.5 KB per connection" rationale is **retracted** — see
   `docs/V7_PORT.md` note 9.)
-- **Base map** — 5×3 CARTO `dark_nolabels` stitch → blue-tint → coverage-lens
-  dim → **bearing bezel** → 800×480 RGB565. The transient 1.9 MB mosaic is
-  freed immediately after resampling. Cached to FATFS `/mp/r<km>` keyed by
+- **Base map** — 5×3 Esri World Dark Gray Base stitch → **provider tone
+  remap** → blue-tint → coverage-lens dim → **bearing bezel** → 800×480
+  RGB565. The provider (host, `{z}/{y}/{x}` template, PNG or JPEG, tone,
+  no-data threshold, credit) is one block of `config.h`; swapping it is an
+  edit there plus an `AR_MAP_RECIPE` bump (`logic/tile_provider.h`). The
+  transient 1.9 MB mosaic and the 4 KB decoder pool are freed immediately
+  after resampling. Cached to FATFS `/mp/r<km>` keyed by
   `/mp/key`, which records where the cache was built (only a new place wipes
   it), and each file ends in its own trailer carrying `AR_MAP_RECIPE` (rules 24
-  and 37). Every tile passes `logic/png_check.cpp`
-  before LovyanGFX decodes it (its stride arithmetic wraps on a crafted IHDR),
-  and the mosaic passes the placeholder test (rule 35). Every automatic fetch
+  and 37). Each tile is routed by what its body IS (`net/tile_slot.cpp`;
+  Esri reports its format as MIXED). A JPEG passes `logic/jpeg_check.cpp` and
+  is then decoded by the **vendored, patched TJpgDec** in `third_party/tjpgd/`
+  (nine patches, each with a regression test that drives the bare decoder;
+  `make -C tests/host fuzz-tile` fuzzes it with intra-pool redzones) straight
+  into its mosaic slot, every output rectangle bounds-checked
+  (`logic/tile_decode.cpp`). Do not swap it for LovyanGFX's own copy or the
+  ROM one: neither can be patched. A PNG passes `logic/png_check.cpp` before
+  LovyanGFX decodes it (its stride arithmetic wraps on a crafted IHDR). The
+  mosaic passes the stand-in test (rule 35). The panel credits whoever made
+  the image on screen: Esri's whole copyright text on two lines, or CARTO's
+  for a kept pre-7.3.0 file (`logic/map_sched` `mapSchedCredit`).
+  Zoom is chosen as before; zoom+1 is a roadmap item. Every automatic fetch
   shares one backoff, 30 s doubling to 1 h (`logic/map_sched.cpp`); only a range
   or location change by the user bypasses it.
   **Flash writes are chunked at 32 KB** — one large write stalls the LCD DMA.
@@ -638,16 +659,21 @@ regardless of distance, and a fingertip is 8–10 mm.
   device, with a placeholder Web & API password, so published images carry no
   "WEB CONSOLE OPEN" banner; `--open-console` renders the banner state.
 - **The harness's ground is synthetic — never judge the MAP against it.**
-  `firmware/tools/tintpreview.py` fetches the real CARTO tiles and runs
-  `maptiles.cpp`'s own tint and lens arithmetic over them, which is the only
-  way to see a map change short of the panel. Two things it settled that the
-  harness had wrong: real `dark_nolabels` tiles average luma **19** (bimodal —
-  water 9, land 38, max 41) where the fake field averaged 76, and because the
-  tint's additive floors (+7/+14/+26) dominate at those levels,
-  `TINT_LUM_NUM` 16 -> 11 moves the disc mean only 27 -> 22. A knob that looks
-  decisive in the harness can be nearly inert on the device. Since CARTO's
-  keyless tiles became a placeholder (rule 35), it needs a keyed source to
-  show anything real.
+  `firmware/tools/tintpreview.py` reads the provider block of `config.h`,
+  fetches the real tiles and runs `maptiles.cpp`'s own RGB565 quantisation,
+  tone, tint and lens arithmetic over them (`--selftest` checks the tone
+  against hand values), which is the only way to see a map change short of
+  the panel. Two things it settled that the harness had wrong, on CARTO: real
+  `dark_nolabels` tiles averaged luma **19** (bimodal — **land 9** (57% of
+  pixels), **water 38** (21%), max 41: dark land, lighter water; this file
+  had the two labels swapped until v7.3.0) where the fake field averaged 76,
+  and because the tint's additive floors
+  (+7/+14/+26) dominate at those levels, `TINT_LUM_NUM` 16 -> 11 moved the
+  disc mean only 27 -> 22. A knob that looks decisive in the harness can be
+  nearly inert on the device. Esri's raw tiles run the other way (land ~68
+  lighter than water 34), and the tone inverts them back to CARTO's look:
+  London z8 after the tone, mean 25, land 12 (56%), water 45 (40%), roads
+  and borders below land.
 - Regenerate images with `firmware/tools/genassets.py`.
 - **Fonts: six faces.** `font_hero56` / `font_clock36` (InterDisplay Light,
   **tnum frozen**), `font_id28` (Inter Medium), `font_val22` (Inter Medium,

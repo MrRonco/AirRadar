@@ -17,6 +17,7 @@ Full licence texts are in [`LICENSES/`](LICENSES/).
 |---|---|---|
 | [LVGL](https://lvgl.io) 8.3.11 | MIT | [`MIT-LVGL.txt`](LICENSES/MIT-LVGL.txt) |
 | [LovyanGFX](https://github.com/lovyan03/LovyanGFX) 1.2.25 | BSD-2-Clause (FreeBSD) | [`BSD-2-Clause-LovyanGFX.txt`](LICENSES/BSD-2-Clause-LovyanGFX.txt) |
+| [TJpgDec](http://elm-chan.org/fsw/tjpgd/00index.html) R0.01c by ChaN, as modified for LovyanGFX 1.2.25, vendored and patched in `firmware/AirRadar/src/third_party/tjpgd/` (decodes the base-map tiles) | ChaN's TJpgDec licence (permissive; retain the notice) + BSD-2-Clause for the LovyanGFX changes | [`TJpgDec-ChaN.txt`](LICENSES/TJpgDec-ChaN.txt) |
 | [ArduinoJson](https://arduinojson.org) 6.21.6 | MIT | [`MIT-ArduinoJson.txt`](LICENSES/MIT-ArduinoJson.txt) |
 | [PubSubClient](https://github.com/knolleary/pubsubclient) 2.8 | MIT | [`MIT-PubSubClient.txt`](LICENSES/MIT-PubSubClient.txt) |
 | [arduino-esp32](https://github.com/espressif/arduino-esp32) core 3.3.10 | LGPL-2.1-or-later | [`LGPL-2.1.txt`](LICENSES/LGPL-2.1.txt) |
@@ -89,12 +90,21 @@ remain OFL.
 
 ## Map data and imagery
 
-Base map tiles are fetched at runtime from **CARTO** and rendered on-device. Map
-images committed to this repository under `docs/` are derived rasters of those
-tiles.
+Base map tiles are fetched at runtime from **Esri World Dark Gray Base**
+([`server.arcgisonline.com`](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer))
+and rendered on-device; nothing from it is stored in this repository. The
+images under `docs/` use the desktop harness's synthetic ground, not map
+tiles. Before v7.3.0 the tiles came from CARTO.
 
-> Base map © [CARTO](https://carto.com/attributions) ·
-> Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors
+> Base map: Esri, HERE, Garmin, ©
+> [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, and the
+> GIS user community
+
+That is the layer's own copyright text, whole. The panel shows it under the
+scope (on two lines) whenever an Esri map is drawn, and the web console shows
+it in its footer. A map image kept from before v7.3.0 is CARTO's, and until
+the first Esri fetch replaces it the panel credits "(c) OpenStreetMap
+contributors (c) CARTO" instead.
 
 OpenStreetMap data is licensed under the
 [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/). If you

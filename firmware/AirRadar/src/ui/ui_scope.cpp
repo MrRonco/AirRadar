@@ -48,8 +48,10 @@ static const int   LBL_W        = 72;
 static const int   LBL_H        = 14;           // one F_MONO11 line
 static const lv_opa_t SEL_RING_OPA = 210;
 // The credit has to be legible, not prominent -- it is a licence obligation,
-// not a reading. C_MUTE at this opacity sits below the range numerals.
-static const lv_opa_t ATTRIB_OPA   = 150;
+// not a reading, so it takes the meta rank: C_MUTE, at FULL opacity. At 150
+// it measured 1.48:1 against the ground under it (C-M2); desktop's
+// `--screen credit` holds every line to 3:1.
+static const lv_opa_t ATTRIB_OPA   = LV_OPA_COVER;
 static const lv_opa_t MIL_BOX_OPA  = 170;
 static const int   LBL_OFF_X    = HOLDER_SZ + 4; // label beside the jet
 static const int   LBL_OFF_Y    = 10;
@@ -171,7 +173,8 @@ static Blip s_blips[AR_MAX_TRACKS];
 
 static lv_obj_t* s_clip         = nullptr;   // circular clip container
 static lv_obj_t* s_mapImg       = nullptr;
-static lv_obj_t* s_attrib       = nullptr;   // CARTO/OSM credit, map layer only
+static lv_obj_t* s_attrib       = nullptr;   // tile provider credit, map layer only
+static MapCredit s_attribFor    = MAPCR_NONE;   // whose credit s_attrib holds
 static bool      s_issRaisePending = false;  // z-order fix deferred out of blipBuild
 // B10. Blips are created LAZILY, so every newly seen aircraft lands above the
 // range numerals and can sit on one -- the selection ring bisecting "250" was
@@ -205,6 +208,16 @@ static inline void setHidden(lv_obj_t* o, bool hide) {
   if (hide == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;   // no-op write
   if (hide) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
   else      lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+// The map credit, centred in the gutter below the disc for however many lines
+// its text has. Only ever called when the text changes.
+static void attribPlace(const char* text) {
+  int lines = 1;
+  for (const char* p = text; *p; p++) lines += *p == '\n';
+  const int gutterTop = SCOPE_Y0 + SCOPE_D;
+  const int h = lines * lv_font_get_line_height(F_MONO11);
+  lv_obj_align(s_attrib, LV_ALIGN_TOP_MID, 0, gutterTop + (SCR_H - gutterTop - h) / 2);
 }
 
 // Plain lv_objs are clickable+scrollable by default; decorations must not
@@ -634,18 +647,21 @@ void scopeBuild(lv_obj_t* parent) {
 
   // B5. AR_TILE_ATTRIB has existed in config.h since the map landed and a
   // full-source grep found only its own definition -- it was never drawn.
-  // CARTO's free basemap terms ask for visible attribution and this project
-  // ships a public one-click installer, so that is a licence problem rather
-  // than a design one.
+  // The tile provider's terms ask for visible attribution (Esri's since
+  // v7.3.0, CARTO's before) and this project ships a public one-click
+  // installer, so that is a licence problem rather than a design one.
   //
-  // It goes in the gutter below the disc, which measured empty on all thirteen
-  // captures: the disc bottom is SCOPE_Y0 + SCOPE_D and the cards either side
-  // stop short of the centre. One static label, no per-frame cost, and the
-  // string is already 7-bit ASCII so no font work.
+  // It goes in the 28-row gutter below the disc (rows 452-479), between the
+  // cards' boxes (x 12-179 and 620-787). Esri's whole copyrightText is two
+  // lines there (C-M1): 37 and 40 characters at 8 px, so a 320 x 26 box at
+  // x 240-559, rows 453-478 -- 60 px clear of each card. desktop's
+  // `--screen credit` checks exactly those numbers, computed from config.h.
+  // One static label, no per-frame cost, change-cached text and visibility,
+  // and 7-bit ASCII ("(c)": font_micro13 has no copyright sign).
   s_attrib = makeMicroLabel(parent, AR_TILE_ATTRIB, C_MUTE);
   lv_obj_set_style_text_opa(s_attrib, ATTRIB_OPA, 0);
-  lv_obj_align(s_attrib, LV_ALIGN_TOP_MID, 0,
-               SCOPE_Y0 + SCOPE_D + (SCR_H - (SCOPE_Y0 + SCOPE_D) - 16) / 2);
+  lv_obj_set_style_text_align(s_attrib, LV_TEXT_ALIGN_CENTER, 0);
+  attribPlace(AR_TILE_ATTRIB);
   lv_obj_add_flag(s_attrib, LV_OBJ_FLAG_HIDDEN);
 
   s_clip = lv_obj_create(parent);
@@ -869,5 +885,16 @@ void scopeApplyMapImage() {
   bool haveImg = (lv_img_get_src(s_mapImg) != nullptr);
   const bool mapShown = g_set.mapEn && haveImg;
   setHidden(s_mapImg, !mapShown);
-  if (s_attrib) setHidden(s_attrib, !mapShown);   // credit the tiles, not the app
+  if (!s_attrib) return;
+  // Credit whoever made the pixels on screen (C-L1): a kept older-recipe
+  // file is CARTO's until the first verified fetch replaces it. Text changes
+  // only when the owner does -- change-cached, like every dynamic write.
+  const MapCredit credit = mapShown ? mapImageCredit() : MAPCR_NONE;
+  if (credit != MAPCR_NONE && credit != s_attribFor) {
+    const char* text = credit == MAPCR_LEGACY ? AR_TILE_ATTRIB_LEGACY : AR_TILE_ATTRIB;
+    lv_label_set_text_static(s_attrib, text);
+    attribPlace(text);                 // one line or two: re-centre in the gutter
+    s_attribFor = credit;
+  }
+  setHidden(s_attrib, credit == MAPCR_NONE);
 }

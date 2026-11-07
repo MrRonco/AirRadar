@@ -103,6 +103,7 @@ void mapLoop(uint32_t) {}
 void mapRequestRefresh() { fakeMapBuild(); }
 const lv_img_dsc_t* mapImage() { return fakeMapImage(); }
 uint32_t mapGeneration() { return fakeMapGen(); }
+MapCredit mapImageCredit() { return fakeMapImage() ? fakeMapCredit() : MAPCR_NONE; }
 uint16_t* mapCleanBuf() { return fakeMapBuf(); }
 uint16_t* mapShowBuf(bool) { return nullptr; }
 void mapPublishShow(const lv_area_t*) {}

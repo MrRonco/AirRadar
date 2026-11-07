@@ -609,7 +609,10 @@ static void htmlAppendFooter(String& h, const char* nonce) {
          "<a href='https://" AR_REPO_URL "'>" AR_REPO_URL "</a> &middot; " AR_AUTHOR_LINE
          "<br><a href='/api/state'>/api/state</a> &middot; "
          "<a href='/screen.bmp'>/screen.bmp</a> &middot; "
-         "<a href='/metrics'>/metrics</a></p></div>");
+         "<a href='/metrics'>/metrics</a>"
+         // The tile provider's credit (config.h): a compile-time literal,
+         // never user data, so nothing to escape.
+         "<br>Base map: " AR_TILE_ATTRIB_HTML "</p></div>");
   // Polling is deliberately gentle: the web server runs inside loop() next to
   // LVGL, and every request is a fresh TCP connection against a 16-slot PCB
   // pool. Hidden tabs stop polling entirely.

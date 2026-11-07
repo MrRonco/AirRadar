@@ -28,6 +28,7 @@
 #include "../firmware/AirRadar/src/ui/ui.h"
 #include "../firmware/AirRadar/src/net/maptiles.h"
 #include "fakemap.h"
+#include "check_credit.h"
 #include "demo_home.h"
 
 static SDL_Window*   s_win = nullptr;
@@ -146,6 +147,12 @@ static bool checkUpdateNotice() {
   return bad == 0;
 }
 
+// The whole screen, now: what a check needs between two states.
+static void redrawAll() {
+  lv_obj_invalidate(lv_scr_act());
+  lv_refr_now(nullptr);
+}
+
 static void banner() {
   printf("\nAirRadar UI harness — %dx%d\n", SCR_W, SCR_H);
   printf("  1..%d  scenario      SPACE  next scenario\n", SCN_COUNT);
@@ -183,7 +190,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--scroll") && i + 1 < argc) scrollY = atoi(argv[++i]);
     // --map FILE swaps the synthetic ground for a real one: an 800x480
     // little-endian RGB565 dump written by firmware/tools/tintpreview.py
-    // --rgb565, i.e. real CARTO tiles through maptiles.cpp's own tint and lens.
+    // --rgb565, i.e. real provider tiles through maptiles.cpp's tone, tint and lens.
     // For publishable images, where a made-up coastline would undersell what
     // the panel actually draws; keep the synthetic ground for layout work.
     else if (!strcmp(argv[i], "--map") && i + 1 < argc) mapFile = argv[++i];
@@ -192,6 +199,9 @@ int main(int argc, char** argv) {
     // because that banner is a warning about one device's configuration, and
     // it does not belong on every published image of the product.
     else if (!strcmp(argv[i], "--open-console")) openConsole = true;
+    // --legacy-map credits the ground as a kept older-recipe file would be
+    // (CARTO's credit, code review C-L1) instead of the configured provider.
+    else if (!strcmp(argv[i], "--legacy-map")) fakeMapSetLegacy(true);
     // --check NAME drives the real screens through a behaviour sequence and
     // exits non-zero on a failed expectation (checks.cpp). Headless.
     else if (!strcmp(argv[i], "--check") && i + 1 < argc) check = argv[++i];
@@ -283,6 +293,10 @@ int main(int argc, char** argv) {
     lv_timer_handler();
     if (!strcmp(screen, "update") && !checkUpdateNotice()) {
       fprintf(stderr, "update notice check FAILED\n");
+      return 1;
+    }
+    if (!strcmp(screen, "credit") && !checkCredit(s_fb, redrawAll)) {
+      fprintf(stderr, "credit check FAILED\n");
       return 1;
     }
     // --screen map writes the base-map layer alone -- ground, tint, coverage

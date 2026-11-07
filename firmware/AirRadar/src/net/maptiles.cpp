@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Franco Raso
-// maptiles.cpp — CARTO dark_all slippy-tile base map for the scope.
+// maptiles.cpp — the slippy-tile base map for the scope. The provider (host,
+// URL template, PNG or JPEG, tone remap) is config.h's provider block.
 //
 // Flow: mapRequestRefresh() (loop ctx) arms a fetch. mapLoop() (loop ctx)
 // snapshots {lat,lon,rangeKm} into a job struct and spawns a core-0 task.
-// The task downloads the 3x3 tile grid around home, stitches the tiles into
-// a 768x768 mosaic, nearest-neighbour resamples the metre-window into the
-// BACK buffer at MAP_SIZE with the approved blue tint + vignette, then sets
-// stitchedReady. mapLoop() swaps front/back and bumps the generation counter
+// The task downloads the 5x3 tile grid around home, decodes the tiles into
+// a 1280x768 mosaic, nearest-neighbour resamples the metre-window into the
+// BACK buffer at MAP_SIZE with the provider's tone remap, then the approved
+// blue tint + coverage lens + bezel, then sets stitchedReady. mapLoop() swaps front/back and bumps the generation counter
 // so the UI re-sets its image source. A failed fetch never touches the front
 // buffer; it earns one 30 s retry, then waits for the next refresh request.
 //
@@ -28,15 +29,18 @@
 // Pixel arithmetic only -- no LVGL, no globals -- so it is safe on core 0.
 #include "../ui/bezel.h"
 #include "fscache.h"
-#include "../logic/png_check.h"
+#include "../logic/tile_decode.h"
+#include "../logic/tile_provider.h"
 #include "../logic/map_sched.h"
 #include "../logic/cache_rec.h"
 #include "../logic/crc32.h"
 #include "../logic/tile_guard.h"
+#include "tile_slot.h"
 #include "../logic/fetch_budget.h"
 
 // ---------- file-local constants ----------
 static const int      TILE_PX          = 256;                  // slippy tile edge
+static_assert(TILE_PX % kTileMcuPx == 0, "tileDecodeJpeg refuses a tile edge of partial MCUs");
 // 5x3, not 3x3: the output is now 800x480 at the disc's metres-per-pixel, so a
 // 768 px mosaic no longer spans it. Worst-case centring needs 2 tiles of margin
 // horizontally and 1 vertically.
@@ -46,7 +50,7 @@ static const int      MOSAIC_W         = TILE_PX * GRID_W;     // 1280
 static const int      MOSAIC_H         = TILE_PX * GRID_H;     // 768
 static const int      ZOOM_MIN         = 3;
 static const int      ZOOM_MAX         = 12;
-static const size_t   TILE_BUF_BYTES   = 80 * 1024;            // PNG download buffer
+static const size_t   TILE_BUF_BYTES   = 80 * 1024;            // one tile body (Esri: 2-11 KB)
 static const size_t   MAP_BUF_BYTES    = (size_t)MAP_W * MAP_H * 2;   // 768,000
 static const size_t   MOSAIC_BUF_BYTES = (size_t)MOSAIC_W * MOSAIC_H * 2;
 static const uint32_t HTTP_TIMEOUT_MS  = 10000;
@@ -70,6 +74,10 @@ static const int   TINT_R_PCT        = 32,  TINT_R_ADD = 7;
 static const int   TINT_G_PCT        = 62,  TINT_G_ADD = 14;
 static const int   TINT_B_PCT        = 105, TINT_B_ADD = 26;
 static const float VIGNETTE_STRENGTH = 0.55f;
+// The provider's own tone remap, before all of the above (config.h).
+static const TileTone kTileTone = {AR_TILE_TONE_BASE, AR_TILE_TONE_PIVOT, AR_TILE_TONE_NUM,
+                                   AR_TILE_TONE_DEN};
+static const bool     kTileJpeg = AR_TILE_FORMAT == AR_TILE_FMT_JPEG;
 
 // ---------- persistent tile cache ----------
 // The stitched map only depends on {lat, lon, rangeKm}. Coordinates change
@@ -110,6 +118,7 @@ static uint16_t* s_front   = nullptr;
 static uint16_t* s_back    = nullptr;
 static uint16_t* s_mosaic  = nullptr;
 static uint8_t*  s_tileBuf = nullptr;
+static void*     s_jpegPool = nullptr;             // TJpgDec work memory, per fetch
 
 static lv_img_dsc_t s_imgDsc;                  // describes s_front for the UI
 
@@ -136,13 +145,9 @@ static void cachePath(int km, char* out, size_t cap) {
 // The trailer must cover everything the CACHED PIXELS depend on, not just
 // where they are (rule 24): changing the tile style or the tint ramp with a
 // place-only check leaves a device showing the old map forever -- the fetch
-// never runs, so there is nothing to notice. Bump AR_MAP_RECIPE whenever the
-// style, the tint or the resample changes; an old file then fails its own
-// trailer and is refetched and overwritten in place, with no wipe.
-// 4 = per-file trailer. rc1 also wiped every v7.2.x file at boot for it,
+// never runs, so there is nothing to notice. AR_MAP_RECIPE (config.h) names
+// the recipe. rc1 also wiped every v7.2.x file at boot for the trailer,
 // which on a placeholder provider meant no map at all; R2-C1 keeps them.
-#define AR_MAP_RECIPE 4   // 1 = dark_all @1.6  2 = nolabels @1.1  3 = +bezel
-                          // 4 = + per-file trailer (C2)
 static_assert(AR_MAP_RECIPE >= kMapFirstTrailerRecipe, "files must carry a trailer");
 
 static void cacheKeyNow(char* out, size_t cap) {
@@ -231,7 +236,7 @@ static MapLoad cacheLoad(int km, uint16_t* dst) {
     return MAPL_MISS;
   }
   if (use == MAPC_USE_LEGACY) {
-    Serial.printf("[map] cache hit r%d (kept from v7.2, refetch pending)\n", km);
+    Serial.printf("[map] cache hit r%d (kept: older recipe or v7.2, refetch pending)\n", km);
     return MAPL_LEGACY;
   }
   Serial.printf("[map] cache hit r%d (no network)\n", km);
@@ -313,16 +318,17 @@ static int chooseZoom(double latDeg, int rangeKm) {
   return best;
 }
 
-// GET one tile PNG into s_tileBuf (readBytes loop honouring Content-Length,
-// same pattern as the proven v6 Esri fetch). Validates the whole PNG structure
-// (logic/png_check) -- the decoder must never see a body that fails it.
-static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
-                           size_t& outLen, char* etag, size_t etagCap) {
+// GET one tile body into s_tileBuf (readBytes loop honouring Content-Length,
+// same pattern as the proven v6 Esri fetch). Nothing is validated here:
+// net/tile_slot sniffs the body and runs png_check or jpeg_check before
+// either decoder sees it.
+static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y, size_t& outLen) {
   outLen = 0;
-  etag[0] = '\0';
-  char url[128];
-  snprintf(url, sizeof(url), "https://%s/%s/%d/%d/%d.png",
-           AR_TILE_HOST, AR_TILE_STYLE, z, x, y);
+  char url[kTileUrlBytes];
+  if (!tileUrlFormat(url, sizeof(url), AR_TILE_HOST, AR_TILE_PATH, z, x, y)) {
+    Serial.printf("[map] tile %d/%d/%d: AR_TILE_PATH does not form a URL\n", z, x, y);
+    return false;
+  }
   HTTPClient http;
   http.setTimeout(HTTP_TIMEOUT_MS);
   http.setUserAgent(AR_USER_AGENT);
@@ -330,16 +336,12 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
     Serial.printf("[map] http.begin failed: %s\n", url);
     return false;
   }
-  // The ETag is how the provider marks its placeholder (B12, tile_guard.h).
-  static const char* kHdrs[] = {"ETag"};
-  http.collectHeaders(kHdrs, 1);
   const int code = http.GET();
   if (code != 200) {
     Serial.printf("[map] tile %d/%d/%d -> HTTP %d\n", z, x, y, code);
     http.end();
     return false;
   }
-  strlcpy(etag, http.header("ETag").c_str(), etagCap);
   const int clen = http.getSize();
   if (clen > (int)TILE_BUF_BYTES) {
     Serial.printf("[map] tile %d/%d/%d too big (%d B)\n", z, x, y, clen);
@@ -370,38 +372,31 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
                   z, x, y, (unsigned)total, clen);
     return false;
   }
-  // Before drawPng, always: lgfx_pngle's 32-bit stride wraps on a crafted
-  // IHDR and reads far past its scanline buffer (security review S2). The
-  // tile is a TILE_PX square; anything else is not a tile.
-  const PngCheck pc = pngCheck(s_tileBuf, total, TILE_PX, TILE_PX, nullptr);
-  if (pc != PNG_OK) {
-    Serial.printf("[map] tile %d/%d/%d rejected: %s (%u B)\n",
-                  z, x, y, pngCheckName(pc), (unsigned)total);
-    return false;
-  }
   outLen = total;
-  return true;
+  return true;                          // validated by decodeTileToMosaic's path
 }
 
-// Decode s_tileBuf into the reusable sprite, then blit into the mosaic at
-// grid slot (gx,gy). Sprite raw buffer is swap565 — handled at tint time.
-// flat: every pixel one colour (open water), which the B12 identical-tile
-// rule must not mistake for a placeholder (R2-C3).
-static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t pngLen, int gx, int gy,
-                               bool& flat) {
-  spr.fillScreen(0);
-  if (!spr.drawPng(s_tileBuf, (uint32_t)pngLen, 0, 0)) {
-    Serial.printf("[map] PNG decode failed (grid %d,%d)\n", gx, gy);
-    return false;
-  }
-  const uint16_t* src = (const uint16_t*)spr.getBuffer();
-  if (!src) return false;
-  flat = tilePixelsFlat(src, (size_t)TILE_PX * TILE_PX);
-  for (int row = 0; row < TILE_PX; row++) {
-    memcpy(&s_mosaic[(size_t)(gy * TILE_PX + row) * MOSAIC_W + gx * TILE_PX],
-           &src[(size_t)row * TILE_PX], (size_t)TILE_PX * 2);
-  }
-  return true;
+// Decode s_tileBuf into the mosaic at grid slot (gx,gy): net/tile_slot,
+// by what the body is (JPEG or PNG). Timed into totalMs / worstMs.
+static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t len, int gx, int gy,
+                               TileStats& stats, uint32_t& totalMs, uint32_t& worstMs) {
+  TileSlotJob j;
+  j.body = s_tileBuf;
+  j.len = len;
+  j.maxLen = TILE_BUF_BYTES;
+  j.slot = &s_mosaic[(size_t)gy * TILE_PX * MOSAIC_W + (size_t)gx * TILE_PX];
+  j.stride = MOSAIC_W;
+  j.edge = TILE_PX;
+  j.pool = s_jpegPool;
+  j.poolLen = kTileJpegPoolBytes;
+  j.gx = gx;
+  j.gy = gy;
+  const uint32_t t0 = millis();
+  const bool ok = tileSlotDecode(spr, j, stats);
+  const uint32_t ms = millis() - t0;
+  totalMs += ms;
+  if (ms > worstMs) worstMs = ms;
+  return ok;
 }
 
 // Fetch + stitch the 3x3 grid around home into s_mosaic. Outputs the home
@@ -438,21 +433,25 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
 
   memset(s_mosaic, 0, MOSAIC_BUF_BYTES);
 
-  LGFX_Sprite spr(nullptr);
-  spr.setColorDepth(16);
-  spr.setPsram(true);
-  if (!spr.createSprite(TILE_PX, TILE_PX)) {
+  LGFX_Sprite spr(nullptr);             // the PNG path's decode target only:
+  spr.setColorDepth(16);                // made here for a PNG provider, else
+  spr.setPsram(true);                   // on the first PNG tile, if one comes
+  if (!kTileJpeg && !spr.createSprite(TILE_PX, TILE_PX)) {
     Serial.println("[map] tile sprite alloc failed");
     why = MAPR_NO_MEMORY;
     return false;
   }
-  MosaicGuard guard;                    // B12: a provider placeholder is no map
-  mosaicGuardInit(guard);
-  char etag[48];
+  MosaicGuard guard;                    // a provider's stand-in is no map
+  mosaicGuardInit(guard, AR_TILE_NODATA_LUMA);
 
   WiFiClientSecure client;
-  client.setInsecure();                 // keyless public CDN, no cert pinning
+  // Keyless public tile host (server.arcgisonline.com, CloudFront). Like
+  // every TLS client in this firmware it validates no certificate, so a
+  // tile body is untrusted input: jpeg_check / png_check, the patched
+  // decoder and tile_guard are what stand between it and the mosaic.
+  client.setInsecure();
   bool ok = true;
+  uint32_t decodeMs = 0, worstMs = 0;   // the HIL decode-cost item reads these
   for (int gy = 0; gy < GRID_H && ok; gy++) {
     const int ty = yt - GRID_H / 2 + gy;
     if (ty < 0 || ty >= n) continue;    // beyond the poles: leave black
@@ -460,35 +459,38 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
       int tx = (xt - GRID_W / 2 + gx) % n;   // wrap across the antimeridian
       if (tx < 0) tx += n;
       size_t len = 0;
-      bool flat = false;
+      TileStats stats = {false, 0};
       if (!yieldTlsBetweenTiles(client, tlsHeld)) {
         ok = false;
         why = MAPR_TLS_BUSY;
-      } else if (!fetchTileToBuf(client, z, tx, ty, len, etag, sizeof(etag))) {
+      } else if (!fetchTileToBuf(client, z, tx, ty, len)) {
         ok = false;
-      } else if (!decodeTileToMosaic(spr, len, gx, gy, flat)) {
-        // Decoded before the guard sees it: whether it is one flat colour is
-        // part of the verdict. pngCheck() already passed it, so a
-        // placeholder costs one decode before the ETag stops the mosaic.
+      } else if (!decodeTileToMosaic(spr, len, gx, gy, stats, decodeMs, worstMs)) {
+        // Decoded before the guard sees it: the verdict is about pixels.
         ok = false;
         why = MAPR_DECODE;
-      } else if (!mosaicGuardAdd(guard, crc32Update(0, s_tileBuf, len), etag, flat)) {
-        // Stop at the first marked tile: the other 14 would be the same image,
-        // and each is a TLS round trip.
+      } else if (!mosaicGuardAdd(guard, crc32Update(0, s_tileBuf, len), stats)) {
+        // Stop at the first stand-in: the rest of the mosaic is refused
+        // anyway, and each further tile is a TLS round trip.
         ok = false;
       }
     }
   }
-  spr.deleteSprite();
+  if (spr.getBuffer()) spr.deleteSprite();
+  // Decode is on core 0 with no deadline of its own (AR_TILE_BODY_MS covers
+  // the download): security review S-S6. Stack: the 12 KB task's high water.
+  Serial.printf("[map] decode %lu ms in all, worst tile %lu ms, stack free %u B\n",
+                (unsigned long)decodeMs, (unsigned long)worstMs,
+                (unsigned)uxTaskGetStackHighWaterMark(NULL));
   const TileGuard verdict = mosaicGuardVerdict(guard);
   if (verdict == TILEG_PLACEHOLDER || verdict == TILEG_IDENTICAL) {
     // Never stitched, never cached (no FATFS write, rule 22), and a failure
     // like any other, so the B2 backoff spaces the retries out to an hour.
     // The scope shows its axes, as with the map layer off. Two reasons, not
-    // one (R2-C3): the ETag is the provider's own mark; identical non-flat
-    // tiles are a strong suspicion, and /metrics should say which it was.
+    // one (R2-C3): a no-data tile is the provider's own stand-in; identical
+    // non-flat tiles are a strong suspicion, and /metrics should say which.
     if (verdict == TILEG_PLACEHOLDER) {
-      Serial.println("[map] provider placeholder (ETag) - no map until it serves tiles");
+      Serial.println("[map] provider no-data tile - refused, not cached");
       why = MAPR_PLACEHOLDER;
     } else {
       Serial.println("[map] every tile identical and not open water - refused, not cached");
@@ -502,9 +504,10 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
 }
 
 // Nearest-neighbour resample of the metre-window around home from the mosaic
-// into s_back, applying the blue tint + vignette. Outside the scope circle
-// pixels are written 0x0000. Output is plain RGB565 (LV_COLOR_16_SWAP 0);
-// the mosaic holds LovyanGFX swap565, hence the bswap on read.
+// into s_back, applying the provider's tone remap, then the blue tint +
+// vignette. Outside the scope circle pixels are written 0x0000. Output is
+// plain RGB565 (LV_COLOR_16_SWAP 0); the mosaic holds swap565 (what both the
+// sprite and logic/tile_decode write), which swap565Luma() reads.
 static void resampleAndTint(const MapJob& job, int z, double cxPx, double cyPx) {
   const double latRad = job.lat * M_PI / 180.0;
   const double mpp    = MERC_MPP_Z0 * cos(latRad) / (double)(1 << z);
@@ -514,6 +517,8 @@ static void resampleAndTint(const MapJob& job, int z, double cxPx, double cyPx) 
   const int    ocy    = MAP_H / 2;
   const float  rIn    = (float)(SCOPE_R - MAP_DIM_FEATHER);
   const float  rOut   = (float)(SCOPE_R + MAP_DIM_FEATHER);
+  uint8_t tone[256];                                          // 256 B of task stack
+  tileToneLut(kTileTone, tone);
 
   for (int oy = 0; oy < MAP_H; oy++) {
     const double my = cyPx + ((double)oy + 0.5 - ocy) * step;
@@ -530,11 +535,7 @@ static void resampleAndTint(const MapJob& job, int z, double cxPx, double cyPx) 
       int sxi = (int)mx;
       if (sxi < 0) sxi = 0; else if (sxi >= MOSAIC_W) sxi = MOSAIC_W - 1;
 
-      const uint16_t c = __builtin_bswap16(srcRow[sxi]);      // swap565 -> rgb565
-      const int r8 = ((c >> 11) & 0x1F) << 3;
-      const int g8 = ((c >> 5) & 0x3F) << 2;
-      const int b8 = (c & 0x1F) << 3;
-      int lum = (r8 * 77 + g8 * 150 + b8 * 29) >> 8;
+      int lum = tone[swap565Luma(srcRow[sxi])];
       lum = (lum * TINT_LUM_NUM) / TINT_LUM_DEN;
       if (lum > 255) lum = 255;
       int r = (lum * TINT_R_PCT) / 100 + TINT_R_ADD;
@@ -579,8 +580,16 @@ static bool mapFetchBody() {
   const MapJob job = s_job;            // snapshot was taken in loop context
   const int z = chooseZoom(job.lat, job.rangeKm);
   s_mosaic = (uint16_t*)heap_caps_malloc(MOSAIC_BUF_BYTES, MALLOC_CAP_SPIRAM);
-  if (!s_mosaic) {
+  // PSRAM, not internal: 4 KB of internal heap held across a TLS session is
+  // exactly what tlsGateOpen() exists to protect (rule 11).
+  // Whatever the configured format: any tile may turn out to be JPEG.
+  s_jpegPool = heap_caps_malloc(kTileJpegPoolBytes, MALLOC_CAP_SPIRAM);
+  if (!s_mosaic || !s_jpegPool) {
     Serial.println("[map] mosaic alloc failed - skipping this refresh");
+    if (s_mosaic) heap_caps_free(s_mosaic);
+    if (s_jpegPool) heap_caps_free(s_jpegPool);
+    s_mosaic = nullptr;
+    s_jpegPool = nullptr;
     tlsRelease();
     s_reason = MAPR_NO_MEMORY;
     return false;
@@ -594,6 +603,8 @@ static bool mapFetchBody() {
   if (ok) resampleAndTint(job, z, cxPx, cyPx);
   heap_caps_free(s_mosaic);            // 1.9 MB back to PSRAM immediately
   s_mosaic = nullptr;
+  if (s_jpegPool) heap_caps_free(s_jpegPool);
+  s_jpegPool = nullptr;
   s_reason = (uint8_t)why;
   Serial.println(ok ? "[map] stitch complete" : "[map] fetch failed - previous image kept");
   return ok;
@@ -732,6 +743,10 @@ const lv_img_dsc_t* mapImage() {
 
 uint32_t mapGeneration() {
   return s_sched.generation;
+}
+
+MapCredit mapImageCredit() {
+  return mapSchedCredit(s_sched);
 }
 
 const char* mapStatusReason() {
