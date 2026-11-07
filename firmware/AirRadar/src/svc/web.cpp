@@ -32,6 +32,7 @@
 #include "../net/maptiles.h"
 #include "../ui/theme.h"
 #include "../hal/hal_display.h"
+#include "../logic/validate.h"
 
 static WebServer server(80);
 static bool s_serverUp = false;
@@ -140,15 +141,9 @@ static String htmlEscape(const String& s) {
 
 // "mqtt://user:pass@host:port" -> "mqtt://host:port" (never leak credentials).
 static String mqttUriRedacted(const String& uri) {
-  int sep = uri.indexOf("://");
-  if (sep < 0) return uri;
-  int at = uri.lastIndexOf('@');
-  if (at <= sep) return uri;
-  return uri.substring(0, sep + 3) + uri.substring(at + 1);
-}
-
-static bool argBool(const String& v) {
-  return v == "1" || v == "true" || v == "on";
+  char out[AR_URL_MAX + 1];
+  mqttUriRedact(uri.c_str(), out, sizeof(out));
+  return String(out);
 }
 
 static bool rangeStepValid(int km) {
@@ -581,44 +576,22 @@ static void handleRoot() {
 // 0.0 passes a -90..90 range check -- so "12,34" with a comma silently moved
 // home to 0N 0E in the Gulf of Guinea, wiped the tracks, refetched the map and
 // redirected with no error and no confirmation. Reject rather than ignore, and
-// check the STRING before trusting the conversion.
-static bool numericArg(const char* name, double& out) {
-  String v = server.arg(name);
-  v.trim();
-  if (!v.length()) return false;
-  // The WHOLE string, not just its first character. Checking only the head
-  // let "12,34" through: toDouble() parses 12, stops at the comma and returns
-  // a perfectly in-range 12.0, so the guard passed and the radar moved
-  // without a word. That is the same partial-validation mistake the
-  // original bug was, one character further along.
-  size_t i = 0;
-  if (v[i] == '-' || v[i] == '+') i++;
-  int digits = 0, dots = 0;
-  for (; i < v.length(); i++) {
-    const char c = v[i];
-    if (c >= '0' && c <= '9') { digits++; continue; }
-    if (c == '.' && dots == 0) { dots++; continue; }
-    return false;                       // anything else at all
-  }
-  if (!digits) return false;
-  out = v.toDouble();
-  return true;
-}
-
+// check the STRING before trusting the conversion. The check itself lives in
+// logic/validate.cpp so /api/config cannot drift from it again (review C5).
 static void handleSave() {
   if (!authed()) return;
   double lat = g_set.homeLat, lon = g_set.homeLon;
   bool locCh = false;
 
   if (server.hasArg("lat")) {
-    if (!numericArg("lat", lat) || lat < -90 || lat > 90) {
+    if (!parseLat(server.arg("lat").c_str(), &lat)) {
       server.send(400, "text/plain", "Latitude must be a number between -90 and 90");
       return;
     }
     locCh |= (lat != g_set.homeLat);
   }
   if (server.hasArg("lon")) {
-    if (!numericArg("lon", lon) || lon < -180 || lon > 180) {
+    if (!parseLon(server.arg("lon").c_str(), &lon)) {
       server.send(400, "text/plain", "Longitude must be a number between -180 and 180");
       return;
     }
@@ -627,10 +600,11 @@ static void handleSave() {
   if (server.hasArg("feed")) {
     String v = server.arg("feed");
     v.trim();
-    if (!v.startsWith("http://") && !v.startsWith("https://")) {
+    if (!httpUrlValid(v.c_str())) {
       // Silently discarding this was worse than rejecting it: the field
       // reverted on reload and the owner concluded Save was broken.
-      server.send(400, "text/plain", "Feeder URL must start with http:// or https://");
+      server.send(400, "text/plain",
+                  "Feeder URL must start with http:// or https:// (max " AR_STR(AR_URL_MAX) " chars)");
       return;
     }
     if (v != g_set.feedUrl) { g_set.feedUrl = v; g_prefs.putString("feed", v); locCh = true; }
@@ -727,8 +701,9 @@ static void handleIntegrations() {
   if (!authed()) return;
   String uri = server.arg("mqtturi");
   uri.trim();
-  if (uri.length() && uri != "-" && !uri.startsWith("mqtt://")) {
-    server.send(400, "text/plain", "MQTT URI must start with mqtt://");
+  const MqttUriAction mqAct = mqttUriDecide(g_set.mqttUri.c_str(), uri.c_str());
+  if (mqAct == MQTT_URI_INVALID) {
+    server.send(400, "text/plain", "MQTT URI must start with mqtt:// (max " AR_STR(AR_URL_MAX) " chars)");
     return;
   }
   String tz = server.arg("tz");
@@ -738,14 +713,16 @@ static void handleIntegrations() {
     return;
   }
   g_set.mqttEn = server.hasArg("mqtten");
-  if (uri == "-") g_set.mqttUri = "";          // "-" clears
-  else if (uri.length()) g_set.mqttUri = uri;  // blank keeps (never echoed back)
+  // Blank and the redacted echo keep, "-" clears (never echoed back).
+  if (mqAct == MQTT_URI_CLEAR) g_set.mqttUri = "";
+  else if (mqAct == MQTT_URI_SET) g_set.mqttUri = uri;
   // The dropdown wins unless it says "custom", in which case the free-text
   // field does. Neither may clear the zone: an empty submission keeps what is
   // stored, the same guard the Wi-Fi password field needs (rule 14).
   if (server.hasArg("tzsel") && server.arg("tzsel") != "custom") {
-    const int i = server.arg("tzsel").toInt();
-    if (i >= 0 && i < kTimezoneCount) g_set.tz = kTimezones[i].posix;
+    long i = -1;
+    if (parseStrictInt(server.arg("tzsel").c_str(), &i) && i >= 0 && i < kTimezoneCount)
+      g_set.tz = kTimezones[i].posix;
   } else if (tz.length()) {
     g_set.tz = tz;
   }
@@ -868,40 +845,53 @@ static void handleApiConfigGet() {
 }
 
 // Validate every present arg BEFORE applying anything (no partial updates).
+// Every field goes through logic/validate.cpp, the same whole-string checks
+// /save uses: toDouble() and toInt() accepted "12,34" as 12 and "abc" as 0,
+// which moved the radar to 0,0 or silently switched a filter off (review C5).
+static const char* const kCfgBoolArgs[] = {"lbl", "wxen", "units", "clk24", "issen",
+                                           "logoen", "mapen", "mqtten"};
+
+static bool argInt(const char* name, long* out) {
+  return parseStrictInt(server.arg(name).c_str(), out);
+}
+
 static bool apiCfgValidate(String& err) {
-  if (server.hasArg("lat")) {
-    double v = server.arg("lat").toDouble();
-    if (isnan(v) || v < -90 || v > 90) { err = "lat out of range"; return false; }
+  double d;
+  long n;
+  if (server.hasArg("lat") && !parseLat(server.arg("lat").c_str(), &d)) {
+    err = "lat must be a number between -90 and 90"; return false;
   }
-  if (server.hasArg("lon")) {
-    double v = server.arg("lon").toDouble();
-    if (isnan(v) || v < -180 || v > 180) { err = "lon out of range"; return false; }
+  if (server.hasArg("lon") && !parseLon(server.arg("lon").c_str(), &d)) {
+    err = "lon must be a number between -180 and 180"; return false;
   }
   if (server.hasArg("feed")) {
     String v = server.arg("feed"); v.trim();
-    if (!v.startsWith("http://") && !v.startsWith("https://")) {
-      err = "feed must start with http(s)://"; return false;
+    if (!httpUrlValid(v.c_str())) {
+      err = "feed must be an http(s):// URL of at most " AR_STR(AR_URL_MAX) " chars"; return false;
     }
   }
-  if (server.hasArg("rng") && !rangeStepValid(server.arg("rng").toInt())) {
+  if (server.hasArg("rng") && (!argInt("rng", &n) || !rangeStepValid((int)n))) {
     err = "rng not a valid step"; return false;
   }
   if (server.hasArg("tz")) {
     String v = server.arg("tz"); v.trim();
     if (!v.length() || v.length() >= kTzMaxLen) { err = "tz invalid"; return false; }
   }
-  if (server.hasArg("mqtturi")) {
-    String v = server.arg("mqtturi"); v.trim();
-    if (v.length() && !v.startsWith("mqtt://")) {
-      err = "mqtturi must start with mqtt://"; return false;
+  if (server.hasArg("mqtturi") &&
+      mqttUriDecide(g_set.mqttUri.c_str(), server.arg("mqtturi").c_str()) == MQTT_URI_INVALID) {
+    err = "mqtturi must be mqtt://... of at most " AR_STR(AR_URL_MAX) " chars"; return false;
+  }
+  for (const char* k : kCfgBoolArgs) {
+    if (server.hasArg(k) && parseStrictBool(server.arg(k).c_str()) < 0) {
+      err = String(k) + " must be 1/0, true/false or on/off"; return false;
     }
   }
-  if (server.hasArg("fcls")) {
-    int v = server.arg("fcls").toInt();
-    if (v < 1 || v > AR_FILT_CLS_ALL) { err = "fcls out of range"; return false; }
+  if (server.hasArg("fcls") && (!argInt("fcls", &n) || n < 1 || n > AR_FILT_CLS_ALL)) {
+    err = "fcls out of range"; return false;
   }
-  int lo = server.hasArg("faltlo") ? server.arg("faltlo").toInt() : g_set.filtAltLo;
-  int hi = server.hasArg("falthi") ? server.arg("falthi").toInt() : g_set.filtAltHi;
+  long lo = g_set.filtAltLo, hi = g_set.filtAltHi;
+  if (server.hasArg("faltlo") && !argInt("faltlo", &lo)) { err = "faltlo not a number"; return false; }
+  if (server.hasArg("falthi") && !argInt("falthi", &hi)) { err = "falthi not a number"; return false; }
   if (lo < 0 || lo > kAltFilterMaxFt || hi < 0 || hi > kAltFilterMaxFt) {
     err = "alt filter out of range"; return false;
   }
@@ -912,40 +902,49 @@ static bool apiCfgValidate(String& err) {
   return true;
 }
 
+// Only ever called after apiCfgValidate() passed, so every parse succeeds.
+static bool argBoolV(const char* name) { return parseStrictBool(server.arg(name).c_str()) == 1; }
+static long argIntV(const char* name) { long v = 0; argInt(name, &v); return v; }
+
 // Apply pre-validated args, persist via settingsSave* and fire side-effect kicks.
 static void apiCfgApply() {
   bool loc = false, disp = false, filt = false, extras = false;
   bool feedCh = false, mqttCh = false, tzCh = false;
-  if (server.hasArg("lat")) { g_set.homeLat = server.arg("lat").toDouble(); loc = true; }
-  if (server.hasArg("lon")) { g_set.homeLon = server.arg("lon").toDouble(); loc = true; }
-  if (server.hasArg("rng")) { g_set.rangeKm = server.arg("rng").toInt(); loc = true; }
+  if (server.hasArg("lat")) { parseLat(server.arg("lat").c_str(), &g_set.homeLat); loc = true; }
+  if (server.hasArg("lon")) { parseLon(server.arg("lon").c_str(), &g_set.homeLon); loc = true; }
+  if (server.hasArg("rng")) { g_set.rangeKm = (int)argIntV("rng"); loc = true; }
   if (server.hasArg("feed")) {
     String v = server.arg("feed"); v.trim();
     g_set.feedUrl = v;
     g_prefs.putString("feed", g_set.feedUrl);
     feedCh = true;
   }
-  if (server.hasArg("lbl"))    { g_set.showLabels = argBool(server.arg("lbl"));  disp = true; }
-  if (server.hasArg("wxen"))   { g_set.wxEn   = argBool(server.arg("wxen"));   disp = true; }
+  if (server.hasArg("lbl"))    { g_set.showLabels = argBoolV("lbl");  disp = true; }
+  if (server.hasArg("wxen"))   { g_set.wxEn   = argBoolV("wxen");   disp = true; }
   // Display unit only — wx.temp_c in /api/state stays Celsius regardless.
-  if (server.hasArg("units"))  { g_set.units  = argBool(server.arg("units")) ? AR_UNITS_IMPERIAL
-                                                                            : AR_UNITS_METRIC; disp = true; }
-  if (server.hasArg("clk24"))  { g_set.clock24 = argBool(server.arg("clk24")); disp = true; }
-  if (server.hasArg("issen"))  { g_set.issEn  = argBool(server.arg("issen"));  disp = true; }
-  if (server.hasArg("logoen")) { g_set.logoEn = argBool(server.arg("logoen")); disp = true; }
-  if (server.hasArg("mapen"))  { g_set.mapEn  = argBool(server.arg("mapen"));  disp = true; }
+  if (server.hasArg("units"))  { g_set.units  = argBoolV("units") ? AR_UNITS_IMPERIAL
+                                                                  : AR_UNITS_METRIC; disp = true; }
+  if (server.hasArg("clk24"))  { g_set.clock24 = argBoolV("clk24"); disp = true; }
+  if (server.hasArg("issen"))  { g_set.issEn  = argBoolV("issen");  disp = true; }
+  if (server.hasArg("logoen")) { g_set.logoEn = argBoolV("logoen"); disp = true; }
+  if (server.hasArg("mapen"))  { g_set.mapEn  = argBoolV("mapen");  disp = true; }
   if (server.hasArg("tz")) {
     String v = server.arg("tz"); v.trim();
     g_set.tz = v; extras = true; tzCh = true;
   }
-  if (server.hasArg("mqtten")) { g_set.mqttEn = argBool(server.arg("mqtten")); extras = true; mqttCh = true; }
+  if (server.hasArg("mqtten")) { g_set.mqttEn = argBoolV("mqtten"); extras = true; mqttCh = true; }
   if (server.hasArg("mqtturi")) {
+    // Rule 14 through the API door: blank and the redacted echo GET served
+    // both KEEP the stored URI, so a read-modify-write client no longer
+    // erases the broker credentials. "-" clears, as on the form.
     String v = server.arg("mqtturi"); v.trim();
-    g_set.mqttUri = v; extras = true; mqttCh = true;
+    const MqttUriAction act = mqttUriDecide(g_set.mqttUri.c_str(), v.c_str());
+    if (act == MQTT_URI_CLEAR) { g_set.mqttUri = ""; extras = true; mqttCh = true; }
+    else if (act == MQTT_URI_SET) { g_set.mqttUri = v; extras = true; mqttCh = true; }
   }
-  if (server.hasArg("fcls"))   { g_set.filtCls = (uint8_t)server.arg("fcls").toInt(); filt = true; }
-  if (server.hasArg("faltlo")) { g_set.filtAltLo = server.arg("faltlo").toInt(); filt = true; }
-  if (server.hasArg("falthi")) { g_set.filtAltHi = server.arg("falthi").toInt(); filt = true; }
+  if (server.hasArg("fcls"))   { g_set.filtCls = (uint8_t)argIntV("fcls"); filt = true; }
+  if (server.hasArg("faltlo")) { g_set.filtAltLo = (int)argIntV("faltlo"); filt = true; }
+  if (server.hasArg("falthi")) { g_set.filtAltHi = (int)argIntV("falthi"); filt = true; }
   if (server.hasArg("watch"))  { g_set.watchlist = server.arg("watch"); filt = true; }
   if (loc)    settingsSaveLocation();
   if (disp)   settingsSaveDisplay();

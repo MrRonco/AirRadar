@@ -1,0 +1,180 @@
+// Host tests for logic/validate: the whole-string input checks that /save,
+// /api/config and the form handlers share (CLAUDE.md rule 30, review C5/S10).
+#include "minitest.h"
+#include "logic/validate.h"
+
+static bool dbl(const char* s, double* v = nullptr) {
+  double tmp = 0;
+  return parseStrictDouble(s, v ? v : &tmp);
+}
+
+TEST(strict_double_accepts_plain_numbers) {
+  double v = 0;
+  CHECK(dbl("45", &v));
+  CHECK_EQ(v, 45.0);
+  CHECK(dbl("  45.5  ", &v));          // the form handler trimmed; so do we
+  CHECK_EQ(v, 45.5);
+  CHECK(dbl("-12.25", &v));
+  CHECK_EQ(v, -12.25);
+  CHECK(dbl("+1.5", &v));
+  CHECK_EQ(v, 1.5);
+  CHECK(dbl("0", &v));
+  CHECK(dbl(".5", &v));
+  CHECK_EQ(v, 0.5);
+  CHECK(dbl("7.", &v));
+  CHECK_EQ(v, 7.0);
+}
+
+// The reviewer's table (review-security S10): every one of these was accepted
+// by /api/config, which ran toDouble() and a range test and nothing else.
+TEST(strict_double_rejects_the_s10_table) {
+  const char* bad[] = {"12,34", "abc", "", "12abc", "0x10", "--1", "+", ".",
+                       "-", "1e5", "inf", "nan", "1.2.3", "1 2", "\t", "4 5"};
+  for (const char* s : bad) {
+    if (dbl(s)) minitest::fail(__FILE__, __LINE__, std::string("accepted ") + s);
+  }
+  CHECK(!dbl(nullptr));
+}
+
+TEST(lat_lon_ranges) {
+  double v = 0;
+  CHECK(parseLat("90", &v));
+  CHECK(parseLat("-90", &v));
+  CHECK(!parseLat("90.0001", &v));
+  CHECK(!parseLat("12,34", &v));
+  CHECK(parseLon("-180", &v));
+  CHECK(!parseLon("180.5", &v));
+  CHECK(!parseLon("abc", &v));
+}
+
+TEST(strict_int) {
+  long v = 0;
+  CHECK(parseStrictInt("250", &v));
+  CHECK_EQ(v, 250L);
+  CHECK(parseStrictInt(" -5 ", &v));
+  CHECK_EQ(v, -5L);
+  CHECK(!parseStrictInt("12abc", &v));
+  CHECK(!parseStrictInt("1.5", &v));
+  CHECK(!parseStrictInt("", &v));
+  CHECK(!parseStrictInt("abc", &v));     // toInt() made this 0 -- filter off
+  CHECK(!parseStrictInt("99999999999", &v));
+  CHECK(!parseStrictInt("-", &v));
+  CHECK(!parseStrictInt(nullptr, &v));
+}
+
+TEST(strict_bool) {
+  CHECK_EQ(parseStrictBool("1"), 1);
+  CHECK_EQ(parseStrictBool("true"), 1);
+  CHECK_EQ(parseStrictBool("on"), 1);
+  CHECK_EQ(parseStrictBool("0"), 0);
+  CHECK_EQ(parseStrictBool("false"), 0);
+  CHECK_EQ(parseStrictBool("off"), 0);
+  CHECK_EQ(parseStrictBool("yes"), -1);   // argBool() turned this into "off"
+  CHECK_EQ(parseStrictBool(""), -1);
+  CHECK_EQ(parseStrictBool(nullptr), -1);
+}
+
+TEST(mqtt_uri_redaction) {
+  char out[96];
+  mqttUriRedact("mqtt://u:p@broker:1883", out, sizeof(out));
+  CHECK_EQ((const char*)out, "mqtt://broker:1883");
+  mqttUriRedact("mqtt://broker:1883", out, sizeof(out));
+  CHECK_EQ((const char*)out, "mqtt://broker:1883");
+  mqttUriRedact("mqtt://u:p@ss@broker:1883", out, sizeof(out));   // '@' in the password
+  CHECK_EQ((const char*)out, "mqtt://broker:1883");
+  mqttUriRedact("", out, sizeof(out));
+  CHECK_EQ((const char*)out, "");
+  char tiny[8];
+  mqttUriRedact("mqtt://u:p@broker:1883", tiny, sizeof(tiny));      // truncates, terminates
+  CHECK_EQ(strlen(tiny), (size_t)7);
+}
+
+// Rule 14 through the API door: GET returns the redacted URI, a client that
+// edits one unrelated field and posts the whole document back must not erase
+// the stored broker credentials.
+TEST(mqtt_uri_decision_keeps_credentials) {
+  const char* stored = "mqtt://u:p@broker:1883";
+  CHECK_EQ(mqttUriDecide(stored, "mqtt://broker:1883"), MQTT_URI_KEEP);
+  CHECK_EQ(mqttUriDecide(stored, ""), MQTT_URI_KEEP);
+  CHECK_EQ(mqttUriDecide(stored, "-"), MQTT_URI_CLEAR);
+  CHECK_EQ(mqttUriDecide(stored, "mqtt://x:y@other:1883"), MQTT_URI_SET);
+  CHECK_EQ(mqttUriDecide(stored, "http://broker"), MQTT_URI_INVALID);
+  CHECK_EQ(mqttUriDecide("", "mqtt://broker:1883"), MQTT_URI_SET);
+  std::string longUri = "mqtt://" + std::string(AR_URL_MAX, 'a');
+  CHECK_EQ(mqttUriDecide("", longUri.c_str()), MQTT_URI_INVALID);
+}
+
+TEST(url_and_secret_lengths) {
+  CHECK(httpUrlValid("http://feeder.example:8080/data/aircraft.json"));
+  CHECK(httpUrlValid("https://x"));
+  CHECK(!httpUrlValid("ftp://x"));
+  CHECK(!httpUrlValid("http://"));
+  CHECK(!httpUrlValid(""));
+  std::string longUrl = "http://" + std::string(AR_URL_MAX, 'a');
+  CHECK(!httpUrlValid(longUrl.c_str()));
+  CHECK(!httpUrlValid("http://a b"));         // no spaces or controls in a URL
+  CHECK(!httpUrlValid("http://a\nb"));
+
+  CHECK(!wifiSsidValid(""));
+  CHECK(wifiSsidValid(std::string(AR_SSID_MAX, 's').c_str()));
+  CHECK(!wifiSsidValid(std::string(AR_SSID_MAX + 1, 's').c_str()));
+  CHECK(wifiPassValid(""));                    // blank = keep, decided by the caller
+  CHECK(wifiPassValid(std::string(AR_WIFI_PASS_MAX, 'p').c_str()));
+  CHECK(!wifiPassValid(std::string(AR_WIFI_PASS_MAX + 1, 'p').c_str()));
+
+  CHECK(!panelPassValid("short7!"));
+  CHECK(panelPassValid("eight888"));
+  CHECK(panelPassValid(std::string(AR_PPASS_MAX, 'k').c_str()));
+  CHECK(!panelPassValid(std::string(AR_PPASS_MAX + 1, 'k').c_str()));
+  CHECK(!panelPassValid(nullptr));
+}
+
+static uint32_t ip(const char* s) {
+  uint32_t v = 0;
+  CHECK(parseIpv4(s, &v));
+  return v;
+}
+
+TEST(ipv4_parse) {
+  uint32_t v = 0;
+  CHECK(parseIpv4("192.0.2.10", &v));
+  CHECK_EQ(v, (uint32_t)0xC000020A);
+  CHECK(parseIpv4("0.0.0.0", &v));              // parses; the policy rejects it
+  CHECK(!parseIpv4("256.1.1.1", &v));
+  CHECK(!parseIpv4("1.2.3", &v));
+  CHECK(!parseIpv4("1.2.3.4.5", &v));
+  CHECK(parseIpv4(" 192.0.2.1 ", &v));          // surrounding space is trimmed
+  CHECK(!parseIpv4("01.2.3.4", &v));            // octal-looking: refuse
+  CHECK(!parseIpv4("1..3.4", &v));
+  CHECK(!parseIpv4("a.b.c.d", &v));
+  CHECK(!parseIpv4("", &v));
+  CHECK(!parseIpv4(nullptr, &v));
+}
+
+TEST(netmask_contiguity) {
+  CHECK(netmaskValid(ip("255.255.255.0")));
+  CHECK(netmaskValid(ip("255.255.0.0")));
+  CHECK(netmaskValid(ip("255.255.255.252")));
+  CHECK(!netmaskValid(ip("255.0.255.0")));
+  CHECK(!netmaskValid(ip("0.0.0.0")));
+  CHECK(!netmaskValid(ip("255.255.255.255")));
+}
+
+// C13: 0.0.0.0 used to be accepted and rebooted the panel off the network.
+TEST(static_ip_policy) {
+  const uint32_t mk = ip("255.255.255.0");
+  CHECK_EQ(staticIpCheck(ip("192.0.2.10"), ip("192.0.2.1"), mk, 0, false), STATIC_IP_OK);
+  CHECK_EQ(staticIpCheck(ip("192.0.2.10"), ip("192.0.2.1"), mk, ip("192.0.2.53"), true),
+           STATIC_IP_OK);
+  CHECK_EQ(staticIpCheck(ip("0.0.0.0"), ip("192.0.2.1"), mk, 0, false), STATIC_IP_BAD_ADDR);
+  CHECK_EQ(staticIpCheck(ip("192.0.2.0"), ip("192.0.2.1"), mk, 0, false), STATIC_IP_BAD_ADDR);
+  CHECK_EQ(staticIpCheck(ip("192.0.2.255"), ip("192.0.2.1"), mk, 0, false), STATIC_IP_BAD_ADDR);
+  CHECK_EQ(staticIpCheck(ip("127.0.0.5"), ip("127.0.0.1"), mk, 0, false), STATIC_IP_BAD_ADDR);
+  CHECK_EQ(staticIpCheck(ip("224.0.0.5"), ip("224.0.0.1"), mk, 0, false), STATIC_IP_BAD_ADDR);
+  CHECK_EQ(staticIpCheck(ip("192.0.2.10"), ip("192.0.2.1"), ip("0.0.0.0"), 0, false),
+           STATIC_IP_BAD_MASK);
+  CHECK_EQ(staticIpCheck(ip("192.0.2.10"), ip("198.51.100.1"), mk, 0, false), STATIC_IP_BAD_GW);
+  CHECK_EQ(staticIpCheck(ip("192.0.2.10"), ip("192.0.2.10"), mk, 0, false), STATIC_IP_BAD_GW);
+  CHECK_EQ(staticIpCheck(ip("192.0.2.10"), ip("192.0.2.1"), mk, ip("0.0.0.0"), true),
+           STATIC_IP_BAD_DNS);
+}

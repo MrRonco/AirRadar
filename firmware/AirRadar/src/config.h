@@ -249,3 +249,17 @@
 //  Behaviour switches
 // ============================================================
 #define AR_USE_INTER_FONTS 1    // 0 = fall back to built-in Montserrat everywhere
+
+// --- security review 2026-11 (wp-web) ---
+// Input caps. An SSID is at most 32 octets and a WPA2 passphrase at most 63
+// (802.11); anything longer was stored, the reboot could not join, and the
+// panel needed the touchscreen to recover (review C13/S10).
+#define AR_SSID_MAX          32
+#define AR_WIFI_PASS_MAX     63
+// Web & API password: long enough not to be guessed in the throttle window,
+// short enough for Basic auth's HTTP_MAX_BASIC_AUTH_LEN (256 base64 chars).
+#define AR_PPASS_MIN          8
+#define AR_PPASS_MAX         64
+// Feeder URL and MQTT URI. The feeder job snapshots into a 160-byte buffer
+// (net/feeder.cpp FEED_URL_MAX), so a longer URL was silently truncated.
+#define AR_URL_MAX          159
