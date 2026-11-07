@@ -380,6 +380,12 @@ reviews.
    `AR_WIFI_SCAN_RETRY_MS`, and resumes the stored network when the screen is
    left without a new connect. Without that last step, a router that was down
    while you looked at the list would leave the panel offline until a reboot.
+   A connect still in flight when the screen is left is abandoned and the
+   stored network resumed too: left running, its timeout stopped the station
+   with auto-reconnect off and nothing ever restarted it (review S-M1). And
+   "connected" during an attempt means associated with the PICKED SSID
+   (`WiFi.SSID()`, the AP record), not `WL_CONNECTED`, which can still be the
+   old link's for a moment after `begin()` (review S-L3).
    **A call that can answer "refused" is not fire-and-forget.**
 40. **(v7.3) Every way off a screen goes through one gate.** v7.2.6's Wi-Fi
    setup had three exits nobody had listed: the text keyboard's lower-left key
