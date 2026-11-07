@@ -13,6 +13,7 @@
 #include "../svc/web.h"
 #include "../svc/mqtt.h"
 #include "../logic/validate.h"
+#include "../logic/wifi_flow.h"
 #include "../hal/hal_display.h"
 
 // ============================================================
@@ -31,10 +32,8 @@ static lv_obj_t *s_favBtn[AR_MAX_FAVS];
 static lv_obj_t *s_chip[4];   // AIRLINER LIGHT HELI MIL
 static lv_obj_t *s_footIp;
 
-// Wi-Fi flow
-enum WifiFlow { WF_IDLE, WF_SCANNING, WF_CONNECTING };
-static WifiFlow s_wifiFlow = WF_IDLE;
-static uint32_t s_wifiT0 = 0;
+// Wi-Fi flow: decided by logic/wifi_flow, executed by wifiRun()
+static WifiFlow s_wf = {WFP_IDLE, 0, 0, 0, false};
 static String   s_pendSsid, s_pendPass;
 static lv_obj_t* s_wifiList = nullptr;     // container for scan results
 static lv_obj_t* s_wifiMsg  = nullptr;     // "Scanning..." / "Connecting..."
@@ -44,6 +43,7 @@ static lv_obj_t* s_teTitle = nullptr;
 static lv_obj_t* s_teTa    = nullptr;
 static lv_obj_t* s_teKb    = nullptr;
 static void (*s_teOnSave)(const char*) = nullptr;
+static TextEditFlow s_teFlow = {};
 static uint32_t s_editSeq = 0;
 
 // static-IP chained entry
@@ -570,41 +570,91 @@ static void chipCb(lv_event_t* e) {
 // ============================================================
 static String s_scanSsid[AR_MAX_SCAN_APS];    // full SSIDs (labels are lossy)
 
-static void wifiStartScan() {
-  s_wifiFlow = WF_SCANNING;
-  s_wifiT0 = millis();
-  if (s_wifiMsg) { lv_label_set_text(s_wifiMsg, "Scanning..."); lv_obj_clear_flag(s_wifiMsg, LV_OBJ_FLAG_HIDDEN); }
-  if (s_wifiList) lv_obj_clean(s_wifiList);
-  WiFi.scanDelete();
-  WiFi.scanNetworks(true /*async*/);
+// The core's own values, which logic/wifi_flow restates without the include.
+static_assert(WF_SCAN_RUNNING == WIFI_SCAN_RUNNING, "scanComplete() changed");
+static_assert(WF_SCAN_FAILED == WIFI_SCAN_FAILED, "scanComplete() changed");
+
+static bool staUp() { return WiFi.status() == WL_CONNECTED; }
+static void wifiBuildList(int n);
+static void wifiCommit();
+
+static void wifiShowMsg(const char* text) {
+  if (!s_wifiMsg) return;
+  lv_label_set_text(s_wifiMsg, text);
+  lv_obj_clear_flag(s_wifiMsg, LV_OBJ_FLAG_HIDDEN);
 }
+
+// Executes what logic/wifi_flow decided, in its bit order. That order is the
+// v7.2.6 fix: a station still retrying a wrong password refuses every scan
+// (esp_wifi_scan_start: ESP_ERR_WIFI_STATE), so the attempt is stopped
+// first. Auto-reconnect goes off with it -- a failure already queued would
+// otherwise re-arm the connect -- and back on with the next BEGIN or RESUME,
+// which rule 2's re-association after a dropout depends on. Nothing here
+// erases a credential: disconnect(false, false) keeps the radio on and the
+// core's config, and the app's own "ssid"/"pass" keys are not touched.
+static void wifiRun(uint16_t a, int scanN) {
+  if (a & WFA_STOP_STA) {
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(false, false);
+  }
+  if (a & WFA_CONN_FAIL) toast("Connection failed");
+  if (a & WFA_SCAN_UI) {
+    wifiShowMsg("Scanning...");
+    if (s_wifiList) lv_obj_clean(s_wifiList);
+  }
+  if (a & WFA_SCAN) {
+    WiFi.scanDelete();
+    WiFi.scanNetworks(true /*async*/);   // a refusal shows up in scanComplete()
+  }
+  if (a & WFA_LIST) wifiBuildList(scanN);
+  if (a & WFA_SCAN_FAIL) wifiShowMsg("Scan failed - RESCAN to retry");
+  if (a & WFA_BEGIN) {
+    char b[64];
+    snprintf(b, sizeof(b), "Connecting to %s ...", s_pendSsid.c_str());
+    wifiShowMsg(b);
+    if (s_wifiList) lv_obj_clean(s_wifiList);
+    WiFi.setAutoReconnect(true);
+    WiFi.disconnect();
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(s_pendSsid.c_str(), s_pendPass.c_str());
+  }
+  if (a & WFA_COMMIT) wifiCommit();
+  if (a & WFA_RESUME) {
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(g_set.wifiSsid.c_str(), g_set.wifiPass.c_str());
+  }
+}
+
+static void wifiStartScan() { wifiRun(wifiFlowScan(&s_wf, millis(), staUp()), 0); }
 void wifiScreenOpen() { wifiStartScan(); uiShow(SCR_WIFI); }
 static void openWifi(lv_event_t*) { wifiScreenOpen(); }
+// Leaving without connecting anywhere: a station stopped for the scan would
+// otherwise stay stopped until a reboot.
+static void wifiLeave() {
+  wifiRun(wifiFlowLeave(&s_wf, staUp(), g_set.wifiSsid.length() > 0), 0);
+}
 
 static void wifiPassSaved(const char* pass) {
   s_pendPass = pass;
-  s_wifiFlow = WF_CONNECTING;
-  s_wifiT0 = millis();
-  if (s_wifiMsg) {
-    char b[64];
-    snprintf(b, sizeof(b), "Connecting to %s ...", s_pendSsid.c_str());
-    lv_label_set_text(s_wifiMsg, b);
-    lv_obj_clear_flag(s_wifiMsg, LV_OBJ_FLAG_HIDDEN);
-  }
-  if (s_wifiList) lv_obj_clean(s_wifiList);
   uiShow(SCR_WIFI);
-  WiFi.disconnect();
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(s_pendSsid.c_str(), s_pendPass.c_str());
+  wifiRun(wifiFlowConnect(&s_wf, millis()), 0);
 }
+// The password editor's close (its button or the keyboard's close key) is a
+// way off the Wi-Fi screen too.
+static void wifiPassCancel() { wifiLeave(); uiShow(SCR_SETTINGS); }
 static void wifiNetClicked(lv_event_t* e) {
   int idx = (int)(intptr_t)lv_event_get_user_data(e);
   if (idx < 0 || idx >= AR_MAX_SCAN_APS || !s_scanSsid[idx].length()) return;
   s_pendSsid = s_scanSsid[idx];        // full SSID, never parsed off the label
-  texteditOpen("PASSWORD", "", true, wifiPassSaved);
+  TextEditFlow flow = {};
+  flow.onCancel = wifiPassCancel;
+  texteditOpenFlow("PASSWORD", "", true, wifiPassSaved, flow);
 }
 static void wifiRescan(lv_event_t*) { wifiStartScan(); }
-static void wifiBack(lv_event_t*)   { uiShow(g_set.wifiSsid.length() ? SCR_SETTINGS : SCR_MAIN); }
+static void wifiBack(lv_event_t*) {
+  wifiLeave();
+  uiShow(g_set.wifiSsid.length() ? SCR_SETTINGS : SCR_MAIN);
+}
 
 static void wifiBuildList(int n) {
   if (!s_wifiList) return;
@@ -821,6 +871,16 @@ static void coordsPrefill() {
 // ============================================================
 //  Generic text editor
 // ============================================================
+// The close button and the keyboard's own close key (bottom left, which LVGL
+// sends as LV_EVENT_CANCEL) are the same action, and where it goes belongs to
+// whoever opened the editor. Most editors belong to settings.
+static void teCancel() {
+  s_ipStep = -1;                               // abort any chained flow
+  void (*cb)() = s_teFlow.onCancel;
+  if (cb) cb();
+  else uiShow(SCR_SETTINGS);
+}
+
 static void teKbEvent(lv_event_t* e) {
   lv_event_code_t code = lv_event_get_code(e);
   if (code == LV_EVENT_READY) {
@@ -831,22 +891,24 @@ static void teKbEvent(lv_event_t* e) {
     // if the save callback opened another editor, stay; else return to settings
     if (s_editSeq == seqBefore && g_screen == SCR_TEXTEDIT) uiShow(SCR_SETTINGS);
   } else if (code == LV_EVENT_CANCEL) {
-    s_ipStep = -1;                              // abort any chain
-    uiShow(SCR_SETTINGS);
+    teCancel();
   }
 }
 
-static void teCancelBtn(lv_event_t*) {
-  s_ipStep = -1;                               // abort any chained flow
-  uiShow(SCR_SETTINGS);
-}
+static void teCancelBtn(lv_event_t*) { teCancel(); }
 
 void texteditOpen(const char* title, const char* initial, bool password,
                   void (*onSave)(const char*)) {
+  texteditOpenFlow(title, initial, password, onSave, TextEditFlow{});
+}
+
+void texteditOpenFlow(const char* title, const char* initial, bool password,
+                      void (*onSave)(const char*), const TextEditFlow& flow) {
   s_editSeq++;
   lv_obj_t* root = uiScreenRoot(SCR_TEXTEDIT);
   lv_obj_clean(root);
   s_teOnSave = onSave;
+  s_teFlow = flow;
 
   mkCloseBtn(root, teCancelBtn);               // always an obvious way out
 
@@ -1100,6 +1162,25 @@ void settingsBuild() {
   settingsRefresh();
 }
 
+// The picked network answered: keep it, and bring up everything that needs it.
+static void wifiCommit() {
+  WiFi.setSleep(false);                     // rule #2
+  g_set.wifiSsid = s_pendSsid;
+  g_set.wifiPass = s_pendPass;
+  g_prefs.putString("ssid", g_set.wifiSsid);
+  g_prefs.putString("pass", g_set.wifiPass);
+  g_wifiUp = true;
+  configTzTime(g_set.tz.c_str(), "pool.ntp.org", "time.nist.gov");
+  webBegin();
+  mqttBegin();
+  feederKick();
+  mapRequestRefresh();
+  enrichKickWeather();
+  refreshNetworkRows();
+  toast("Connected");
+  uiShow(SCR_MAIN);
+}
+
 // ============================================================
 //  Async pump — toast timing, wifi scan/connect state machine
 // ============================================================
@@ -1109,36 +1190,9 @@ void settingsPoll(uint32_t nowMs) {
     s_toast = nullptr;
   }
 
-  if (s_wifiFlow == WF_SCANNING) {
-    int n = WiFi.scanComplete();
-    if (n >= 0) { s_wifiFlow = WF_IDLE; wifiBuildList(n); }
-    else if (n == WIFI_SCAN_FAILED || nowMs - s_wifiT0 > 12000) {
-      s_wifiFlow = WF_IDLE;
-      if (s_wifiMsg) lv_label_set_text(s_wifiMsg, "Scan failed - RESCAN to retry");
-    }
-  } else if (s_wifiFlow == WF_CONNECTING) {
-    if (WiFi.status() == WL_CONNECTED) {
-      s_wifiFlow = WF_IDLE;
-      WiFi.setSleep(false);                     // rule #2
-      g_set.wifiSsid = s_pendSsid;
-      g_set.wifiPass = s_pendPass;
-      g_prefs.putString("ssid", g_set.wifiSsid);
-      g_prefs.putString("pass", g_set.wifiPass);
-      g_wifiUp = true;
-      configTzTime(g_set.tz.c_str(), "pool.ntp.org", "time.nist.gov");
-      webBegin();
-      mqttBegin();
-      feederKick();
-      mapRequestRefresh();
-      enrichKickWeather();
-      refreshNetworkRows();
-      toast("Connected");
-      uiShow(SCR_MAIN);
-    } else if (nowMs - s_wifiT0 > 15000) {
-      s_wifiFlow = WF_IDLE;
-      toast("Connection failed");
-      wifiStartScan();
-    }
+  if (s_wf.phase != WFP_IDLE) {
+    const int n = (s_wf.phase == WFP_SCANNING) ? WiFi.scanComplete() : WF_SCAN_FAILED;
+    wifiRun(wifiFlowPoll(&s_wf, nowMs, n, staUp()), n);
   }
 
   // prefill coords when that screen becomes active

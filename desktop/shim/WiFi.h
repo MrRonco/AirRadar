@@ -4,10 +4,21 @@
 // screen and the status rows render their normal state. The scan returns a
 // fixed list, which is far more useful than a real scan: the same networks
 // appear every run, so the Wi-Fi screen's layout is reproducible.
+//
+// The station is a small model of the esp32 core 3.3.10, for the harness's
+// Wi-Fi checks (checks.cpp). begin() with anything but `goodPass` never
+// connects, and keeps "connecting" while auto-reconnect is on (STA.cpp
+// retries a 4-way handshake timeout forever); a scan is refused while it is
+// connecting (esp_wifi.h: ESP_ERR_WIFI_STATE) and scanComplete() then answers
+// WIFI_SCAN_FAILED. Pessimistic on one point: disconnect() alone does not
+// stop a retrying connect unless auto-reconnect is off, because on the device
+// a failure event already queued re-arms it.
 #pragma once
+#include <string.h>
 #include "Arduino.h"
 
 #define WL_CONNECTED 3
+#define WL_DISCONNECTED 6
 #define WL_IDLE_STATUS 0
 #define WIFI_STA 1
 #define WIFI_OFF 0
@@ -40,18 +51,36 @@ struct IPAddress {
 };
 
 struct WiFiShim {
-  int  status()                 { return WL_CONNECTED; }
+  int  st = WL_CONNECTED;
+  bool connecting = false, autoRe = true, scanned = false;
+  const char* goodPass = nullptr;     // null: every begin() connects at once
+  int  scansRefused = 0, begins = 0;
+  int  status()                 { return st; }
   void mode(int)                {}
   void setSleep(bool)           {}
-  void begin(const char*, const char*) {}
-  void disconnect(bool = false, bool = false) {}
+  void begin(const char*, const char* pass) {
+    begins++;
+    st = WL_DISCONNECTED;
+    connecting = !(goodPass == nullptr || (pass && !strcmp(pass, goodPass)));
+    if (!connecting) st = WL_CONNECTED;
+  }
+  bool disconnect(bool = false, bool = false, unsigned long = 100) {
+    if (st == WL_CONNECTED) st = WL_DISCONNECTED;
+    if (!autoRe) connecting = false;
+    return true;
+  }
+  bool setAutoReconnect(bool on) { autoRe = on; return true; }
   IPAddress localIP()           { return IPAddress(192, 0, 2, 47); }
   IPAddress gatewayIP()         { return IPAddress(192, 0, 2, 1); }
   IPAddress subnetMask()        { return IPAddress(255, 255, 255, 0); }
   IPAddress dnsIP()             { return IPAddress(192, 0, 2, 8); }
-  int  scanNetworks(bool = false) { return 5; }
-  int  scanComplete()           { return 5; }
-  void scanDelete()             {}
+  int  scanNetworks(bool async = false) {
+    scanned = !connecting;
+    if (!scanned) { scansRefused++; return WIFI_SCAN_FAILED; }
+    return async ? WIFI_SCAN_RUNNING : 5;
+  }
+  int  scanComplete()           { return scanned ? 5 : WIFI_SCAN_FAILED; }
+  void scanDelete()             { scanned = false; }
   String SSID()                 { return String("harness-net"); }
   String SSID(int i)            {
     static const char* n[5] = {"harness-net", "guest", "iot-vlan", "neighbour-2G", "printer"};

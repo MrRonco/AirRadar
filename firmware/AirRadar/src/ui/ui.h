@@ -49,6 +49,14 @@ void wifiScreenOpen();               // start an async scan, then show SCR_WIFI
 void coordsScreenBuild();            // SCR_COORDS
 void texteditOpen(const char* title, const char* initial, bool password,
                   void (*onSave)(const char* value));   // SCR_TEXTEDIT
+// The same editor, for a caller that is not the settings screen. Closing it
+// (the close button, or the keyboard's close key) runs onCancel instead of
+// returning to settings; a null member keeps the settings behaviour.
+struct TextEditFlow {
+  void (*onCancel)();
+};
+void texteditOpenFlow(const char* title, const char* initial, bool password,
+                      void (*onSave)(const char* value), const TextEditFlow& flow);
 // A scrolling single-choice list. `names` must outlive the screen (a static
 // table, not a stack array). `sel` is the currently chosen index, or -1 when
 // the stored value is not in the list -- the picker marks nothing in that

@@ -362,6 +362,21 @@ failures nobody would have seen until the day they mattered.
    anything else mounts without format, and a failure leaves the caches off for
    that boot. The cost is that a corrupted partition stays unmounted until it
    is erased by hand (`firmware/BUILD.md` §E).
+39. **(v7.3) Stop a connect attempt before scanning.** One wrong Wi-Fi
+   password on a freshly erased panel and RESCAN never listed a network again
+   until a power cycle. The core's station auto-reconnects by default
+   (`STA.cpp:239`) and counts a 4-way handshake timeout, which is what a wrong
+   WPA2 password produces, as reconnectable (`STA.cpp:71`, `:164`), so it
+   retries forever. `esp_wifi_scan_start()` refuses while the station is
+   connecting (`ESP_ERR_WIFI_STATE`, `esp_wifi.h:522`), `scanNetworks()`
+   returns `WIFI_SCAN_FAILED`, which v7.2.6 ignored, and `scanComplete()`
+   reports FAILED. `logic/wifi_flow` now stops a station that is not connected
+   (auto-reconnect off, then `disconnect(false, false)`, which erases nothing)
+   **before** every scan, retries a refused scan `AR_WIFI_SCAN_TRIES` times at
+   `AR_WIFI_SCAN_RETRY_MS`, and resumes the stored network when the screen is
+   left without a new connect. Without that last step, a router that was down
+   while you looked at the list would leave the panel offline until a reboot.
+   **A call that can answer "refused" is not fire-and-forget.**
 
 
 ## Threading contract

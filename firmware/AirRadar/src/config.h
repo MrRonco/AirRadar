@@ -394,3 +394,14 @@
 // poll is 16 s between fixes, inside AR_STALE_TRACK_MS (20 s): tracks stay
 // solid. Asserted in logic/tls_policy.cpp.
 #define AR_TLS_FEED_DEFER_POLLS  1
+
+// --- first run and Wi-Fi provisioning (fix/first-run) ---
+// Wi-Fi screen timings (logic/wifi_flow). The two timeouts are v7.2.6's
+// unchanged; the retry exists because the core refuses a scan while the
+// station is still connecting (esp_wifi.h: ESP_ERR_WIFI_STATE), and stopping
+// a connect is asynchronous, so the first scan after a stop can still be
+// refused. Six tries at 500 ms is 3 s, well inside the scan timeout.
+#define AR_WIFI_SCAN_TIMEOUT_MS     12000
+#define AR_WIFI_CONNECT_TIMEOUT_MS  15000
+#define AR_WIFI_SCAN_RETRY_MS         500
+#define AR_WIFI_SCAN_TRIES              6

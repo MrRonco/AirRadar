@@ -56,8 +56,25 @@ Mouse is touch. Clicking the range chevrons, the gear and the `?` all work.
 ./airradar-ui --shot out.bmp --screen update       # OTA notice; checks it flushes once
 ./airradar-ui --shot out.bmp --map ground.rgb565   # a real ground instead
 ./airradar-ui --shot out.bmp --open-console        # no Web & API password
-make shots                                         # every scenario, plus the update check -> shots/
+./airradar-ui --check wifi                         # a behaviour check (below)
+make shots                                         # every scenario, plus every check -> shots/
+make checks                                        # the checks alone
 ```
+
+`--check NAME` drives the real screens through a sequence, pressing the same
+buttons and sending the same keyboard events a finger does, and exits
+non-zero on any failed expectation:
+
+| check | sequence |
+|---|---|
+| `wifi` | wrong password, connect timeout, three RESCANs, right password (CLAUDE.md rule 39) |
+
+The station underneath is a model, not a radio: `shim/WiFi.h` reproduces the
+three core behaviours rule 39 depends on (auto-reconnect retrying a wrong
+password, a scan refused while connecting, `scanComplete()` then answering
+FAILED), written from the 3.3.10 sources. A check passing here says the UI
+issues the right calls in the right order; the panel still has to show that
+the core behaves as modelled, so every check has a HIL item.
 
 The harness runs as a *configured* device: its fake state has a Web & API
 password, so the main screen shows no "WEB CONSOLE OPEN" banner. That banner
@@ -136,8 +153,8 @@ firmware/lv_conf.h                └─▶ this harness      (dev only)
 The same sources feed both. What differs is only the platform underneath:
 
 - `shim/` — a small `Arduino.h` (String, Serial, millis, FreeRTOS types),
-  `Preferences.h` (NVS as an in-memory map), `WiFi.h` (a fixed station and a
-  fixed scan list), `esp_heap_caps.h`, `esp32-hal-psram.h`. Kept deliberately
+  `Preferences.h` (NVS as an in-memory map), `WiFi.h` (a fixed scan list
+  and a small model of the core's station, see `--check`), `esp_heap_caps.h`, `esp32-hal-psram.h`. Kept deliberately
   thin: if a new firmware file needs more Arduino than this, that is worth
   noticing, because the UI is supposed to talk to LVGL and `g_*` state, not to
   the platform.
