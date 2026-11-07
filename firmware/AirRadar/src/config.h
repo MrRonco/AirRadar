@@ -264,3 +264,9 @@
 #define AR_MAP_RETRY_MS        30000
 #define AR_MAP_HEAL_MS         15000
 #define AR_MAP_BACKOFF_CAP_MS  (60UL * 60UL * 1000UL)
+// Feeder numbers are bounded once, at the wire (logic/feed_sanitize), so the
+// UI's float->int casts can never see NaN or a value out of int range (C3).
+#define AR_FEED_GS_MAX_KT      2000
+#define AR_FEED_VRATE_MAX_FPM  32000
+#define AR_FEED_ALT_MIN_FT     (-1500)
+#define AR_FEED_ALT_MAX_FT     100000

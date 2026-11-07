@@ -4,6 +4,7 @@
 #include <math.h>
 #include "state.h"
 #include "units.h"
+#include "../logic/geo.h"
 
 // ---------- live state ----------
 Track    g_tracks[AR_MAX_TRACKS];
@@ -102,9 +103,10 @@ void settingsLoad() {
     g_set.favName[i] = g_prefs.getString(k, "");
     g_set.favUsed[i] = g_set.favName[i].length() > 0;
   }
-  // sanity clamps — never trust stored values blindly
-  if (g_set.homeLat < -90 || g_set.homeLat > 90)   g_set.homeLat = AR_DEFAULT_LAT;
-  if (g_set.homeLon < -180 || g_set.homeLon > 180) g_set.homeLon = AR_DEFAULT_LON;
+  // sanity clamps — never trust stored values blindly. Written as positive
+  // tests: `lat < -90 || lat > 90` let a stored NaN straight through (C13).
+  if (!geoLatLonValid(g_set.homeLat, 0.0))  g_set.homeLat = AR_DEFAULT_LAT;
+  if (!geoLatLonValid(0.0, g_set.homeLon))  g_set.homeLon = AR_DEFAULT_LON;
   static const int steps[] = AR_RANGE_STEPS;
   bool okRange = false;
   for (int s : steps) if (g_set.rangeKm == s) okRange = true;
@@ -225,7 +227,8 @@ float bearingTo(double la1, double lo1, double la2, double lo2) {
 
 bool scopeToScreen(double lat, double lon, float& sx, float& sy) {
   float dKm = haversineKm(g_set.homeLat, g_set.homeLon, lat, lon);
-  if (dKm > (float)g_set.rangeKm) return false;
+  // !(d <= range), not d > range: NaN must land OUTSIDE the scope (C3).
+  if (!geoWithinRange(dKm, (float)g_set.rangeKm)) return false;
   float brg = bearingTo(g_set.homeLat, g_set.homeLon, lat, lon);
   float r = (dKm / (float)g_set.rangeKm) * SCOPE_R;
   float rad = d2r(brg);

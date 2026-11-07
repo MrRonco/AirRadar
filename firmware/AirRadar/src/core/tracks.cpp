@@ -7,6 +7,7 @@
 // Logic ported 1:1 from the v6 reference (AirRadar.ino) unless noted "v7:".
 #include <math.h>
 #include "tracks.h"
+#include "../logic/geo.h"
 
 // ---------- file-local constants ----------
 
@@ -133,7 +134,8 @@ void tracksRebuildOrder() {
     if (!t.valid) continue;
     if (!trackPassesFilters(t)) continue;   // v7: user class/altitude filters
     dist[i] = haversineKm(g_set.homeLat, g_set.homeLon, t.lat, t.lon);
-    if (dist[i] > (float)g_set.rangeKm) continue;
+    // Not `dist > range`: that is false for NaN and kept the track (C3).
+    if (!geoWithinRange(dist[i], (float)g_set.rangeKm)) continue;
     int j = g_orderN;                       // insertion sort by distance
     while (j > 0 && dist[g_orderIdx[j - 1]] > dist[i]) {
       g_orderIdx[j] = g_orderIdx[j - 1];
@@ -215,8 +217,8 @@ Track* tracksFirstEmergency() {
   for (int i = 0; i < AR_MAX_TRACKS; i++) {
     Track& t = g_tracks[i];
     if (!t.valid || !sqIsEmergency(t.squawk)) continue;
-    if (haversineKm(g_set.homeLat, g_set.homeLon, t.lat, t.lon) >
-        (float)g_set.rangeKm) continue;
+    if (!geoWithinRange(haversineKm(g_set.homeLat, g_set.homeLon, t.lat, t.lon),
+                        (float)g_set.rangeKm)) continue;
     return &t;
   }
   return nullptr;

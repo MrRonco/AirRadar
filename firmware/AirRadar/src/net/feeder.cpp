@@ -24,6 +24,8 @@
 #include <math.h>
 #include <string.h>
 #include "feeder.h"
+#include "../logic/geo.h"
+#include "../logic/feed_sanitize.h"
 
 // ---------- file-local constants (no magic numbers) ----------
 static const uint32_t HTTP_LAN_CONNECT_MS  = 1500;   // LAN: fail fast
@@ -214,35 +216,30 @@ static bool fetchParse(Stream& s, bool local, const FeederJob& job) {
   // Raising AR_MAX_TRACKS is not the fix -- g_tracks, g_pendingPlanes and
   // tracks.cpp's drain buffer are all internal .bss, which is the RAM the TLS
   // gate exists to ration (rule 11).
-  int n = 0, heard = 0, inRange = 0;
-  float dist[AR_MAX_TRACKS];
-  int   farIdx = 0;                         // valid once n == AR_MAX_TRACKS
+  int heard = 0, inRange = 0;
+  NearestSet near;                          // logic/feed_sanitize: NaN-proof
+  nearestInit(near, AR_MAX_TRACKS);
   for (JsonObject ac : arr) {
     if (!ac["lat"].is<float>() || !ac["lon"].is<float>()) continue;
+    // is<float>() is TRUE for 1e999 (+inf) and for 500: a position must be
+    // finite and on the globe before it is trusted with a distance (C3/S11).
+    const double lat = ac["lat"], lon = ac["lon"];
+    if (!geoLatLonValid(lat, lon)) continue;
     if (local) {                            // our coast logic owns stale positions
       float sp = ac["seen_pos"] | 999.0f;
       if (sp > AR_SEENPOS_SKIP_S) continue;
     }
     heard++;                                // aircraft with a live position
-    double lat = ac["lat"], lon = ac["lon"];
     const float d = haversineKm(job.homeLat, job.homeLon, lat, lon);
-    if (d > (float)job.rangeKm) continue;
+    if (!geoWithinRange(d, (float)job.rangeKm)) continue;   // NaN fails this
     inRange++;                              // the honest count, cap or no cap
-    if (n < AR_MAX_TRACKS) {
-      parsePlane(ac, tmp[n]);
-      dist[n] = d;
-      n++;
-      if (n == AR_MAX_TRACKS) {             // table just filled: find the farthest
-        farIdx = 0;
-        for (int i = 1; i < n; i++) if (dist[i] > dist[farIdx]) farIdx = i;
-      }
-    } else if (d < dist[farIdx]) {
-      parsePlane(ac, tmp[farIdx]);          // closer than our worst: take its slot
-      dist[farIdx] = d;
-      farIdx = 0;
-      for (int i = 1; i < n; i++) if (dist[i] > dist[farIdx]) farIdx = i;
-    }
+    const int slot = nearestOffer(near, d);
+    if (slot < 0) continue;
+    ApiPlane p;
+    parsePlane(ac, p);
+    tmp[slot] = feedClampNumbers(p);        // the UI casts these to int
   }
+  const int n = near.n;
 
   portENTER_CRITICAL(&g_dataMux);
   g_pendingCount   = n;
