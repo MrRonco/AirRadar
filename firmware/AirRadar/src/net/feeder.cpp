@@ -6,7 +6,7 @@
 // feedFillFilter/fetchStats/startFetch). Runs as a short-lived task on core 0:
 //   * local feeder: plain HTTP, fast connect timeout, alternate
 //     /tar1090/data/ <-> /data/ path retry, seen_pos staleness skip
-//   * fallback: airplanes.live point query (radius from range, NM-capped)
+//   * fallback: the cloud point query, AR_CLOUD_API (logic/cloud_url)
 // Results land in g_pendingPlanes/g_pendingCount/g_pendingHeard/g_pendingLocal
 // under g_dataMux with g_pendingReady set last. stats.json piggybacks after a
 // successful local fetch every AR_POLL_STATS_MS -> g_feedMsgRate.
@@ -31,6 +31,7 @@
 #include "../logic/feed_policy.h"
 #include "../logic/validate.h"
 #include "../logic/tls_policy.h"
+#include "../logic/cloud_url.h"
 #include "feed_stream.h"
 #include "deadline_stream.h"
 
@@ -39,7 +40,6 @@ static const uint32_t HTTP_LAN_CONNECT_MS  = 1500;   // LAN: fail fast
 static const uint32_t HTTP_LAN_TIMEOUT_MS  = 4000;
 static const uint32_t HTTP_CLOUD_TIMEOUT_MS = 12000; // TLS + slow API headroom
 static const size_t   FEED_URL_MAX     = 160;        // job snapshot URL buffer
-static const size_t   CLOUD_URL_MAX    = 128;
 static const size_t   FILTER_DOC_BYTES = 1024;       // shared parse filter
 // One aircraft's filtered document. Host-measured with this filter on a fully
 // populated readsb record: 864 B at 64-bit (16-byte slots on the device make
@@ -404,11 +404,13 @@ static bool tryCloud(const FeederJob& job) {
     }
   }
   s_cloudDeferred = 0;
-  int radiusNm = (int)ceilf(job.rangeKm / AR_KM_PER_NM);
-  if (radiusNm > AR_CLOUD_RADIUS_NM_CAP) radiusNm = AR_CLOUD_RADIUS_NM_CAP;
-  char url[CLOUD_URL_MAX];
-  snprintf(url, sizeof(url), "%s%.4f/%.4f/%d",
-           AR_CLOUD_API, job.homeLat, job.homeLon, radiusNm);
+  char url[kCloudUrlBytes];
+  if (!cloudPointUrl(url, sizeof(url), AR_CLOUD_API, job.homeLat, job.homeLon,
+                     (float)job.rangeKm, AR_CLOUD_RADIUS_NM_CAP)) {
+    Serial.println("[feeder] cloud url refused");   // off the globe, or too long
+    tlsRelease();
+    return false;
+  }
 
   WiFiClientSecure client;
   client.setInsecure();                     // keyless public API, no cert store
@@ -506,7 +508,7 @@ static void fetchAircraft(const FeederJob& job) {
     }
     return;
   }
-  // 2) airplanes.live fallback -- only if the feeder is genuinely not there.
+  // 2) cloud fallback -- only if the feeder is genuinely not there.
   if (feedAfterLocal(local, false, true) == FEEDN_TRY_CLOUD && tryCloud(job)) return;
   postPendingFail();
 }
