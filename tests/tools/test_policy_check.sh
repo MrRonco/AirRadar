@@ -140,6 +140,20 @@ for SH in $BASHES; do
   fi
   leaks && bad "$tag the export case printed a matched value"
   grep -qF "$F" "$T/out" && bad "$tag the export case printed the tree's path"
+
+  # -- an invalid regex entry is an error, not "no match" -------------------------
+  F="$T/badre-$RANDOM"; mkfixture "$F"
+  mkbin "$F/flasher/fw.bin" "nothing-listed"
+  git -C "$F" add -f flasher/fw.bin flasher/fw.bin.sha256; commit_all "$F" "bin"
+  printf '%s\n%s\n' "$ID1" 're:okapi-([a-z' > "$T/badre.txt"
+  AR_PRIVATE_IDENTIFIERS="$T/badre.txt" gate "$SH" "$F" --require-private
+  if [ $rc -ne 0 ] && grep -q "FAIL \[private-id\].*entry #2" "$T/out" &&
+     grep -q "FAIL \[bin-strings\].*entry #2" "$T/out"; then
+    ok "$tag an invalid regex entry fails, in text and in binaries"
+  else
+    bad "$tag an invalid regex entry (rc $rc): $(grep FAIL "$T/out" | head -2)"
+  fi
+  grep -qF "okapi-([a-z" "$T/out" && bad "$tag the invalid entry was printed"
 done
 
 [ $fails -eq 0 ] && echo "policy-check tests: all passed" || echo "policy-check tests: $fails failed"

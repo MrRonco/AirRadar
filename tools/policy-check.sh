@@ -123,19 +123,39 @@ note() { echo "     $*"; }
 # the lockfile holds registry URLs only. git grep -I skips binaries by itself.
 EXCL=(':!flasher/vendor/*' ':!tests/web/package-lock.json')
 
-# grep_hits CHECK GITGREP-ARGS... -> one FAIL per file:line, no matched text
+TMPD=$(mktemp -d) || { echo "policy-check: mktemp failed" >&2; exit 2; }
+trap 'rm -rf "$TMPD"' EXIT
+GG_OUT="$TMPD/grep"
+STR_TMP="$TMPD/strings"
+
+# run_grep CHECK WHAT GITGREP-ARGS... -> matching lines in $GG_OUT. git grep
+# exits 1 for "no match" and above 1 for an error -- an invalid pattern, most
+# likely. That used to vanish into 2>/dev/null and read as no match, so a
+# broken list entry silently checked nothing (leak review r2). WHAT names the
+# pattern in the FAIL line, never the pattern itself.
+run_grep() {
+  local check=$1 what=$2 st; shift 2
+  git grep "$@" > "$GG_OUT" 2>/dev/null; st=$?
+  if [ $st -gt 1 ]; then
+    fail "$check" "$what: git grep failed (status $st; an invalid pattern?)"
+    : > "$GG_OUT"
+  fi
+}
+
+# grep_hits CHECK WHAT GITGREP-ARGS... -> one FAIL per file:line, no matched text
 grep_hits() {
-  local check=$1; shift
-  local hit
+  local check=$1 what=$2 hit; shift 2
+  run_grep "$check" "$what" -nI "$@"
   while IFS= read -r hit; do
     [ -n "$hit" ] && fail "$check" "$hit"
-  done < <(git grep -nI "$@" 2>/dev/null | cut -d: -f1,2)
+  done < <(cut -d: -f1,2 "$GG_OUT")
 }
 
 # ---- private-ip ---------------------------------------------------------------
 PRIV='(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3})([^0-9]|$)'
 S='[[:space:]]*'   # POSIX ERE has no \s, and git grep -E is POSIX ERE
 PRIVC="IPAddress\\($S(10$S,|172$S,$S(1[6-9]|2[0-9]|3[01])$S,|192$S,${S}168$S,)"
+run_grep private-ip "the dotted-address rule" -nIE "$PRIV" -- . "${EXCL[@]}"
 while IFS= read -r hit; do
   [ -z "$hit" ] && continue
   loc=$(echo "$hit" | cut -d: -f1,2); line=$(echo "$hit" | cut -d: -f3-)
@@ -145,14 +165,14 @@ while IFS= read -r hit; do
     if ! grep -qE "$PRIV" <<< "$stripped"; then allowed=1; fi   # no pipe: see bin-strings
   done
   [ $allowed -eq 1 ] || fail private-ip "$loc"
-done < <(git grep -nIE "$PRIV" -- . "${EXCL[@]}" 2>/dev/null)
-grep_hits private-ip -E "$PRIVC" -- . "${EXCL[@]}"
+done < "$GG_OUT"
+grep_hits private-ip "the IPAddress() rule" -E "$PRIVC" -- . "${EXCL[@]}"
 
 # ---- host-path ------------------------------------------------------------------
 # A concrete account name after the prefix. "/Users/" alone, or a "/Users/*"
 # glob in documentation, names no one and passes.
-grep_hits host-path -E '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+' -- . "${EXCL[@]}"
-grep_hits host-path -E '[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+' -- . "${EXCL[@]}"
+grep_hits host-path "the Unix rule" -E '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+' -- . "${EXCL[@]}"
+grep_hits host-path "the Windows rule" -E '[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+' -- . "${EXCL[@]}"
 
 # ---- private-id -------------------------------------------------------------------
 IDS=${AR_PRIVATE_IDENTIFIERS:-$HOME/.config/airradar/private-identifiers.txt}
@@ -188,9 +208,10 @@ elif [ -f "$IDS" ]; then
   for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
     n=$((n + 1))
     if [[ $p == re:* ]]; then args=(-iE -e "${p#re:}"); else args=(-iF -e "$p"); fi
+    run_grep private-id "entry #$n" -nI "${args[@]}" -- . "${EXCL[@]}"
     while IFS= read -r hit; do
       [ -n "$hit" ] && fail private-id "$hit (entry #$n)"
-    done < <(git grep -nI "${args[@]}" -- . "${EXCL[@]}" 2>/dev/null | cut -d: -f1,2)
+    done < <(cut -d: -f1,2 "$GG_OUT")
   done
 else
   no_list "no identifier list at $IDS_SHOWN"
@@ -225,8 +246,6 @@ done
 # strings dies of SIGPIPE, and under pipefail the pipeline then reads as "no
 # match" -- the check could only fire when there was nothing to find (leak
 # review r2, L10). The strings are written to a file once and grepped there.
-STR_TMP=$(mktemp) || { echo "policy-check: mktemp failed" >&2; exit 2; }
-trap 'rm -f "$STR_TMP"' EXIT
 for b in flasher/*.bin; do
   [ -f "$b" ] || continue
   if [ ! -f "$b.sha256" ]; then
@@ -244,7 +263,9 @@ for b in flasher/*.bin; do
     for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
       n=$((n + 1))
       if [[ $p == re:* ]]; then g=(-iE -e "${p#re:}"); else g=(-iF -e "$p"); fi
-      grep -q "${g[@]}" "$STR_TMP" && fail bin-strings "$b: private identifier (entry #$n)"
+      grep -q "${g[@]}" "$STR_TMP" 2>/dev/null; st=$?
+      [ $st -eq 0 ] && fail bin-strings "$b: private identifier (entry #$n)"
+      [ $st -gt 1 ] && fail bin-strings "$b: entry #$n: grep failed (status $st; an invalid pattern?)"
     done
   fi
 done
