@@ -32,7 +32,10 @@ LDLIBS   = $(SDL_LIBS)
 # Firmware sources that are pure UI or pure logic. Anything that touches the
 # network, flash or the panel is faked in fakes.cpp instead.
 FW_CXX = $(SRC)/ui/ui_nav.cpp $(SRC)/ui/ui_cards.cpp $(SRC)/ui/ui_scope.cpp \
-         $(SRC)/ui/ui_help.cpp $(SRC)/ui/ui_notice.cpp $(SRC)/ui/ui_settings.cpp $(SRC)/ui/ui_firstrun.cpp $(SRC)/ui/theme.cpp \
+         $(SRC)/ui/ui_help.cpp $(SRC)/ui/ui_notice.cpp $(SRC)/ui/ui_settings.cpp \
+         $(SRC)/ui/ui_set_widgets.cpp $(SRC)/ui/ui_set_radar.cpp $(SRC)/ui/ui_set_display.cpp \
+         $(SRC)/ui/ui_set_network.cpp $(SRC)/ui/ui_set_system.cpp $(SRC)/ui/ui_wifi.cpp \
+         $(SRC)/ui/ui_textedit.cpp $(SRC)/ui/ui_coords.cpp $(SRC)/ui/ui_picker.cpp $(SRC)/ui/ui_firstrun.cpp $(SRC)/ui/theme.cpp \
          $(SRC)/ui/brandcolor.cpp $(SRC)/ui/bezel.cpp $(SRC)/ui/spark.cpp \
          $(SRC)/core/state.cpp $(SRC)/core/tracks.cpp $(SRC)/core/units.cpp \
          $(SRC)/logic/validate.cpp \
