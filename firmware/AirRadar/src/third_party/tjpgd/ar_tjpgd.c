@@ -50,6 +50,8 @@
 /      frame that is not a whole number of MCUs reaches it, which jpeg_check
 /      and tileDecodeJpeg (edge % 16) both refuse. Found by the security
 /      review (a 268 x 256 4:2:0 frame).
+/ Test hook, not a patch: AR_JD_REDZONES (alloc_pool), defined only by
+/ `make -C tests/host fuzz-tile`; the firmware never sees it.
 / Reviewed and left alone: huffext reads one byte past a 16-byte count table
 / before its end test -- always the next pool allocation, never past the pool.
 / logic/jpeg_check rejects everything 4-6 guard against (and the AC sizes
@@ -196,6 +198,35 @@ static const int8_t Bayer[16] = { 0, 4, 1, 5,-2, 2,-1, 3, 1, 5, 0, 4,-1, 3,-2, 2
 /* Allocate a memory block from memory pool                              */
 /*-----------------------------------------------------------------------*/
 
+/* AirRadar test hook, not a patch: AR_JD_REDZONES is defined only by
+/ `make -C tests/host fuzz-tile`, never by the firmware or the unit suite.
+/ The pool is one heap block, so ASan cannot see a table overrunning into
+/ the next allocation inside it. With the hook, every allocation is followed
+/ by AR_JD_RZ_SLACK bytes left accessible -- huffext's reviewed read of
+/ pb[16], one past a 16-byte count table, lands there -- and then
+/ AR_JD_RZ_POISON bytes ASan reports on touch. The work buffer is exempt and
+/ gets no gap: its RGB output spilling into the MCU buffer right after it is
+/ by design (traced in the security review). A pool needs about 1.4 KB more
+/ room this way (21 allocations at most), so the fuzz build passes 8 KB. */
+#ifdef AR_JD_REDZONES
+#if defined(__SANITIZE_ADDRESS__)
+#define AR_JD_HAVE_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define AR_JD_HAVE_ASAN 1
+#endif
+#endif
+#ifndef AR_JD_HAVE_ASAN
+#error "AR_JD_REDZONES needs AddressSanitizer (-fsanitize=address)"
+#endif
+#include <sanitizer/asan_interface.h>
+#ifndef AR_JD_RZ_SLACK		/* -DAR_JD_RZ_SLACK=0 proves the hook is live: */
+#define AR_JD_RZ_SLACK	4	/* ASan then reports that pb[16] read at once */
+#endif
+#define AR_JD_RZ_POISON	60
+static int ar_jd_rz_exempt;	/* set around the work buffer's allocation */
+#endif
+
 static uint8_t* alloc_pool (	/* Pointer to allocated memory block (NULL:no memory available) */
 	arJdec* jd,		/* Pointer to the decompressor object */
 	uint_fast16_t nd		/* Number of bytes to allocate */
@@ -206,6 +237,19 @@ static uint8_t* alloc_pool (	/* Pointer to allocated memory block (NULL:no memor
 
 	nd = (nd + 3) & ~3;			/* Align block size to the word boundary */
 
+#ifdef AR_JD_REDZONES
+	{
+		const uint32_t gap = ar_jd_rz_exempt ? 0 : AR_JD_RZ_SLACK + AR_JD_RZ_POISON;
+		if (jd->sz_pool >= nd + gap) {
+			jd->sz_pool -= nd + gap;
+			rp = jd->pool;
+			jd->pool = rp + nd + gap;
+			ASAN_UNPOISON_MEMORY_REGION(rp, nd + gap);
+			if (gap) ASAN_POISON_MEMORY_REGION(rp + nd + AR_JD_RZ_SLACK, AR_JD_RZ_POISON);
+		}
+		return rp;
+	}
+#endif
 	if (jd->sz_pool >= nd) {
 		jd->sz_pool -= nd;
 		rp = jd->pool;			/* Get start of available memory pool */
@@ -983,7 +1027,13 @@ JRESULT ar_jd_prepare (
 			if (!n) return JDR_FMT1;					/* Err: SOF0 has not been loaded */
 			len = n * 64 * 2 + 64;						/* Allocate buffer for IDCT and RGB output */
 			if (len < 256) len = 256;					/* but at least 256 byte is required for IDCT */
+#ifdef AR_JD_REDZONES
+			ar_jd_rz_exempt = 1;
+#endif
 			jd->workbuf = alloc_pool(jd, len);			/* and it may occupy a part of following MCU working buffer for RGB output */
+#ifdef AR_JD_REDZONES
+			ar_jd_rz_exempt = 0;
+#endif
 			if (!jd->workbuf) return JDR_MEM1;			/* Err: not enough memory */
 			size_t mcubuf_len = (n + 2) * 64;
 			jd->mcubuf = (int16_t*)alloc_pool(jd, mcubuf_len * sizeof(int16_t));	/* Allocate MCU working buffer */

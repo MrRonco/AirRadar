@@ -380,7 +380,7 @@ untrusted input:
 | `/api/config` POST body through `apiCfgValidate` | LAN client | Untrusted |
 | Form validators: `numericArg`, hex, range, Host and Origin pair | LAN client | Untrusted |
 | `buildAltUrl`, `urlAuthority`, callsign sanitising, logo key/path | Settings and wire data | Mixed |
-| JPEG base-map tiles through `tileDecodeJpeg` (jpeg_check + the vendored TJpgDec): `tileJpegFuzzOne` in `tests/host/test_tile_fuzz.cpp` is the libFuzzer entry under `-DAR_LIBFUZZER`; today it runs as a seeded 6,000-mutant loop in the unit suite, because Apple clang ships no libFuzzer runtime | Esri over TLS with no certificate validation | Untrusted |
+| JPEG base-map tiles through `tileDecodeJpeg` (jpeg_check + the vendored TJpgDec), then the bare decoder with no validator. **Exists, by hand:** `make -C tests/host fuzz-tile` (below). The oracle, `tileJpegFuzzOne` in `tests/host/test_tile_fuzz.cpp`, is also the libFuzzer entry under `-DAR_LIBFUZZER`, and runs in the unit suite as a seeded 6,000-mutant loop | Esri over TLS with no certificate validation | Untrusted |
 | PNG decode of logos (LovyanGFX's decoder, if it builds on the host) | Logo host over TLS | Untrusted (later phase) |
 
 Run settings:
@@ -389,6 +389,40 @@ Run settings:
   so the run can be reproduced.
 - **Nightly:** 30 minutes per target. New crashes open an issue with the
   minimised input.
+
+**The tile fuzzer, today.** Apple clang ships no libFuzzer runtime, so
+`tests/host/fuzz_tile.cpp` is a small coverage-guided driver of our own on
+SanitizerCoverage's `trace-pc-guard`, adopted from the v7.3.0 security
+review's scratch fuzzer. It calls the same `LLVMFuzzerTestOneInput` libFuzzer
+would, under ASan + UBSan, and mixes mutation of the corpus (header-aware:
+scan bytes, length fields, table bytes, header/scan splicing) with a
+generator of random valid prefix codes, quantisers, sampling and restarts.
+
+```sh
+make -C tests/host fuzz-tile                  # 60 s, seed 1
+make -C tests/host fuzz-tile FUZZ_SECS=1800 FUZZ_SEED=7
+make -C tests/host fuzz-tile-redzone-check    # the redzones are live
+```
+
+- **Intra-pool redzones.** The decoder's pool is one heap block, so plain
+  ASan cannot see one table overrunning into the next. The fuzz build
+  defines `AR_JD_REDZONES` (a test hook in `ar_tjpgd.c`'s `alloc_pool`,
+  never in the firmware or the unit suite): every allocation is followed by
+  4 B of slack and 60 B of poisoned memory, the work buffer excepted (its
+  spill into the MCU buffer is by design). The slack exists for one reviewed
+  read, `huffext`'s `pb[16]`; `fuzz-tile-redzone-check` removes it and must
+  see ASan report exactly that read, which proves the hook is live. A clean
+  fuzz run without that check proves nothing about the pool.
+- **Corpus.** `FUZZ_CORPUS` (default `tests/host/build/fuzz/corpus`, never
+  committed) is seeded with 22 synthetic files from `jpeg_builder.h` (every
+  sampling, with and without restarts and texture, grey, the patch 1
+  overflow, the patch 8 extreme coefficients), and collects every input that
+  reaches a new edge, one file each, the layout libFuzzer reads. No real
+  tile is committed: they are Esri's content, and a tile near a home locates
+  it. Real tiles of public places can be dropped into the directory by hand.
+- **Measured:** 60 s from the seeds is ~106,000 executions, 316 of 740 edges,
+  0 findings (seed 1). The security review ran ~5.8 M executions of the same
+  driver, also 0 on the validated path.
 
 **Corpus inputs are synthetic.** A real `aircraft.json` from the owner's
 feeder is a map of the sky around the owner's home: positions cluster on the
@@ -588,7 +622,7 @@ and the result is stated in the merge message.
 | Static analysis with a baseline | cppcheck, clang-tidy | PR, push | 4 | Not started |
 | Console: CSP and XSS | Playwright (`tests/web/run.sh`) | PR, push | 4 | **Exists** |
 | Flasher: Playwright, axe, CSP | Playwright (`npm test`) | PR, push | 4 | **Exists** without axe |
-| Fuzzing | libFuzzer | PR (60 s), nightly | 5 | Not started |
+| Fuzzing | libFuzzer; for tiles, `make fuzz-tile` (own driver) | PR (60 s), nightly | 5 | Tile path only, by hand (§4.8) |
 | Release: checksums, cosign, provenance, SBOM | release workflow | tag | 5 | SHA-256 files and the OTA signature only, from the owner's Mac |
 | Advisory watch | scheduled job | weekly | 5 | Not started |
 

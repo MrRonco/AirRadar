@@ -6,8 +6,9 @@
 //   2. a seeded mutation fuzz over synthetic tiles, through the device's own
 //      tileDecodeJpeg() into a canaried mosaic AND through the bare decoder,
 //      under ASan + UBSan. Fixed seed, so a failure reproduces.
-// tileJpegFuzzOne() is also a libFuzzer target: build this file alone with
-// -DAR_LIBFUZZER -fsanitize=fuzzer,address,undefined (docs/TESTING.md 4.8).
+// tileJpegFuzzOne() is also the oracle of the coverage-guided fuzzer
+// (`make fuzz-tile`, fuzz_tile.cpp), and a libFuzzer target: build this file
+// with -DAR_LIBFUZZER, which leaves out the unit tests (docs/TESTING.md 4.8).
 #include <stdlib.h>
 #include <string.h>
 #include <random>
@@ -27,6 +28,13 @@ namespace {
 const uint16_t kEdge = 256;
 const size_t   kGuard = 4096;                 // canary pixels before and after the slot
 const uint16_t kCanary = 0x5AA5;
+#ifdef AR_JD_REDZONES
+// The decoder's redzone hook (ar_tjpgd.c) puts ~64 B after every pool
+// allocation; the device's exact 4 KB would fail most files with JDR_MEM1.
+const size_t   kPool = 2 * kTileJpegPoolBytes;
+#else
+const size_t   kPool = kTileJpegPoolBytes;
+#endif
 
 struct Src { const uint8_t* b; size_t n, pos; };
 uint32_t srcIn(void* dev, uint8_t* out, uint32_t n) {
@@ -46,26 +54,22 @@ uint32_t sinkOut(void*, void*, JRECT* r) { return r->left <= r->right && r->top 
 int rawDecode(const Bytes& b, bool junk = false, size_t* poolLeft = nullptr) {
   arJdec jd;
   memset(&jd, junk ? 0xA5 : 0, sizeof(jd));
-  void* pool = calloc(1, kTileJpegPoolBytes);
+  void* pool = calloc(1, kPool);
   Src s = {b.data(), b.size(), 0};
-  JRESULT r = ar_jd_prepare(&jd, srcIn, pool, (uint_fast16_t)kTileJpegPoolBytes, &s);
+  JRESULT r = ar_jd_prepare(&jd, srcIn, pool, (uint_fast16_t)kPool, &s);
   if (poolLeft) *poolLeft = jd.sz_pool;
   if (r == JDR_OK) r = ar_jd_decomp(&jd, sinkOut, 0);
   free(pool);
   return (int)r;
 }
-const size_t kInbuf = 512, kQt = 256;      // the pool's first allocations
-
-size_t segLen(const Bytes& b, size_t off) { return ((size_t)b[off + 2] << 8) | b[off + 3]; }
-
 // One input through both paths. Returns false if the device path wrote
 // outside its slot. ASan/UBSan abort on anything worse.
 bool tileJpegFuzzOne(const uint8_t* data, size_t size) {
   const size_t stride = kEdge;
   std::vector<uint16_t> m(kGuard + (size_t)kEdge * kEdge + kGuard, kCanary);
-  void* pool = malloc(kTileJpegPoolBytes);
-  tileDecodeJpeg(data, size, 80 * 1024, kEdge, m.data() + kGuard, stride, pool,
-                 kTileJpegPoolBytes, nullptr, nullptr);
+  void* pool = malloc(kPool);
+  tileDecodeJpeg(data, size, 80 * 1024, kEdge, m.data() + kGuard, stride, pool, kPool, nullptr,
+                 nullptr);
   free(pool);
   bool ok = true;
   for (size_t i = 0; i < kGuard; i++)
@@ -73,6 +77,19 @@ bool tileJpegFuzzOne(const uint8_t* data, size_t size) {
   rawDecode(Bytes(data, data + size));
   return ok;
 }
+
+}  // namespace
+
+#ifdef AR_LIBFUZZER
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
+  if (!tileJpegFuzzOne(data, size)) abort();
+  return 0;
+}
+#else
+namespace {
+const size_t kInbuf = 512, kQt = 256;      // the pool's first allocations
+
+size_t segLen(const Bytes& b, size_t off) { return ((size_t)b[off + 2] << 8) | b[off + 3]; }
 
 Bytes mutate(const Bytes& seed, std::mt19937& rng) {
   Bytes b = seed;
@@ -131,12 +148,6 @@ std::vector<Bytes> seeds() {
 }
 }  // namespace
 
-#ifdef AR_LIBFUZZER
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (!tileJpegFuzzOne(data, size)) abort();
-  return 0;
-}
-#else
 
 // Patch 4: a DQT whose length is not a whole number of 65-byte tables. The
 // stock loop steps 65 bytes at a time until it lands exactly on the end,

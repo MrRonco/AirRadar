@@ -37,7 +37,7 @@ OPENSSL  ?= $(shell brew --prefix openssl@3 2>/dev/null)
 CRYPTO_I := $(if $(OPENSSL),-I$(OPENSSL)/include)
 CRYPTO_L := $(if $(OPENSSL),-L$(OPENSSL)/lib) -lcrypto
 
-.PHONY: test coverage clean
+.PHONY: test coverage clean fuzz-tile fuzz-tile-redzone-check
 test: build/run_tests build/run_core
 	./build/run_tests
 	./build/run_core
@@ -82,3 +82,48 @@ coverage: main.cpp minitest.h $(TESTS) $(LOGIC) core_shim.cpp $(CORE_TESTS) $(CO
 
 clean:
 	rm -rf build
+
+# Coverage-guided fuzz of the JPEG tile path (docs/TESTING.md 4.8). Apple
+# clang ships no libFuzzer runtime, so fuzz_tile.cpp is a driver of our own on
+# SanitizerCoverage's trace-pc-guard, calling the same LLVMFuzzerTestOneInput
+# libFuzzer would (test_tile_fuzz.cpp under -DAR_LIBFUZZER). The decoder is
+# built with AR_JD_REDZONES: a poisoned gap after every allocation inside its
+# pool, which plain ASan cannot see into. Seeds are synthetic (jpeg_builder.h)
+# and written to FUZZ_CORPUS, which also collects every input that reached a
+# new edge; it is under build/ and never committed.
+#   make fuzz-tile [FUZZ_SECS=60] [FUZZ_SEED=1] [FUZZ_CORPUS=build/fuzz/corpus]
+# `make fuzz-tile-redzone-check` checks the redzones themselves: with no slack
+# ASan must report huffext's known one-past read (ar_tjpgd.c, "Reviewed and
+# left alone") on the first seed. If it does not, the hook is not live and a
+# clean fuzz-tile run proves nothing about the pool.
+FUZZ_SECS   ?= 60
+FUZZ_SEED   ?= 1
+FUZZ_CORPUS ?= build/fuzz/corpus
+FUZZ_COV    := -fsanitize-coverage=trace-pc-guard
+FUZZ_UNDER  := test_tile_fuzz.cpp $(SRC)/logic/jpeg_check.cpp $(SRC)/logic/tile_decode.cpp
+build/fuzz_tile: fuzz_tile.cpp jpeg_builder.h $(FUZZ_UNDER) $(TJPGD) $(TJPGD_H) \
+                 $(wildcard $(SRC)/logic/*.h) Makefile
+	@mkdir -p build/fuzz
+	$(CC) $(CCOMMON) $(SAN) $(FUZZ_COV) -DAR_JD_REDZONES -c -o build/fuzz/tjpgd.o $(TJPGD)
+	$(CXX) $(COMMON) $(SAN) $(FUZZ_COV) -DAR_LIBFUZZER -DAR_JD_REDZONES -c -o build/fuzz/oracle.o test_tile_fuzz.cpp
+	$(CXX) $(COMMON) $(SAN) $(FUZZ_COV) -c -o build/fuzz/jpeg_check.o $(SRC)/logic/jpeg_check.cpp
+	$(CXX) $(COMMON) $(SAN) $(FUZZ_COV) -c -o build/fuzz/tile_decode.o $(SRC)/logic/tile_decode.cpp
+	$(CXX) $(COMMON) $(SAN) -o $@ fuzz_tile.cpp build/fuzz/oracle.o build/fuzz/jpeg_check.o \
+	  build/fuzz/tile_decode.o build/fuzz/tjpgd.o
+
+fuzz-tile: build/fuzz_tile
+	@mkdir -p $(FUZZ_CORPUS)
+	./build/fuzz_tile -write-seeds $(FUZZ_CORPUS)
+	./build/fuzz_tile -seed $(FUZZ_SEED) -secs $(FUZZ_SECS) -corpus $(FUZZ_CORPUS)
+
+fuzz-tile-redzone-check: build/fuzz_tile
+	@mkdir -p build/fuzz/rzcheck
+	$(CC) $(CCOMMON) $(SAN) $(FUZZ_COV) -DAR_JD_REDZONES -DAR_JD_RZ_SLACK=0 -c \
+	  -o build/fuzz/rzcheck/tjpgd.o $(TJPGD)
+	$(CXX) $(COMMON) $(SAN) -o build/fuzz/rzcheck/fuzz_tile fuzz_tile.cpp build/fuzz/oracle.o \
+	  build/fuzz/jpeg_check.o build/fuzz/tile_decode.o build/fuzz/rzcheck/tjpgd.o
+	@if ./build/fuzz/rzcheck/fuzz_tile -secs 1 > build/fuzz/rzcheck/log 2>&1; then \
+	  echo "redzone check FAILED: no report with the slack removed"; exit 1; \
+	elif grep -q "use-after-poison" build/fuzz/rzcheck/log; then \
+	  echo "redzone check ok: $$(grep -m1 'SUMMARY' build/fuzz/rzcheck/log)"; \
+	else cat build/fuzz/rzcheck/log; echo "redzone check FAILED: wrong report"; exit 1; fi
