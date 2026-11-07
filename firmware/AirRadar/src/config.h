@@ -198,6 +198,11 @@
 #define AR_TILE_TONE_PIVOT  68
 #define AR_TILE_TONE_NUM    26
 #define AR_TILE_TONE_DEN    28
+// A tile whose mean luma (logic/tile_provider swap565Luma) is at least this is
+// the provider's "no data" stand-in, and the mosaic is refused, not cached
+// (logic/tile_guard). Esri's is light grey with white text, mean 204.7; its
+// real dark-grey tiles average 65-76. Above 255 turns the rule off.
+#define AR_TILE_NODATA_LUMA 160
 // The map cache's recipe (rule 24): everything the cached pixels depend on
 // besides the place -- provider, style, tone, tint, lens, bezel, resample.
 // Bump it whenever any of them changes; an older file then fails its own

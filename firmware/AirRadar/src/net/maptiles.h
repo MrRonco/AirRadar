@@ -21,10 +21,10 @@ uint32_t mapGeneration();              // bumps on every swap so UI knows to re-
 
 // Why the most recent fetch ended, as a short token for /metrics or
 // /api/state (B12). "provider_placeholder" means the tile host answered with
-// its own stand-in image (today: CARTO's "API KEY REQUIRED" tile, marked by
-// its ETag) and the map was refused rather than cached; "identical_tiles"
-// means every tile was the same non-flat image -- a placeholder whose mark was
-// stripped, most likely (R2-C3). Either way the scope shows its axes until a
+// its own stand-in image (Esri's light-grey "Map data not yet available"
+// tile, logic/tile_guard) and the map was refused rather than cached;
+// "identical_tiles" means every tile was the same non-flat image -- some
+// other placeholder, most likely (R2-C3). Either way the scope shows its axes until a
 // real tile arrives. Loop context; never NULL.
 enum MapReason : uint8_t {
   MAPR_NONE, MAPR_OK, MAPR_TILE_FETCH, MAPR_DECODE, MAPR_NO_MEMORY,

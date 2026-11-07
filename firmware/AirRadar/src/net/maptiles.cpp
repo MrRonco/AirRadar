@@ -312,10 +312,8 @@ static int chooseZoom(double latDeg, int rangeKm) {
 // GET one tile PNG into s_tileBuf (readBytes loop honouring Content-Length,
 // same pattern as the proven v6 Esri fetch). Validates the whole PNG structure
 // (logic/png_check) -- the decoder must never see a body that fails it.
-static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
-                           size_t& outLen, char* etag, size_t etagCap) {
+static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y, size_t& outLen) {
   outLen = 0;
-  etag[0] = '\0';
   char url[128];
   snprintf(url, sizeof(url), "https://%s/%s/%d/%d/%d.png",
            AR_TILE_HOST, AR_TILE_STYLE, z, x, y);
@@ -326,16 +324,12 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
     Serial.printf("[map] http.begin failed: %s\n", url);
     return false;
   }
-  // The ETag is how the provider marks its placeholder (B12, tile_guard.h).
-  static const char* kHdrs[] = {"ETag"};
-  http.collectHeaders(kHdrs, 1);
   const int code = http.GET();
   if (code != 200) {
     Serial.printf("[map] tile %d/%d/%d -> HTTP %d\n", z, x, y, code);
     http.end();
     return false;
   }
-  strlcpy(etag, http.header("ETag").c_str(), etagCap);
   const int clen = http.getSize();
   if (clen > (int)TILE_BUF_BYTES) {
     Serial.printf("[map] tile %d/%d/%d too big (%d B)\n", z, x, y, clen);
@@ -381,10 +375,11 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
 
 // Decode s_tileBuf into the reusable sprite, then blit into the mosaic at
 // grid slot (gx,gy). Sprite raw buffer is swap565 — handled at tint time.
-// flat: every pixel one colour (open water), which the B12 identical-tile
-// rule must not mistake for a placeholder (R2-C3).
+// stats: measured in the slot (logic/tile_guard) -- flat is open water, which
+// the identical-tile rule must not mistake for a placeholder (R2-C3), and a
+// bright tile is the provider's no-data stand-in.
 static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t pngLen, int gx, int gy,
-                               bool& flat) {
+                               TileStats& stats) {
   spr.fillScreen(0);
   if (!spr.drawPng(s_tileBuf, (uint32_t)pngLen, 0, 0)) {
     Serial.printf("[map] PNG decode failed (grid %d,%d)\n", gx, gy);
@@ -392,11 +387,11 @@ static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t pngLen, int gx, int gy,
   }
   const uint16_t* src = (const uint16_t*)spr.getBuffer();
   if (!src) return false;
-  flat = tilePixelsFlat(src, (size_t)TILE_PX * TILE_PX);
+  uint16_t* slot = &s_mosaic[(size_t)gy * TILE_PX * MOSAIC_W + (size_t)gx * TILE_PX];
   for (int row = 0; row < TILE_PX; row++) {
-    memcpy(&s_mosaic[(size_t)(gy * TILE_PX + row) * MOSAIC_W + gx * TILE_PX],
-           &src[(size_t)row * TILE_PX], (size_t)TILE_PX * 2);
+    memcpy(&slot[(size_t)row * MOSAIC_W], &src[(size_t)row * TILE_PX], (size_t)TILE_PX * 2);
   }
+  stats = tileSlotStats(slot, MOSAIC_W, TILE_PX);
   return true;
 }
 
@@ -442,9 +437,8 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
     why = MAPR_NO_MEMORY;
     return false;
   }
-  MosaicGuard guard;                    // B12: a provider placeholder is no map
-  mosaicGuardInit(guard);
-  char etag[48];
+  MosaicGuard guard;                    // a provider's stand-in is no map
+  mosaicGuardInit(guard, AR_TILE_NODATA_LUMA);
 
   WiFiClientSecure client;
   client.setInsecure();                 // keyless public CDN, no cert pinning
@@ -456,21 +450,19 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
       int tx = (xt - GRID_W / 2 + gx) % n;   // wrap across the antimeridian
       if (tx < 0) tx += n;
       size_t len = 0;
-      bool flat = false;
+      TileStats stats = {false, 0};
       if (!yieldTlsBetweenTiles(client, tlsHeld)) {
         ok = false;
         why = MAPR_TLS_BUSY;
-      } else if (!fetchTileToBuf(client, z, tx, ty, len, etag, sizeof(etag))) {
+      } else if (!fetchTileToBuf(client, z, tx, ty, len)) {
         ok = false;
-      } else if (!decodeTileToMosaic(spr, len, gx, gy, flat)) {
-        // Decoded before the guard sees it: whether it is one flat colour is
-        // part of the verdict. pngCheck() already passed it, so a
-        // placeholder costs one decode before the ETag stops the mosaic.
+      } else if (!decodeTileToMosaic(spr, len, gx, gy, stats)) {
+        // Decoded before the guard sees it: the verdict is about pixels.
         ok = false;
         why = MAPR_DECODE;
-      } else if (!mosaicGuardAdd(guard, crc32Update(0, s_tileBuf, len), etag, flat)) {
-        // Stop at the first marked tile: the other 14 would be the same image,
-        // and each is a TLS round trip.
+      } else if (!mosaicGuardAdd(guard, crc32Update(0, s_tileBuf, len), stats)) {
+        // Stop at the first stand-in: the rest of the mosaic is refused
+        // anyway, and each further tile is a TLS round trip.
         ok = false;
       }
     }
@@ -481,10 +473,10 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
     // Never stitched, never cached (no FATFS write, rule 22), and a failure
     // like any other, so the B2 backoff spaces the retries out to an hour.
     // The scope shows its axes, as with the map layer off. Two reasons, not
-    // one (R2-C3): the ETag is the provider's own mark; identical non-flat
-    // tiles are a strong suspicion, and /metrics should say which it was.
+    // one (R2-C3): a no-data tile is the provider's own stand-in; identical
+    // non-flat tiles are a strong suspicion, and /metrics should say which.
     if (verdict == TILEG_PLACEHOLDER) {
-      Serial.println("[map] provider placeholder (ETag) - no map until it serves tiles");
+      Serial.println("[map] provider no-data tile - refused, not cached");
       why = MAPR_PLACEHOLDER;
     } else {
       Serial.println("[map] every tile identical and not open water - refused, not cached");

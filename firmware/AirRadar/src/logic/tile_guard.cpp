@@ -2,55 +2,65 @@
 // Copyright (C) 2026 Franco Raso
 // tile_guard.cpp — see tile_guard.h.
 //
-// Why (B12): in November 2026 the keyless basemaps.cartocdn.com endpoints
-// began answering every z/x/y with HTTP 200, content-type image/png and the
-// same 2,513-byte "API KEY REQUIRED" image, ETag "wm-<id>-dark". It is a
-// perfectly valid 256x256 PNG, so the signature check and pngCheck() pass it,
-// and the stitch would tint it and cache it in /mp/r<km> -- for good, since a
-// cache hit never fetches again (rule 24). Two independent tells, because
-// either alone can fail: the ETag can be stripped by a proxy, and a mosaic of
-// identical tiles is what a placeholder looks like whatever its headers say.
+// Why: a tile host can answer HTTP 200 with a perfectly valid image that is
+// not a map. In November 2026 the keyless CARTO endpoint (B12) began serving
+// one "API KEY REQUIRED" PNG for every z/x/y; the stitch would have tinted
+// it and cached it for good, since a cache hit never fetches again (rule 24).
+// CARTO marked it with an ETag, and that rule went with CARTO.
+//
+// Esri World Dark Gray Base has its own stand-in: past its coverage it
+// serves one light-grey "Map data not yet available" JPEG (measured: mean
+// luma 204.7, against 65-76 for real tiles; tests/host/test_tile_guard.cpp).
+// Two independent tells, because either alone can fail:
+//   - a tile far brighter than this dark provider ever draws is a stand-in
+//     (AR_TILE_NODATA_LUMA, a property of the provider, so it lives with
+//     the provider in config.h);
+//   - a mosaic of identical, non-flat tiles is what any placeholder looks
+//     like, whatever its brightness. Identical FLAT tiles are open water
+//     (R2-C3: a receiver at sea) and are a real map.
 #include "tile_guard.h"
+#include "tile_provider.h"
 
-static char lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
-
-bool tileEtagIsPlaceholder(const char* e) {
-  if (!e) return false;
-  if (e[0] == 'W' && e[1] == '/') e += 2;        // weak validator
-  if (*e == '"') e++;
-  return lower(e[0]) == 'w' && lower(e[1]) == 'm' && e[2] == '-';
+TileStats tileSlotStats(const uint16_t* slot, size_t stride, uint16_t edge) {
+  TileStats s = {false, 0};
+  if (!slot || edge == 0) return s;
+  const uint16_t first = slot[0];
+  bool flat = true;
+  uint32_t sum = 0;                         // 65,536 x 255 fits easily
+  for (size_t y = 0; y < edge; y++) {
+    const uint16_t* row = slot + y * stride;
+    for (size_t x = 0; x < edge; x++) {
+      flat = flat && row[x] == first;
+      sum += swap565Luma(row[x]);
+    }
+  }
+  s.flat = flat;
+  s.meanLuma = (uint8_t)(sum / ((uint32_t)edge * edge));
+  return s;
 }
 
-void mosaicGuardInit(MosaicGuard& g) {
+void mosaicGuardInit(MosaicGuard& g, uint16_t noDataLuma) {
   g.firstHash = 0;
   g.tiles = 0;
   g.allSame = true;
-  g.placeholder = false;
+  g.noData = false;
   g.firstFlat = false;
+  g.noDataLuma = noDataLuma;
 }
 
-bool tilePixelsFlat(const uint16_t* px, size_t n) {
-  if (!px || n == 0) return false;
-  for (size_t i = 1; i < n; i++)
-    if (px[i] != px[0]) return false;
-  return true;
-}
-
-bool mosaicGuardAdd(MosaicGuard& g, uint32_t tileHash, const char* etag, bool flat) {
-  if (g.placeholder) return false;
-  if (tileEtagIsPlaceholder(etag)) { g.placeholder = true; return false; }
-  if (g.tiles == 0) { g.firstHash = tileHash; g.firstFlat = flat; }
+bool mosaicGuardAdd(MosaicGuard& g, uint32_t tileHash, const TileStats& st) {
+  if (g.noData) return false;
+  if (st.meanLuma >= g.noDataLuma) { g.noData = true; return false; }
+  if (g.tiles == 0) { g.firstHash = tileHash; g.firstFlat = st.flat; }
   else if (tileHash != g.firstHash) g.allSame = false;
   g.tiles++;
   return true;
 }
 
 // Identical tiles are only evidence with at least two to compare, and only
-// when the tile has something on it. A real map repeats a tile across the
-// whole mosaic exactly when it is all open water (R2-C3: a receiver at sea),
-// and a water tile is one flat colour; the placeholder carries text.
+// when the tile has something on it (see above).
 TileGuard mosaicGuardVerdict(const MosaicGuard& g) {
-  if (g.placeholder) return TILEG_PLACEHOLDER;
+  if (g.noData) return TILEG_PLACEHOLDER;
   if (g.tiles == 0) return TILEG_EMPTY;
   if (g.tiles >= 2 && g.allSame && !g.firstFlat) return TILEG_IDENTICAL;
   return TILEG_OK;
