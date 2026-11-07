@@ -28,6 +28,14 @@ static bool nameIs(const char* p, size_t len, const char* name) {
   return strlen(name) == len && !strncasecmp(p, name, len);
 }
 
+// A Content-Type value the stock parser would hand to _parseForm. The core
+// tests "multipart/" case-sensitively; this matches any case, the stricter
+// reading (review R3-S1).
+static bool isMultipart(const char* v, size_t len) {
+  static const char kMp[] = "multipart/";
+  return len >= sizeof(kMp) - 1 && !strncasecmp(v, kMp, sizeof(kMp) - 1);
+}
+
 // Request line: METHOD SP /target SP HTTP/x.y. Sets the method and the path
 // (target up to '?'). WebServer splits on spaces and drops unknown methods,
 // so anything else is refused here before it costs a parse.
@@ -103,6 +111,7 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
   ReqGateResult r = verdict(RG_PASS, 0);
   r.headLen = headLen;
   bool haveLen = false;
+  bool multipart = false;
   unsigned count = 0;
   size_t pos = (size_t)le + 2;
   while (pos + 2 <= headLen - 2) {
@@ -126,6 +135,9 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
       r.contentLength = v;
     } else if (nameIs(line, nameLen, "Transfer-Encoding")) {
       return verdict(RG_REJECT, 501);                 // WebServer cannot read chunked bodies
+    } else if (nameIs(line, nameLen, "Content-Type")) {
+      // Any of them: with two, the core keeps the last, so none may be multipart.
+      if (isMultipart(val, valLen)) multipart = true;
     } else if (nameIs(line, nameLen, "Authorization")) {
       r.authOff = (size_t)(val - peek);
       r.authLen = valLen;
@@ -143,6 +155,10 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
     if (r.contentLength > lim.uploadMax) return verdict(RG_REJECT, 413);
     return r;
   }
+  // R3-S1: _parseForm runs before any handler or guard() and can wait 5 s per
+  // read, forever, on a body it does not understand. Only /update takes one,
+  // and that route's head is authenticated before its body is read.
+  if (multipart) return verdict(RG_REJECT, 415);
   if (r.contentLength > lim.bodyMax) return verdict(RG_REJECT, 413);
   if (avail >= headLen + r.contentLength) return r;
   return late ? verdict(RG_REJECT, 408) : verdict(RG_WAIT, 0);

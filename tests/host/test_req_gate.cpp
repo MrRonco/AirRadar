@@ -144,3 +144,68 @@ TEST(basic_auth_matching) {
   CHECK(basicAuthMatches("Basic YWRtaW46YWJjZGU=", 22, "admin", "abcde"));
   CHECK(basicAuthMatches("Basic YWRtaW46YWJjZGVm", 22, "admin", "abcdef"));
 }
+
+// --- review R3-S1 ---------------------------------------------------------------
+// The stock parser reads a multipart/* body with _parseForm, BEFORE any handler
+// or guard() runs. Its loops wait 5 s per empty read and only end on a boundary
+// line they recognise, so an unauthenticated client wedged loop() for 20 s per
+// request (empty body) or for good (a boundary line then anything else). The
+// four bodies are the reviewer's host reproduction (scratch/sec-r3/parse):
+// against the real _parseForm they gave 4 timed-out reads, then "never
+// returns" twice, and one well-formed control. Every one of them must now be
+// refused at the gate on every route but /update.
+static std::string formPost(const char* path, const std::string& body,
+                            const char* type = "multipart/form-data; boundary=B") {
+  return std::string("POST ") + path + " HTTP/1.1\r\nHost: airradar.local\r\nContent-Type: " +
+         type + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+
+TEST(multipart_is_refused_off_the_upload_route) {
+  const std::string bodies[] = {
+      "",                                                                    // 20 s
+      "--B\r\nX\r\n",                                                        // never returns
+      "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n",     // never returns
+      "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n--B--\r\n",  // control
+  };
+  for (const char* path : {"/save", "/api/select", "/api/config", "/forget", "/nope"}) {
+    for (const std::string& b : bodies) {
+      ReqGateResult r = run(formPost(path, b));
+      CHECK_EQ(r.verdict, RG_REJECT);
+      CHECK_EQ(r.status, 415);
+    }
+  }
+}
+
+// The core matches "multipart/" case-sensitively, so MULTIPART/ would be read
+// as a plain body; refusing it too costs nothing. Whitespace, a second
+// Content-Type (the core keeps the LAST one) and the other body methods
+// must not get one through either.
+TEST(multipart_refusal_is_not_fooled_by_spelling_or_repeats) {
+  CHECK_EQ(run(formPost("/save", "", "MULTIPART/form-data; boundary=B")).status, 415);
+  CHECK_EQ(run(formPost("/save", "", "Multipart/Mixed; boundary=B")).status, 415);
+  const std::string two =
+      "POST /save HTTP/1.1\r\nContent-Type: text/plain\r\ncontent-type:   multipart/form-data; "
+      "boundary=B\r\nContent-Length: 0\r\n\r\n";
+  CHECK_EQ(run(two).status, 415);
+  for (const char* m : {"PUT", "PATCH", "DELETE"}) {
+    const std::string req = std::string(m) +
+        " /save HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=B\r\nContent-Length: 0\r\n\r\n";
+    CHECK_EQ(run(req).status, 415);
+  }
+}
+
+// What the console actually sends still passes, and a GET's Content-Type is
+// irrelevant because the core never reads a GET body.
+TEST(urlencoded_and_plain_bodies_still_pass) {
+  CHECK_EQ(run(formPost("/save", "lbl=1", "application/x-www-form-urlencoded")).verdict, RG_PASS);
+  CHECK_EQ(run(formPost("/api/select", "{}", "application/json")).verdict, RG_PASS);
+  CHECK_EQ(run(formPost("/api/select", "x", "text/plain")).verdict, RG_PASS);
+  const std::string noType = "POST /save HTTP/1.1\r\nContent-Length: 1\r\n\r\nx";
+  CHECK_EQ(run(noType).verdict, RG_PASS);
+  const std::string get =
+      "GET / HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=B\r\n\r\n";
+  CHECK_EQ(run(get).verdict, RG_PASS);
+  ReqGateResult up = run(formPost("/update", "", "multipart/form-data; boundary=B"));
+  CHECK_EQ(up.verdict, RG_PASS);
+  CHECK(up.upload);
+}

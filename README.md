@@ -208,8 +208,8 @@ change cannot lock its own machine out. The touchscreen is never locked out.
 **Requests are bounded,** so a slow or oversized request cannot hold up the display.
 The request line is at most 1,024 bytes, the head at most 1,436 bytes (one TCP
 segment) with up to 32 headers, and a body at most 4 KB (except `/update`). Chunked
-encoding is not accepted, and a request has 2 s to arrive. Anything else is refused
-with 400, 408, 413, 414, 431 or 501. Responses are bounded the same way: a client
+encoding is not accepted, a `multipart/*` body only on `/update`, and a request has
+2 s to arrive. Anything else is refused with 400, 408, 413, 414, 415, 431 or 501. Responses are bounded the same way: a client
 that reads slowly or not at all gets 1.5 s to take the whole response, and is then
 cut off. `/screen.bmp` (1.15 MB) gets 10 s.
 
