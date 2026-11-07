@@ -18,3 +18,14 @@ void mapRequestRefresh();              // call on boot / range / location change
 // stitch lands or if map layer disabled/unavailable — UI shows the dark floor.
 const lv_img_dsc_t* mapImage();
 uint32_t mapGeneration();              // bumps on every swap so UI knows to re-set src
+
+// Why the most recent fetch ended, as a short token for /metrics or
+// /api/state (B12). "provider_placeholder" means the tile host answered with
+// its own stand-in image (today: CARTO's "API KEY REQUIRED" tile) and the map
+// was refused rather than cached; the scope shows its axes until a real tile
+// arrives. Loop context; never NULL.
+enum MapReason : uint8_t {
+  MAPR_NONE, MAPR_OK, MAPR_TILE_FETCH, MAPR_DECODE, MAPR_NO_MEMORY,
+  MAPR_TLS_BUSY, MAPR_PLACEHOLDER,
+};
+const char* mapStatusReason();

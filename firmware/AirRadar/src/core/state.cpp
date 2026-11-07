@@ -4,6 +4,8 @@
 #include <math.h>
 #include "state.h"
 #include "units.h"
+#include "../logic/geo.h"
+#include "../logic/tls_policy.h"
 
 // ---------- live state ----------
 Track    g_tracks[AR_MAX_TRACKS];
@@ -102,9 +104,10 @@ void settingsLoad() {
     g_set.favName[i] = g_prefs.getString(k, "");
     g_set.favUsed[i] = g_set.favName[i].length() > 0;
   }
-  // sanity clamps — never trust stored values blindly
-  if (g_set.homeLat < -90 || g_set.homeLat > 90)   g_set.homeLat = AR_DEFAULT_LAT;
-  if (g_set.homeLon < -180 || g_set.homeLon > 180) g_set.homeLon = AR_DEFAULT_LON;
+  // sanity clamps — never trust stored values blindly. Written as positive
+  // tests: `lat < -90 || lat > 90` let a stored NaN straight through (C13).
+  if (!geoLatLonValid(g_set.homeLat, 0.0))  g_set.homeLat = AR_DEFAULT_LAT;
+  if (!geoLatLonValid(0.0, g_set.homeLon))  g_set.homeLon = AR_DEFAULT_LON;
   static const int steps[] = AR_RANGE_STEPS;
   bool okRange = false;
   for (int s : steps) if (g_set.rangeKm == s) okRange = true;
@@ -156,6 +159,7 @@ void settingsSaveFavs() {
 //  TLS gate (see state.h)
 // ============================================================
 static volatile bool s_tlsBusy = false;
+static volatile bool s_tlsYieldWanted = false;   // an essential caller waits
 
 // Both tests matter: total free covers the handshake's many small allocations,
 // largest-block covers mbedTLS's single ~16.4 KB contiguous record buffer.
@@ -178,14 +182,15 @@ uint32_t g_heapNetSamples = 0;  uint32_t g_feederRuns = 0;
 int32_t  g_heapDeltaIss    = 0;  uint32_t g_issRuns    = 0;
 
 bool tlsTryAcquire(bool essential) {
-  if (!essential && !tlsHeapOk()) {     // shed eye-candy before the feed starves
-    g_tlsShedCount++;
-    return false;
-  }
+  // The heap query stays outside the critical section (it walks the heap).
+  const bool heapOk = essential || tlsHeapOk();
   bool got = false;
+  TlsDecision d;
   portENTER_CRITICAL(&g_dataMux);
-  if (!s_tlsBusy) { s_tlsBusy = true; got = true; }
+  d = tlsDecide(s_tlsBusy, s_tlsYieldWanted, essential, heapOk);
+  if (d == TLS_GRANT) { s_tlsBusy = true; got = true; }
   portEXIT_CRITICAL(&g_dataMux);
+  if (d == TLS_DENY_HEAP) g_tlsShedCount++;   // shed eye-candy before the feed starves
   // Pair this against heap_free over time and the per-session leak falls out as
   // simple arithmetic instead of guesswork.
   if (got) g_tlsConnCount++;
@@ -193,8 +198,13 @@ bool tlsTryAcquire(bool essential) {
 }
 
 bool tlsGateOpen() {
-  return !s_tlsBusy && tlsHeapOk();
+  return !s_tlsBusy && !s_tlsYieldWanted && tlsHeapOk();
 }
+
+// One essential caller exists (the feeder task), so a plain flag suffices;
+// its wait loop lives in feeder.cpp because it sleeps (task context).
+void tlsSetYieldWanted(bool on) { s_tlsYieldWanted = on; }
+bool tlsYieldRequested() { return s_tlsYieldWanted; }
 
 void tlsRelease() {
   portENTER_CRITICAL(&g_dataMux);
@@ -225,7 +235,8 @@ float bearingTo(double la1, double lo1, double la2, double lo2) {
 
 bool scopeToScreen(double lat, double lon, float& sx, float& sy) {
   float dKm = haversineKm(g_set.homeLat, g_set.homeLon, lat, lon);
-  if (dKm > (float)g_set.rangeKm) return false;
+  // !(d <= range), not d > range: NaN must land OUTSIDE the scope (C3).
+  if (!geoWithinRange(dKm, (float)g_set.rangeKm)) return false;
   float brg = bearingTo(g_set.homeLat, g_set.homeLon, lat, lon);
   float r = (dKm / (float)g_set.rangeKm) * SCOPE_R;
   float rad = d2r(brg);

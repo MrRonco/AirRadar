@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Franco Raso
+// map_sched.h — the base-map fetch/cache scheduler, extracted from mapLoop().
+//
+// Why it lives here: every decision about WHEN to spawn a TLS fetch task,
+// which range it is for, and what to do with the pixels when it lands used to
+// be static state inside net/maptiles.cpp, behind LovyanGFX and FFat includes,
+// so none of it could be tested. Two bugs lived in that state for releases
+// (security review C1: a prefetch respawned a TLS task on every loop pass
+// while the CDN failed; C2: a stale "cache only" range wrote the wrong scale
+// into /mp/r<km> for good). This file is the decision logic only. Every side
+// effect -- spawning the task, flash, swapping buffers -- goes through
+// MapPort, which maptiles.cpp implements and the host tests script.
+//
+// Loop context only, like the mapLoop() it replaces.
+#pragma once
+#include <stdint.h>
+#include "../config.h"
+#include "backoff.h"
+
+// Everything the fetch task needs, snapshotted in loop context (threading
+// contract). The task publishes nothing about WHICH job it ran: the scheduler
+// remembers the job it spawned and publishes from that, never from a second
+// global. That second global (s_cacheOnlyRange) was set at spawn and cleared
+// only on publish, so after a failed prefetch for K it was still K when the
+// user's fetch for R landed, and range-R pixels were written to /mp/rK (C2).
+struct MapJob {
+  double lat, lon;      // lat already clamped to the Mercator band
+  int    rangeKm;
+  bool   cacheOnly;     // prefetch: persist, do not show
+};
+
+// The settings and link state mapLoop() reads, captured once per pass.
+struct MapEnv {
+  bool   mapEn, wifiUp, fsOk;
+  double homeLat, homeLon;
+  int    rangeKm;
+};
+
+enum MapBuf : uint8_t { MAP_BUF_FRONT, MAP_BUF_BACK };
+enum MapWrite : uint8_t { MAPW_IDLE, MAPW_BUSY, MAPW_DONE_OK, MAPW_DONE_FAIL };
+
+class MapPort {
+ public:
+  virtual ~MapPort() {}
+  // The fetch task's volatile flags. The task sets stitched OR failed, THEN
+  // clears in-flight, so a caller that sees !inFlight sees the final flags.
+  virtual bool taskInFlight() = 0;
+  virtual bool taskStitched() = 0;
+  virtual bool taskFailed() = 0;
+  virtual void taskClear() = 0;              // clears stitched and failed
+  virtual bool spawnFetch(const MapJob& job) = 0;   // false: spawn failed
+  virtual bool tlsGateOpen() = 0;
+  virtual bool cacheHas(int km) = 0;
+  virtual bool cacheLoadFront(int km) = 0;   // cached range -> FRONT buffer
+  virtual void cacheValidateKey() = 0;       // wipe + re-key if home moved
+  virtual bool cacheQueueWrite(int km, MapBuf src) = 0;   // false: not queued
+  virtual MapWrite cachePump() = 0;          // one chunk; DONE_* exactly once
+  virtual void swapBuffers() = 0;            // back becomes front
+};
+
+static const int kMapRangeSteps = 4;         // entries in AR_RANGE_STEPS
+
+struct MapSched {
+  // what the FRONT buffer depicts
+  bool     haveImage;
+  uint32_t generation;
+  int      appliedRange;
+  double   appliedLat, appliedLon;
+  // The job most recently spawned. Its cacheOnly/rangeKm decide what a
+  // finished stitch IS -- there is deliberately no second global for it (C2).
+  MapJob   job;
+  bool     writeBusy;
+  // refresh / retry
+  bool     refreshWanted, retryArmed;
+  uint32_t retryAtMs, lastHealMs;
+  // C1: one backoff for every automatic fetch, and a per-boot stop on the
+  // prefetch once flash has refused a write (FATFS full: cacheHas() would
+  // stay false and the same 15 tiles would be downloaded forever).
+  Backoff  autoBackoff;
+  bool     prefetchOff;
+  bool     keyed;                 // keyLat/keyLon hold the home last seen
+  double   keyLat, keyLon;
+  // C11: ranges known to be on flash for this home (bit i = AR_RANGE_STEPS[i]),
+  // so the prefetch pass stops asking flash -- an FFat.open each -- four times
+  // per loop pass once everything is cached. Positive answers only; cleared
+  // when the home moves (the cache is re-keyed and wiped).
+  uint8_t  knownCached;
+  int      writeKm;               // range of the write in progress
+};
+
+// The Mercator band the tile maths is valid in. Every job's latitude, and
+// the cache trailer's, goes through this one clamp.
+double mapClampLat(double lat);
+
+void mapSchedInit(MapSched& s);
+// A cache hit in mapBegin() put `km` on screen before the first pass.
+void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon);
+// mapRequestRefresh(): range button, location edit.
+void mapSchedRequestRefresh(MapSched& s);
+void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port);

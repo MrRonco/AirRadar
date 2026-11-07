@@ -24,6 +24,12 @@
 #include <math.h>
 #include <string.h>
 #include "feeder.h"
+#include "../logic/geo.h"
+#include "../logic/feed_sanitize.h"
+#include "../logic/text_valid.h"
+#include "../logic/feed_policy.h"
+#include "feed_stream.h"
+#include "deadline_stream.h"
 
 // ---------- file-local constants (no magic numbers) ----------
 static const uint32_t HTTP_LAN_CONNECT_MS  = 1500;   // LAN: fail fast
@@ -32,6 +38,17 @@ static const uint32_t HTTP_CLOUD_TIMEOUT_MS = 12000; // TLS + slow API headroom
 static const size_t   FEED_URL_MAX     = 160;        // job snapshot URL buffer
 static const size_t   CLOUD_URL_MAX    = 128;
 static const size_t   FILTER_DOC_BYTES = 1024;       // shared parse filter
+// One aircraft's filtered document. Host-measured with this filter on a fully
+// populated readsb record: 864 B at 64-bit (16-byte slots on the device make
+// it ~540 B). 2 KB leaves room for long database strings.
+static const size_t   FEED_ELEM_DOC_BYTES = 2048;
+// Bytes searched for the "aircraft"/"ac" key. Both dialects put it after a few
+// short fields; an endless prefix must not be read for ever.
+static const size_t   FEED_SCAN_MAX_BYTES = 8192;
+// A reused socket is drained to the end of the body (the "]}" after the array)
+// so the next response starts at its status line. More than this left over is
+// not a trailer: drop the socket instead.
+static const size_t   FEED_DRAIN_MAX_BYTES = 4096;
 static const size_t   STATS_FILTER_BYTES = 192;
 static const size_t   STATS_DOC_BYTES  = 4096;
 
@@ -184,25 +201,59 @@ static void parsePlane(JsonObject ac, ApiPlane& p) {
   p.navAltFt = ac["nav_altitude_mcp"].is<int>() ? ac["nav_altitude_mcp"].as<int>() : -1;
 }
 
-static bool fetchParse(Stream& s, bool local, const FeederJob& job) {
-  StaticJsonDocument<FILTER_DOC_BYTES> filter;
-  fillFilter(filter["ac"].createNestedObject());        // airplanes.live dialect
-  fillFilter(filter["aircraft"].createNestedObject());  // readsb/tar1090 dialect
+// ArduinoJson custom reader over a Stream: one byte, waiting up to the
+// stream's timeout (Stream::read() alone returns -1 the moment the socket
+// buffer is empty). Counts what it consumed so a reused socket can be drained
+// to the exact end of the body.
+class StreamByteReader {
+ public:
+  explicit StreamByteReader(Stream& s) : s_(s) {}
+  int read() {
+    char c;
+    if (s_.readBytes(&c, 1) != 1) return -1;
+    n_++;
+    return (unsigned char)c;
+  }
+  size_t readBytes(char* buf, size_t len) {
+    const size_t got = s_.readBytes(buf, len);
+    n_ += got;
+    return got;
+  }
+  size_t consumed() const { return n_; }
+ private:
+  Stream& s_;
+  size_t  n_ = 0;
+};
 
-  DynamicJsonDocument doc(AR_JSON_DOC_BYTES);
-  DeserializationError err = deserializeJson(doc, s, DeserializationOption::Filter(filter));
-  if (err) {
-    Serial.printf("[feeder] JSON(%s): %s\n", local ? "local" : "cloud", err.c_str());
-    return false;
+// PSRAM for the per-aircraft document: allocations under 4 KB would otherwise
+// land in internal RAM (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL), the heap the
+// TLS gate rations.
+struct PsramJsonAllocator {
+  void* allocate(size_t n) {
+    void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+    return p ? p : heap_caps_malloc(n, MALLOC_CAP_8BIT);
   }
-  JsonArray arr = doc["aircraft"].as<JsonArray>();
-  if (arr.isNull()) arr = doc["ac"].as<JsonArray>();
-  if (arr.isNull()) {
-    Serial.printf("[feeder] %s: no aircraft array\n", local ? "local" : "cloud");
-    return false;
-  }
+  void deallocate(void* p) { heap_caps_free(p); }
+  void* reallocate(void* p, size_t n) { return heap_caps_realloc(p, n, MALLOC_CAP_8BIT); }
+};
+typedef BasicJsonDocument<PsramJsonAllocator> ElemJsonDocument;
+
+static volatile uint32_t s_parseFails = 0;           // feederParseFailures()
+static volatile uint8_t  s_lastParseErr = FPE_OK;    // feederLastParseError()
+
+// C7: stream the array one aircraft at a time. v7.2.6 deserialised the whole
+// feed into one 64 KB document, which a busy sky overflowed (~310 typical
+// records, ~120 fully-populated ones -- measured on the host with this
+// filter), and the overflow then fell back to the cloud. Each element now
+// gets its own FEED_ELEM_DOC_BYTES document, so the feed may be any length;
+// what is kept is still only the nearest AR_MAX_TRACKS in range.
+static FeedParseErr fetchParse(StreamByteReader& in, bool local, const FeederJob& job) {
+  StaticJsonDocument<FILTER_DOC_BYTES> filter;
+  fillFilter(filter.to<JsonObject>());      // one element, either dialect
+  ElemJsonDocument elem(FEED_ELEM_DOC_BYTES);
+  if (elem.capacity() == 0) return FPE_ELEMENT_TOO_BIG;
   ApiPlane* tmp = parseBuf();
-  if (!tmp) return false;
+  if (!tmp) return FPE_ELEMENT_TOO_BIG;
 
   // The table holds AR_MAX_TRACKS. It used to keep the FIRST that many in
   // range, in the feeder's JSON order -- and readsb/tar1090 do not sort by
@@ -214,35 +265,43 @@ static bool fetchParse(Stream& s, bool local, const FeederJob& job) {
   // Raising AR_MAX_TRACKS is not the fix -- g_tracks, g_pendingPlanes and
   // tracks.cpp's drain buffer are all internal .bss, which is the RAM the TLS
   // gate exists to ration (rule 11).
-  int n = 0, heard = 0, inRange = 0;
-  float dist[AR_MAX_TRACKS];
-  int   farIdx = 0;                         // valid once n == AR_MAX_TRACKS
-  for (JsonObject ac : arr) {
-    if (!ac["lat"].is<float>() || !ac["lon"].is<float>()) continue;
+  int heard = 0, inRange = 0;
+  NearestSet near;                          // logic/feed_sanitize: NaN-proof
+  nearestInit(near, AR_MAX_TRACKS);
+  const FeedParseResult res = feedParseArray(in, elem, filter, FEED_SCAN_MAX_BYTES,
+                                             [&](JsonObject ac) {
+    if (!ac["lat"].is<float>() || !ac["lon"].is<float>()) return;
+    // is<float>() is TRUE for 1e999 (+inf) and for 500: a position must be
+    // finite and on the globe before it is trusted with a distance (C3/S11).
+    const double lat = ac["lat"], lon = ac["lon"];
+    if (!geoLatLonValid(lat, lon)) return;
     if (local) {                            // our coast logic owns stale positions
       float sp = ac["seen_pos"] | 999.0f;
-      if (sp > AR_SEENPOS_SKIP_S) continue;
+      if (sp > AR_SEENPOS_SKIP_S) return;
     }
+    // S9: the hex is the track's identity key (selection, logos, MQTT, the
+    // API). It comes off the ADS-B wire, so anything that is not an ICAO
+    // address is not an aircraft we can track: drop it, do not repair it.
+    char hexOk[8];
+    if (!textHexClean(ac["hex"] | "", hexOk)) return;
     heard++;                                // aircraft with a live position
-    double lat = ac["lat"], lon = ac["lon"];
     const float d = haversineKm(job.homeLat, job.homeLon, lat, lon);
-    if (d > (float)job.rangeKm) continue;
+    if (!geoWithinRange(d, (float)job.rangeKm)) return;   // NaN fails this
     inRange++;                              // the honest count, cap or no cap
-    if (n < AR_MAX_TRACKS) {
-      parsePlane(ac, tmp[n]);
-      dist[n] = d;
-      n++;
-      if (n == AR_MAX_TRACKS) {             // table just filled: find the farthest
-        farIdx = 0;
-        for (int i = 1; i < n; i++) if (dist[i] > dist[farIdx]) farIdx = i;
-      }
-    } else if (d < dist[farIdx]) {
-      parsePlane(ac, tmp[farIdx]);          // closer than our worst: take its slot
-      dist[farIdx] = d;
-      farIdx = 0;
-      for (int i = 1; i < n; i++) if (dist[i] > dist[farIdx]) farIdx = i;
-    }
+    const int slot = nearestOffer(near, d);
+    if (slot < 0) return;
+    ApiPlane p;
+    parsePlane(ac, p);
+    // Numbers bounded (the UI casts them to int) and strings held to their
+    // alphabets (S9) once, here, before anything downstream sees them.
+    tmp[slot] = feedCleanStrings(feedClampNumbers(p));
+  });
+  if (res.err != FPE_OK) {
+    Serial.printf("[feeder] JSON(%s): %s after %d aircraft\n", local ? "local" : "cloud",
+                  feedParseErrName(res.err), res.elements);
+    return res.err;
   }
+  const int n = near.n;
 
   portENTER_CRITICAL(&g_dataMux);
   g_pendingCount   = n;
@@ -259,40 +318,99 @@ static bool fetchParse(Stream& s, bool local, const FeederJob& job) {
   else
     Serial.printf("[feeder] fetch(%s): %d in range, %d heard\n",
                   local ? "local" : "cloud", n, heard);
-  return true;
+  return FPE_OK;
 }
 
 // ============================================================
 //  Sources (task context)
 // ============================================================
-static bool tryLocal(const FeederJob& job) {
-  char alt[FEED_URL_MAX];
-  const char* urls[2] = { job.feedUrl, nullptr };
-  if (buildAltUrl(job.feedUrl, alt, sizeof(alt))) urls[1] = alt;
+static void noteParseFail(FeedParseErr e) {
+  s_lastParseErr = (uint8_t)e;
+  s_parseFails = s_parseFails + 1;          // one writer (the feeder task)
+}
 
-  for (int u = 0; u < 2 && urls[u]; u++) {
-    WiFiClient& net = lanSocket(urls[u]);
-    HTTPClient http;
-    http.setConnectTimeout(HTTP_LAN_CONNECT_MS);
-    http.setTimeout(HTTP_LAN_TIMEOUT_MS);
-    http.useHTTP10(true);        // no chunked encoding, ever
-    http.setReuse(true);         // ...but keep the socket (useHTTP10 clears this)
-    if (!http.begin(net, urls[u])) {
-      Serial.printf("[feeder] bad local url %s\n", urls[u]);
-      continue;
-    }
-    http.addHeader("Connection", "keep-alive");   // HTTP/1.0 needs this spelled out
-    int code = http.GET();
-    bool ok = (code == 200) && fetchParse(http.getStream(), true, job);
-    http.end();                                   // reuse=true -> socket stays open
-    if (ok) return true;
-    Serial.printf("[feeder] local %s -> HTTP %d\n", urls[u], code);
+// After a successful local parse, consume the rest of the body so the reused
+// keep-alive socket is positioned at the next response. Anything unexpected
+// (no Content-Length, a large remainder, a short read) drops the socket.
+static void drainLocal(Stream& st, int clen, size_t consumed) {
+  if (clen < 0 || (size_t)clen < consumed ||
+      (size_t)clen - consumed > FEED_DRAIN_MAX_BYTES) {
+    s_lan.stop();
+    return;
   }
-  return false;
+  char sink[64];
+  size_t left = (size_t)clen - consumed;
+  while (left) {
+    const size_t want = left < sizeof(sink) ? left : sizeof(sink);
+    const size_t got = st.readBytes(sink, want);
+    if (got == 0) { s_lan.stop(); return; }
+    left -= got;
+  }
+}
+
+// One local URL. The outcome decides what happens next (logic/feed_policy):
+// only a feeder that could not be reached, or refused, sends us to the cloud.
+static FeedOutcome tryLocalUrl(const FeederJob& job, const char* url) {
+  WiFiClient& net = lanSocket(url);
+  HTTPClient http;
+  http.setConnectTimeout(HTTP_LAN_CONNECT_MS);
+  http.setTimeout(HTTP_LAN_TIMEOUT_MS);
+  http.useHTTP10(true);        // no chunked encoding, ever
+  http.setReuse(true);         // ...but keep the socket (useHTTP10 clears this)
+  if (!http.begin(net, url)) {
+    Serial.printf("[feeder] bad local url %s\n", url);
+    return FEED_UNREACHABLE;
+  }
+  http.addHeader("Connection", "keep-alive");   // HTTP/1.0 needs this spelled out
+  const int code = http.GET();
+  FeedParseErr perr = FPE_OK;
+  if (code == 200) {
+    // C8: the body ends at a deadline, not when the server decides to stop.
+    DeadlineStream st(http.getStream(), AR_FEED_LOCAL_BODY_MS, HTTP_LAN_TIMEOUT_MS,
+                      AR_FEED_BODY_MAX_BYTES);
+    StreamByteReader in(st);
+    perr = fetchParse(in, true, job);
+    if (perr == FPE_OK) drainLocal(st, http.getSize(), in.consumed());
+    else s_lan.stop();                          // mid-body: the socket is unusable
+    if (st.stopReason() != BUDGET_OK)
+      Serial.printf("[feeder] local body cut off: %s\n", budgetStopName(st.stopReason()));
+  }
+  http.end();                                   // reuse=true -> socket stays open
+  const FeedOutcome o = feedOutcomeFromCode(code, perr == FPE_OK);
+  if (o == FEED_BAD_BODY) noteParseFail(perr);
+  if (o != FEED_OK) Serial.printf("[feeder] local %s -> HTTP %d\n", url, code);
+  return o;
+}
+
+// FEED_OK, or why not. FEED_BAD_BODY means the feeder answered and the cloud
+// must not be asked (C7: it would send the home position to a third party).
+static FeedOutcome tryLocal(const FeederJob& job) {
+  char alt[FEED_URL_MAX];
+  const bool haveAlt = buildAltUrl(job.feedUrl, alt, sizeof(alt));
+  const FeedOutcome o = tryLocalUrl(job, job.feedUrl);
+  if (feedAfterLocal(o, haveAlt, false) != FEEDN_TRY_ALT) return o;
+  return tryLocalUrl(job, alt);
+}
+
+// The feed is the one essential TLS user. If the slot is busy -- in practice
+// the map task, which holds it for a whole mosaic -- wait for it, with "yield
+// wanted" raised so the holder lets go at its next tile boundary and no
+// optional fetch takes it first (C8). Task context: this sleeps.
+static bool tlsAcquireEssentialWait(uint32_t maxMs) {
+  const uint32_t t0 = millis();
+  bool got = false;
+  for (;;) {
+    got = tlsTryAcquire(true);
+    if (got || (uint32_t)(millis() - t0) >= maxMs) break;
+    tlsSetYieldWanted(true);
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+  tlsSetYieldWanted(false);                 // on every exit, got or not
+  return got;
 }
 
 static bool tryCloud(const FeederJob& job) {
-  if (!tlsTryAcquire(true)) {              // essential: exempt from heap floor
+  if (!tlsAcquireEssentialWait(AR_TLS_ESSENTIAL_WAIT_MS)) {   // essential: floor-exempt
     Serial.println("[feeder] TLS busy - cloud pass skipped");
     return false;                           // next poll retries in 8s
   }
@@ -314,7 +432,15 @@ static bool tryCloud(const FeederJob& job) {
   }
   http.addHeader("User-Agent", AR_USER_AGENT);
   int code = http.GET();
-  bool ok = (code == 200) && fetchParse(http.getStream(), false, job);
+  FeedParseErr perr = FPE_OK;
+  if (code == 200) {
+    DeadlineStream st(http.getStream(), AR_FEED_CLOUD_BODY_MS, HTTP_CLOUD_TIMEOUT_MS,
+                      AR_FEED_BODY_MAX_BYTES);
+    StreamByteReader in(st);
+    perr = fetchParse(in, false, job);
+    if (perr != FPE_OK) noteParseFail(perr);
+  }
+  const bool ok = (code == 200) && perr == FPE_OK;
   http.end();
   tlsRelease();
   if (!ok) Serial.printf("[feeder] cloud -> HTTP %d\n", code);
@@ -345,8 +471,15 @@ static void fetchStats(const FeederJob& job) {
     StaticJsonDocument<STATS_FILTER_BYTES> filt;
     filt["last1min"]["messages"] = true;
     DynamicJsonDocument doc(STATS_DOC_BYTES);
+    DeadlineStream st(http.getStream(), AR_FEED_LOCAL_BODY_MS, HTTP_LAN_TIMEOUT_MS,
+                      AR_ENRICH_BODY_MAX_BYTES);
     DeserializationError err =
-        deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filt));
+        deserializeJson(doc, st, DeserializationOption::Filter(filt));
+    // The whole-document parse reads to the root's '}'; drain any trailer (or
+    // drop the socket if the deadline cut the body short) so the next request
+    // on this keep-alive socket starts clean.
+    if (err || st.stopReason() != BUDGET_OK) s_lan.stop();
+    else drainLocal(st, http.getSize(), st.consumed());
     if (!err) {
       long m = doc["last1min"]["messages"] | (long)-1;
       if (m >= 0) {
@@ -370,14 +503,16 @@ static void fetchStats(const FeederJob& job) {
 static void fetchAircraft(const FeederJob& job) {
   if (WiFi.status() != WL_CONNECTED) { postPendingFail(); return; }
 
-  if (tryLocal(job)) {                      // 1) local feeder — LAN, plain HTTP
+  const FeedOutcome local = tryLocal(job);  // 1) local feeder — LAN, plain HTTP
+  if (local == FEED_OK) {
     if (millis() - s_lastStatsStart >= AR_POLL_STATS_MS) {
       s_lastStatsStart = millis();
       fetchStats(job);                      // piggyback on the good local pass
     }
     return;
   }
-  if (tryCloud(job)) return;                // 2) airplanes.live fallback
+  // 2) airplanes.live fallback -- only if the feeder is genuinely not there.
+  if (feedAfterLocal(local, false, true) == FEEDN_TRY_CLOUD && tryCloud(job)) return;
   postPendingFail();
 }
 
@@ -474,3 +609,6 @@ void feederUpdateSrcName() {
   }
   strlcpy(g_localSrcName, label.c_str(), sizeof(g_localSrcName));
 }
+
+uint32_t feederParseFailures() { return s_parseFails; }
+const char* feederLastParseError() { return feedParseErrName((FeedParseErr)s_lastParseErr); }

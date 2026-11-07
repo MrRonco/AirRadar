@@ -110,6 +110,14 @@ extern bool    g_timeSynced;               // NTP has produced a sane time
 // eye-candy first and the feed last.
 bool tlsTryAcquire(bool essential = false);
 void tlsRelease();
+// C8 hand-over. The essential caller (the feeder's cloud pass) raises "yield
+// wanted" while it waits for a busy slot; while it is raised no optional
+// caller can take the slot (logic/tls_policy) and tlsGateOpen() is false. The
+// holder of a long session -- the map task, between tiles -- polls
+// tlsYieldRequested() and releases. The waiter must clear it when it is done,
+// whether or not it got the slot.
+void tlsSetYieldWanted(bool on);
+bool tlsYieldRequested();
 // Loop-context advisory: would an optional tlsTryAcquire() succeed right now?
 // Spawning a 12 KB-stack task only for it to discover the gate is shut burns
 // the very internal RAM the gate is protecting — check this BEFORE spawning.

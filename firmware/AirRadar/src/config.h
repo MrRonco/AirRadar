@@ -294,3 +294,57 @@
 #define AR_AUTH_LOCK_MS        (30UL * 1000UL)
 #define AR_AUTH_LOCK_MAX_MS    (15UL * 60UL * 1000UL)
 #define AR_AUTH_FORGET_MS      (15UL * 60UL * 1000UL)
+
+// --- security review 2026-11 (WP-B) ---
+// Largest airline logo PNG we will hand to the decoder. The pack ships 90x90;
+// the bound only has to be generous, because what it really excludes is the
+// 32-bit stride wrap in lgfx_pngle (S2) -- see logic/png_check.h. Tiles are
+// bounded by their own 256 px edge in maptiles.cpp.
+#define AR_LOGO_PNG_MAX_PX   512
+// Base map scheduler (logic/map_sched). Every AUTOMATIC fetch -- the cache
+// prefetch, the self-heal and the retry -- waits behind one shared backoff
+// that starts at the old 30 s retry delay and doubles to a cap. A range press
+// or a location edit is not automatic and fetches at once (security review C1:
+// the prefetch respawned a TLS task on every loop pass while the CDN failed).
+#define AR_MAP_RETRY_MS        30000
+#define AR_MAP_HEAL_MS         15000
+#define AR_MAP_BACKOFF_CAP_MS  (60UL * 60UL * 1000UL)
+// Feeder numbers are bounded once, at the wire (logic/feed_sanitize), so the
+// UI's float->int casts can never see NaN or a value out of int range (C3).
+#define AR_FEED_GS_MAX_KT      2000
+#define AR_FEED_VRATE_MAX_FPM  32000
+#define AR_FEED_ALT_MIN_FT     (-1500)
+#define AR_FEED_ALT_MAX_FT     100000
+// Airline logos (net/logos.cpp, logic/logo_policy). The pack is pinned to a
+// commit so what the device decodes is a fixed, reviewable set of files, not
+// whatever the repository's main branch says today (S9).
+#define AR_LOGO_PACK_SHA       "378a5a9682c081be84647896a0095f9960036011"
+// /lg/<ICAO> recipe: bump whenever the scale, chip colour or decoder guard
+// changes (rule 24). 1 = v7.2.6's header-less files, written even when
+// drawPng failed (C4), so they are never trusted.
+#define AR_LOGO_RECIPE         2
+// Files kept in /lg. Each costs a 4 KB FAT cluster; the pack has ~1,300
+// airlines and a hostile server could name 17,576. 512 is 2 MB of 9.9 MB.
+#define AR_LOGO_FS_MAX         512
+// A body that is not a usable logo backs that airline off from 1 min to 1 h,
+// so a broken or hostile file is not re-downloaded every 5 s forever.
+#define AR_LOGO_BAD_BACKOFF_MS      60000
+#define AR_LOGO_BAD_BACKOFF_CAP_MS  (60UL * 60UL * 1000UL)
+// Overall body deadlines (logic/fetch_budget, C8). The per-read timeouts stay
+// as they were; these bound the whole transfer, so a drip-feeding upstream
+// can hold a task, its in-progress flag and the TLS slot for this long and no
+// longer. Byte caps bound bodies whose content is skipped by a filter.
+#define AR_FEED_LOCAL_BODY_MS   8000
+#define AR_FEED_CLOUD_BODY_MS   15000
+#define AR_FEED_BODY_MAX_BYTES  (4UL * 1024UL * 1024UL)
+#define AR_ENRICH_BODY_MS       10000
+#define AR_ISS_BODY_MS          6000
+#define AR_ENRICH_BODY_MAX_BYTES (64UL * 1024UL)
+#define AR_LOGO_BODY_MS         15000
+#define AR_TILE_BODY_MS         10000
+// The essential feed waits this long for the TLS slot, which the map task
+// hands over at its next tile boundary (one tile is at most AR_TILE_BODY_MS).
+#define AR_TLS_ESSENTIAL_WAIT_MS 12000
+// After yielding between tiles, the map task waits this long to get the slot
+// back before it abandons the mosaic (a failure: the B2 backoff applies).
+#define AR_MAP_TLS_REACQUIRE_MS  30000
