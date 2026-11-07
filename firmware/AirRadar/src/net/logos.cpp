@@ -18,8 +18,14 @@
 #include "logos.h"
 #include "../core/tracks.h"
 #include "../logic/png_check.h"
+#include "../logic/logo_policy.h"
+#include "../logic/backoff.h"
+#include "../logic/crc32.h"
 
-static const char     kUrlBase[]     = "https://raw.githubusercontent.com/theqkash/esp32flight-logos/main/logos/";
+// Pinned to a commit (S9): "main" let whoever controls the repository change
+// what every device decodes, at any time, with nothing on the device to show it.
+static const char     kUrlBase[]     = "https://raw.githubusercontent.com/theqkash/esp32flight-logos/"
+                                       AR_LOGO_PACK_SHA "/logos/";
 static const char     kFsDir[]       = "/lg";
 // Must comfortably exceed the number of distinct airlines visible at once, or
 // live entries get evicted and re-fetched. Only OK entries own a 4.2 KB PSRAM
@@ -38,6 +44,7 @@ struct LogoSlot {
   lv_img_dsc_t  dsc;
   uint32_t      lastUse;
   bool          needsSave;    // fetched, not yet persisted (see kFsWriteGapMs)
+  Backoff       bad;          // armed by bodies that are not a usable logo
 };
 static LogoSlot s_slots[kSlots];
 
@@ -47,6 +54,7 @@ static char s_jobKey[4] = "";               // task-owned copy
 static int  s_jobSlot   = -1;
 static volatile bool     s_resReady = false;
 static volatile LogoState s_resState = LOGO_MISS;
+static volatile bool     s_resBad   = false;   // task: the body was not a logo
 static uint8_t* s_png = nullptr;            // task-only download buffer
 
 // ---------- slot management (loop context) ----------
@@ -68,6 +76,8 @@ static int slotAlloc() {
 
 static volatile uint32_t s_retryAfterMs = 0;   // cooldown after transient failure
 static bool     s_fsOk = false;                // FATFS cache mounted
+static int      s_fsCount = 0;                 // files in /lg, counted at boot
+static uint8_t* s_fileBuf = nullptr;           // header + pixels, one write
 static uint32_t s_lastPrefetchMs = 0;
 
 // ---------- persistent tier (loop context only) ----------
@@ -77,7 +87,13 @@ void logosBegin() {
   s_fsOk = FFat.begin(true);
   if (!s_fsOk) { Serial.println("[logo] FATFS mount failed - no persistent cache"); return; }
   if (!FFat.exists(kFsDir)) FFat.mkdir(kFsDir);
-  Serial.printf("[logo] FATFS cache up (%u KB free)\n",
+  // Counted once, read-only, so the AR_LOGO_FS_MAX cap needs no per-save scan.
+  File d = FFat.open(kFsDir);
+  if (d && d.isDirectory()) {
+    while (d.getNextFileName().length()) s_fsCount++;
+  }
+  if (d) d.close();
+  Serial.printf("[logo] FATFS cache up (%d logos, %u KB free)\n", s_fsCount,
                 (unsigned)(FFat.freeBytes() / 1024));
 }
 
@@ -85,18 +101,26 @@ static void fsPathFor(const char* key, char* out, size_t cap) {
   snprintf(out, cap, "%s/%s", kFsDir, key);
 }
 
+static const size_t kFileBytes = kLogoHdrBytes + kPixBytes;
+
 // Try to fill a slot's pixels from flash. Loop context; ~ms for 4.2 KB.
+// The header must carry today's recipe and the pixels' CRC (rule 24, C4): a
+// v7.2.6 file has no header and may hold a chip drawn from a failed decode.
+// A mismatch is NOT removed -- that would be a flash write (rule 22); the
+// refetched logo overwrites it in place, and eviction reclaims the rest.
 static bool fsLoad(const char* key, uint16_t* pix) {
   if (!s_fsOk) return false;
   char path[16];
   fsPathFor(key, path, sizeof(path));
   File f = FFat.open(path, FILE_READ);
   if (!f) return false;
-  bool ok = (f.size() == kPixBytes) &&
+  uint8_t hdr[kLogoHdrBytes];
+  bool ok = (f.size() == kFileBytes) &&
+            (f.read(hdr, sizeof(hdr)) == sizeof(hdr)) &&
             (f.read((uint8_t*)pix, kPixBytes) == kPixBytes);
   f.close();
-  if (!ok) FFat.remove(path);          // corrupt/short file: refetch later
-  return ok;
+  return ok && logoHdrMatches(hdr, AR_LOGO_RECIPE, LOGO_PX,
+                              crc32Update(0, (const uint8_t*)pix, kPixBytes));
 }
 
 // Flash writes starve the panel DMA. Flash and PSRAM share the MSPI bus, and
@@ -114,16 +138,53 @@ static const uint32_t kFsWriteGapMs = 45000;
 static uint32_t s_lastFsWrite = 0;
 
 // Persist freshly fetched pixels. Loop context (keeps FATFS single-threaded).
-static void fsSave(const char* key, const uint16_t* pix) {
-  if (!s_fsOk) return;
-  char path[16];
-  fsPathFor(key, path, sizeof(path));
+// Header and pixels go out as ONE write from one buffer, so the recipe tag
+// costs no extra flash operation.
+static bool fsSave(const char* path, const char* key, const uint16_t* pix) {
+  if (!s_fsOk) return false;
+  if (!s_fileBuf) s_fileBuf = (uint8_t*)heap_caps_malloc(kFileBytes, MALLOC_CAP_SPIRAM);
+  if (!s_fileBuf) { Serial.println("[logo] file buf alloc failed"); return false; }
+  logoHdrEncode(s_fileBuf, AR_LOGO_RECIPE, LOGO_PX,
+                crc32Update(0, (const uint8_t*)pix, kPixBytes));
+  memcpy(s_fileBuf + kLogoHdrBytes, pix, kPixBytes);
   File f = FFat.open(path, FILE_WRITE);
-  if (!f) { Serial.printf("[logo] fs write open failed %s\n", path); return; }
-  size_t w = f.write((const uint8_t*)pix, kPixBytes);
+  if (!f) { Serial.printf("[logo] fs write open failed %s\n", path); return false; }
+  size_t w = f.write(s_fileBuf, kFileBytes);
   f.close();
-  if (w != kPixBytes) { FFat.remove(path); Serial.printf("[logo] fs write short %s\n", path); }
-  else Serial.printf("[logo] cached %s to flash\n", key);
+  // A short file fails fsLoad's size test, so it is left for the next save to
+  // overwrite rather than spending a second write removing it.
+  if (w != kFileBytes) { Serial.printf("[logo] fs write short %s\n", path); return false; }
+  Serial.printf("[logo] cached %s to flash\n", key);
+  return true;
+}
+
+static bool isLiveKey(const char* name) {
+  for (int i = 0; i < kSlots; i++)
+    if (s_slots[i].key[0] && s_slots[i].state == LOGO_OK && !strcmp(s_slots[i].key, name))
+      return true;
+  return false;
+}
+
+// /lg is full: remove one file that no RAM slot is showing. Directory order
+// on FAT is creation order, so this is roughly oldest-first.
+static bool fsEvictOne() {
+  File d = FFat.open(kFsDir);
+  if (!d || !d.isDirectory()) { if (d) d.close(); return false; }
+  char victim[24] = "";
+  for (;;) {
+    String n = d.getNextFileName();
+    if (!n.length()) break;
+    const int slash = n.lastIndexOf('/');
+    const String base = slash >= 0 ? n.substring(slash + 1) : n;
+    if (isLiveKey(base.c_str())) continue;
+    snprintf(victim, sizeof(victim), "%s/%s", kFsDir, base.c_str());
+    break;
+  }
+  d.close();
+  if (!victim[0]) return false;
+  const bool ok = FFat.remove(victim);
+  Serial.printf("[logo] cache full: evicted %s (%s)\n", victim, ok ? "ok" : "failed");
+  return ok;
 }
 
 bool logosIcaoFromFlight(const char* flight, char out[4]) {
@@ -139,7 +200,9 @@ bool logosIcaoFromFlight(const char* flight, char out[4]) {
 
 // ---------- fetch task (core 0) ----------
 // Returns HTTP code (200/404/...) or negative on transport failure.
-static int fetchPngCode(const char* key, size_t* outLen) {
+static int fetchPngCode(const char* key, size_t* outLen, int* outClen) {
+  *outLen = 0;
+  *outClen = -1;
   if (!s_png) {
     s_png = (uint8_t*)heap_caps_malloc(kPngMax, MALLOC_CAP_SPIRAM);
     if (!s_png) { Serial.println("[logo] png buf alloc failed"); return -1; }
@@ -150,6 +213,7 @@ static int fetchPngCode(const char* key, size_t* outLen) {
   client.setInsecure();
   HTTPClient http;
   http.setTimeout(kHttpTimeoutMs);
+  http.useHTTP10(true);                     // no chunked bodies: Content-Length or EOF
   if (!http.begin(client, url)) return -1;
   http.addHeader("User-Agent", AR_USER_AGENT);
   int code = http.GET();
@@ -160,6 +224,8 @@ static int fetchPngCode(const char* key, size_t* outLen) {
     return code;
   }
   int clen = http.getSize();
+  *outClen = clen;
+  if (clen >= (int)kPngMax) { http.end(); return 200; }   // verdict: too big
   WiFiClient* st = http.getStreamPtr();
   size_t total = 0;
   uint32_t t0 = millis();
@@ -176,8 +242,7 @@ static int fetchPngCode(const char* key, size_t* outLen) {
     }
   }
   http.end();
-  if (total < 100) return -2;               // truncated transfer: transient
-  *outLen = total;
+  *outLen = total;                          // logoBodyVerdict judges it
   return 200;
 }
 
@@ -186,6 +251,7 @@ static void logoTask(void*) {
   // that contention starved mbedTLS and stalled the whole data pipeline.
   if (!tlsTryAcquire()) {
     s_resState = LOGO_UNKNOWN;              // not an answer: retry later
+    s_resBad = false;
     s_retryAfterMs = millis() + 3000;
     s_resReady = true;
     s_fetching = false;
@@ -193,23 +259,23 @@ static void logoTask(void*) {
     return;
   }
   LogoState result = LOGO_MISS;
-  int code = -1;
+  int code = -1, clen = -1;
   size_t len = 0;
-  if (WiFi.status() == WL_CONNECTED) code = fetchPngCode(s_jobKey, &len);
+  if (WiFi.status() == WL_CONNECTED) code = fetchPngCode(s_jobKey, &len, &clen);
   tlsRelease();
   // Never hand the decoder an unvalidated body: lgfx_pngle's 32-bit stride
   // wraps on a crafted IHDR (security review S2), and this body comes from a
-  // third-party repository over setInsecure() TLS. A failure is not an answer
-  // about the airline, so it stays retryable rather than becoming LOGO_MISS.
-  if (code == 200) {
-    const PngCheck pc = pngCheck(s_png, len, AR_LOGO_PNG_MAX_PX, AR_LOGO_PNG_MAX_PX, nullptr);
-    if (pc != PNG_OK) {
-      Serial.printf("[logo] %s rejected: %s (%u B)\n", s_jobKey, pngCheckName(pc),
-                    (unsigned)len);
-      code = -3;                            // falls into the transient branch below
-    }
-  }
-  if (code == 200) {
+  // third-party repository over setInsecure() TLS. And a body is a logo only
+  // if it arrived whole (C4: v7.2.6 took any 100+ bytes).
+  const PngCheck pc = (code == 200 && len)
+      ? pngCheck(s_png, len, AR_LOGO_PNG_MAX_PX, AR_LOGO_PNG_MAX_PX, nullptr)
+      : PNG_TOO_SHORT;
+  LogoVerdict v = logoBodyVerdict(code, clen, len, kPngMax, pc);
+  if (code == 200 && v != LOGOV_OK)
+    Serial.printf("[logo] %s rejected: %s (%u of %d B)\n", s_jobKey, pngCheckName(pc),
+                  (unsigned)len, clen);
+  bool bad = (v == LOGOV_BAD);
+  if (v == LOGOV_OK) {
     // Decode + downscale 90 -> 46 into an offscreen sprite, then copy pixels.
     LGFX_Sprite spr(nullptr);
     spr.setColorDepth(16);
@@ -217,23 +283,34 @@ static void logoTask(void*) {
     if (spr.createSprite(LOGO_PX, LOGO_PX)) {
       spr.fillScreen(0xFFFF);               // logos ship on a white chip
       float sc = (float)LOGO_PX / 90.0f;
-      spr.drawPng(s_png, len, 0, 0, LOGO_PX, LOGO_PX, 0, 0, sc, sc);
-      LogoSlot& sl = s_slots[s_jobSlot];    // pix ptr prepared in loop context
-      // Sprite buffers are swap565; store plain RGB565 for LVGL (swap=0).
-      const uint16_t* src = (const uint16_t*)spr.getBuffer();
-      for (int i = 0; i < LOGO_PX * LOGO_PX; i++)
-        sl.pix[i] = __builtin_bswap16(src[i]);
+      // C4: the result was ignored, so a failed decode became a blank chip
+      // marked LOGO_OK and written to flash for good.
+      if (spr.drawPng(s_png, len, 0, 0, LOGO_PX, LOGO_PX, 0, 0, sc, sc)) {
+        LogoSlot& sl = s_slots[s_jobSlot];  // pix ptr prepared in loop context
+        // Sprite buffers are swap565; store plain RGB565 for LVGL (swap=0).
+        const uint16_t* src = (const uint16_t*)spr.getBuffer();
+        for (int i = 0; i < LOGO_PX * LOGO_PX; i++)
+          sl.pix[i] = __builtin_bswap16(src[i]);
+        result = LOGO_OK;
+      } else {
+        Serial.printf("[logo] %s decode failed\n", s_jobKey);
+        bad = true;
+      }
       spr.deleteSprite();
-      result = LOGO_OK;
     } else {
       Serial.println("[logo] sprite alloc failed");
+      v = LOGOV_TRANSIENT;
     }
-  } else if (code != 404) {
-    // Transient (timeout/TLS/heap): DON'T negative-cache — an American
-    // Airlines logo shouldn't vanish forever because one fetch hiccuped.
+  }
+  if (result != LOGO_OK && v != LOGOV_MISS) {
+    // Not an answer about the airline: DON'T negative-cache -- an American
+    // Airlines logo shouldn't vanish forever because one fetch hiccuped. A bad
+    // body also backs this airline off (loop side), so it is not re-fetched
+    // every few seconds either.
     result = LOGO_UNKNOWN;
     s_retryAfterMs = millis() + 5000;
   }                                          // 404 stays LOGO_MISS (permanent)
+  s_resBad = bad;
   s_resState = result;
   s_resReady = true;                        // consumed by logosLoop
   s_fetching = false;
@@ -246,6 +323,7 @@ void logosRequest(const char* icao3) {
   if ((int32_t)(millis() - s_retryAfterMs) < 0) return;   // transient cooldown
   int i = slotFind(icao3);
   if (i >= 0 && s_slots[i].state != LOGO_UNKNOWN) return; // OK/MISS/PENDING: done
+  if (i >= 0 && !backoffReady(s_slots[i].bad, millis())) return;   // bad body
   if (s_reqKey[0] || s_fetching) return;    // one in flight; retried next tick
   strlcpy(s_reqKey, icao3, sizeof(s_reqKey));
 }
@@ -266,9 +344,11 @@ void logosLoop(uint32_t nowMs) {
   if (s_resReady) {
     s_resReady = false;
     if (s_jobSlot >= 0) {
-      s_slots[s_jobSlot].state = s_resState;
+      LogoSlot& sl = s_slots[s_jobSlot];
+      sl.state = s_resState;
       // Do NOT write here -- mark it, and let the gate below pick the moment.
-      if (s_resState == LOGO_OK) s_slots[s_jobSlot].needsSave = true;
+      if (s_resState == LOGO_OK) { sl.needsSave = true; backoffReset(sl.bad); }
+      else if (s_resBad) backoffFail(sl.bad, nowMs);
     }
     s_jobSlot = -1;
   }
@@ -282,9 +362,25 @@ void logosLoop(uint32_t nowMs) {
           (pick < 0 || s_slots[i].lastUse < s_slots[pick].lastUse))
         pick = i;
     if (pick >= 0) {
-      fsSave(s_slots[pick].key, s_slots[pick].pix);
-      s_slots[pick].needsSave = false;
-      s_lastFsWrite = nowMs;
+      char path[16];
+      fsPathFor(s_slots[pick].key, path, sizeof(path));
+      const bool exists = FFat.exists(path);         // a read, not a write
+      // One FATFS operation per gap, whichever it is (rule 22): when /lg is
+      // full the eviction takes this gap and the save waits for the next.
+      switch (logoFsNextOp(s_fsCount, AR_LOGO_FS_MAX, true, exists)) {
+        case LOGOFS_SAVE:
+          if (fsSave(path, s_slots[pick].key, s_slots[pick].pix) && !exists) s_fsCount++;
+          s_slots[pick].needsSave = false;           // a failed save is not retried
+          s_lastFsWrite = nowMs;
+          break;
+        case LOGOFS_EVICT:
+          if (fsEvictOne()) s_fsCount--;
+          else s_slots[pick].needsSave = false;      // nothing evictable: RAM only
+          s_lastFsWrite = nowMs;
+          break;
+        case LOGOFS_NONE:
+          break;
+      }
     }
   }
 
@@ -311,6 +407,7 @@ void logosLoop(uint32_t nowMs) {
       if (!logosIcaoFromFlight(g_tracks[g_orderIdx[i]].flight, icao)) continue;
       int s = slotFind(icao);
       if (s >= 0 && s_slots[s].state != LOGO_UNKNOWN) continue;
+      if (s >= 0 && !backoffReady(s_slots[s].bad, nowMs)) continue;   // bad body
       logosRequest(icao);
       break;                            // one per interval — stay gentle
     }
@@ -324,6 +421,10 @@ void logosLoop(uint32_t nowMs) {
     if (!sl.pix) {
       sl.pix = (uint16_t*)heap_caps_malloc(kPixBytes, MALLOC_CAP_SPIRAM);
       if (!sl.pix) { Serial.println("[logo] pix alloc failed"); s_reqKey[0] = 0; return; }
+    }
+    if (strcmp(sl.key, s_reqKey) != 0) {     // a new airline in this slot
+      backoffInit(sl.bad, AR_LOGO_BAD_BACKOFF_MS, AR_LOGO_BAD_BACKOFF_CAP_MS);
+      sl.needsSave = false;
     }
     strlcpy(sl.key, s_reqKey, sizeof(sl.key));
     sl.state   = LOGO_PENDING;

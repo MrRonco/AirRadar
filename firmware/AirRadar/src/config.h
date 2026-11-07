@@ -270,3 +270,18 @@
 #define AR_FEED_VRATE_MAX_FPM  32000
 #define AR_FEED_ALT_MIN_FT     (-1500)
 #define AR_FEED_ALT_MAX_FT     100000
+// Airline logos (net/logos.cpp, logic/logo_policy). The pack is pinned to a
+// commit so what the device decodes is a fixed, reviewable set of files, not
+// whatever the repository's main branch says today (S9).
+#define AR_LOGO_PACK_SHA       "378a5a9682c081be84647896a0095f9960036011"
+// /lg/<ICAO> recipe: bump whenever the scale, chip colour or decoder guard
+// changes (rule 24). 1 = v7.2.6's header-less files, written even when
+// drawPng failed (C4), so they are never trusted.
+#define AR_LOGO_RECIPE         2
+// Files kept in /lg. Each costs a 4 KB FAT cluster; the pack has ~1,300
+// airlines and a hostile server could name 17,576. 512 is 2 MB of 9.9 MB.
+#define AR_LOGO_FS_MAX         512
+// A body that is not a usable logo backs that airline off from 1 min to 1 h,
+// so a broken or hostile file is not re-downloaded every 5 s forever.
+#define AR_LOGO_BAD_BACKOFF_MS      60000
+#define AR_LOGO_BAD_BACKOFF_CAP_MS  (60UL * 60UL * 1000UL)
