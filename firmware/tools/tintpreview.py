@@ -33,6 +33,10 @@ between them.
     ./tintpreview.py --lat 51.4700 --lon -0.4543 --rgb565   # for desktop --map
     ./tintpreview.py --selftest        # tone and luma against hand values, offline
 
+A tile the firmware would take for the provider's "no data" stand-in
+(AR_TILE_NODATA_LUMA, logic/tile_guard) stops the preview with a message,
+because the device refuses that whole mosaic and shows the scope's axes.
+
 The example pair is desktop/demo_home.h (London Heathrow), the location every
 published image is rendered at. Anything you render at your OWN coordinates is
 your home on a map: keep it out of the repo.
@@ -58,16 +62,36 @@ CONFIG_H = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "..", "AirRadar", "src", "config.h")
 
 
-def read_provider(path=CONFIG_H):
-    """The provider block of config.h: every AR_TILE_* and AR_MAP_RECIPE
-    define, strings unquoted, integers parsed, names resolved."""
+def strip_comment(text):
+    """text up to a // that is outside double quotes (a URL path may hold //)."""
+    quoted = False
+    for i, ch in enumerate(text):
+        if ch == '"' and (i == 0 or text[i - 1] != "\\"):
+            quoted = not quoted
+        elif not quoted and text.startswith("//", i):
+            return text[:i]
+    return text
+
+
+def parse_provider(lines):
+    """Every AR_TILE_* and AR_MAP_RECIPE define in lines: comments outside
+    quotes dropped, backslash continuations joined, strings unquoted (C
+    escapes kept as written), integers parsed, names resolved."""
     raw = {}
-    pat = re.compile(r'^\s*#define\s+(AR_TILE_\w+|AR_MAP_RECIPE)\s+(.+?)\s*(//.*)?$')
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            m = pat.match(line)
-            if m:
-                raw[m.group(1)] = m.group(2).strip()
+    pat = re.compile(r'^\s*#define\s+(AR_TILE_\w+|AR_MAP_RECIPE)\s+(.+)$')
+    joined, pending = [], ""
+    for line in lines:
+        line = line.rstrip("\n")
+        if line.rstrip().endswith("\\"):
+            pending += line.rstrip()[:-1] + " "
+            continue
+        joined.append(pending + line)
+        pending = ""
+    for line in joined:
+        m = pat.match(strip_comment(line))
+        if m:
+            raw[m.group(1)] = m.group(2).strip()
+
     def value(v):
         if v.startswith('"') and v.endswith('"'):
             return v[1:-1]
@@ -77,10 +101,16 @@ def read_provider(path=CONFIG_H):
             return int(v, 0)
         except ValueError:
             return v
-    cfg = {k: value(v) for k, v in raw.items()}
+    return {k: value(v) for k, v in raw.items()}
+
+
+def read_provider(path=CONFIG_H):
+    """The provider block of config.h, every name the preview needs present."""
+    with open(path, encoding="utf-8") as fh:
+        cfg = parse_provider(fh.readlines())
     need = ("AR_TILE_HOST", "AR_TILE_PATH", "AR_TILE_FORMAT", "AR_TILE_FMT_JPEG",
             "AR_TILE_TONE_BASE", "AR_TILE_TONE_PIVOT", "AR_TILE_TONE_NUM",
-            "AR_TILE_TONE_DEN", "AR_MAP_RECIPE")
+            "AR_TILE_TONE_DEN", "AR_MAP_RECIPE", "AR_TILE_NODATA_LUMA")
     missing = [k for k in need if k not in cfg]
     if missing:
         sys.exit(f"config.h is missing {', '.join(missing)}")
@@ -174,13 +204,34 @@ def luma565(r8, g8, b8):
     return ((r8 & 0xF8) * 77 + (g8 & 0xFC) * 150 + (b8 & 0xF8) * 29) >> 8
 
 
+def tile_mean_luma(tile):
+    """logic/tile_guard's tileSlotStats() mean: swap565 luma per pixel,
+    integer mean."""
+    px = tile.convert("RGB").getdata()
+    return sum(luma565(*p) for p in px) // len(px)
+
+
+def is_no_data(tile, threshold):
+    """The provider's "no data" stand-in, by the firmware's rule: mean luma at
+    or above AR_TILE_NODATA_LUMA (above 255 turns the rule off)."""
+    return threshold <= 255 and tile_mean_luma(tile) >= threshold
+
+
 def build_mosaic(lat, lon, z):
     cx, cy = deg2num(lat, lon, z)
     x0, y0 = int(cx) - GRID_W // 2, int(cy) - GRID_H // 2
     mos = Image.new("RGB", (TILE_PX * GRID_W, TILE_PX * GRID_H))
     for dy in range(GRID_H):
         for dx in range(GRID_W):
-            mos.paste(fetch(z, x0 + dx, y0 + dy), (dx * TILE_PX, dy * TILE_PX))
+            tile = fetch(z, x0 + dx, y0 + dy)
+            # The device refuses the whole mosaic here and shows its axes;
+            # previewing the stand-in as if it were a map would mislead.
+            if is_no_data(tile, PROVIDER["AR_TILE_NODATA_LUMA"]):
+                sys.exit(f"tile {z}/{x0 + dx}/{y0 + dy} is the provider's no-data "
+                         f"stand-in (mean luma {tile_mean_luma(tile)} >= "
+                         f"{PROVIDER['AR_TILE_NODATA_LUMA']}): the device would refuse "
+                         "this mosaic and show the scope's axes")
+            mos.paste(tile, (dx * TILE_PX, dy * TILE_PX))
     return mos, (cx - x0) * TILE_PX, (cy - y0) * TILE_PX
 
 
@@ -252,6 +303,30 @@ def selftest():
     assert got == want, f"tone {got} != {want}"
     assert luma565(35, 34, 39) == 32 and luma565(255, 255, 255) == 250
     assert tile_url(7, 63, 42).endswith("/tile/7/42/63"), tile_url(7, 63, 42)
+    # C-L9 (a): a // inside a quoted value is the value, not a comment, and a
+    # define continued with a backslash is read whole.
+    cfg = parse_provider([
+        '#define AR_TILE_HOST "h"  // the host\n',
+        '#define AR_TILE_PATH "/a//b/{z}"   // comment // with slashes\n',
+        '#define AR_TILE_ATTRIB \\\n',
+        '  "x\\ny"\n',
+        '#define AR_TILE_TONE_NUM 26 // twenty-six\n',
+        '#define AR_TILE_FORMAT AR_TILE_TONE_NUM\n',
+    ])
+    assert cfg["AR_TILE_PATH"] == "/a//b/{z}", cfg["AR_TILE_PATH"]
+    assert cfg["AR_TILE_HOST"] == "h", cfg["AR_TILE_HOST"]
+    assert cfg["AR_TILE_ATTRIB"] == "x\\ny", cfg["AR_TILE_ATTRIB"]
+    assert cfg["AR_TILE_TONE_NUM"] == 26 and cfg["AR_TILE_FORMAT"] == 26, cfg
+    # C-L9 (b): the no-data guard, logic/tile_guard's rule: a tile whose mean
+    # swap565 luma (integer mean) is at least AR_TILE_NODATA_LUMA is the
+    # provider's stand-in. 200 is a multiple of 8, so RGB565 keeps it exactly
+    # and the luma is (77 + 150 + 29) * 200 >> 8 = 200.
+    stand_in = Image.new("RGB", (TILE_PX, TILE_PX), (200, 200, 200))
+    water = Image.new("RGB", (TILE_PX, TILE_PX), (35, 34, 39))
+    assert tile_mean_luma(stand_in) == 200 and tile_mean_luma(water) == 32
+    assert is_no_data(stand_in, 160) and not is_no_data(water, 160)
+    assert is_no_data(stand_in, 200) and not is_no_data(stand_in, 201)
+    assert not is_no_data(stand_in, 256)          # above 255 turns the rule off
     print("selftest ok")
 
 
