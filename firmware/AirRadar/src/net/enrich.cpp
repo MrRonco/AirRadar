@@ -19,6 +19,7 @@
 #include "../core/tracks.h"
 #include "logos.h"                             // logosIcaoFromFlight: airline test
 #include "deadline_stream.h"
+#include "fscache.h"
 #include "../logic/route_table.h"
 
 // ---------- file-local constants ----------
@@ -57,7 +58,7 @@ void enrichRouteCacheBegin() {
   RouteRec* recs = (RouteRec*)heap_caps_calloc(kRouteMax, sizeof(RouteRec), MALLOC_CAP_SPIRAM);
   if (!recs) { Serial.println("[route] cache alloc failed"); return; }
   routeTableInit(s_routes, recs, kRouteMax);
-  s_rtFsOk = FFat.begin(true);
+  s_rtFsOk = fsCacheMount();                 // C13: formats an erased partition only
   if (!s_rtFsOk) return;
   if (!FFat.exists("/rt")) FFat.mkdir("/rt");
   File f = FFat.open(kRouteFile, FILE_READ);

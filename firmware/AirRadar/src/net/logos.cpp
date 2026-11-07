@@ -17,6 +17,7 @@
 #include <string.h>
 #include "logos.h"
 #include "../core/tracks.h"
+#include "fscache.h"
 #include "../logic/png_check.h"
 #include "../logic/logo_policy.h"
 #include "../logic/backoff.h"
@@ -83,9 +84,9 @@ static uint32_t s_lastPrefetchMs = 0;
 
 // ---------- persistent tier (loop context only) ----------
 void logosBegin() {
-  // format_if_failed=true: first boot on a fresh FATFS partition formats it
-  // (takes a few seconds, once ever).
-  s_fsOk = FFat.begin(true);
+  // First boot on an erased partition formats it (a few seconds, once ever);
+  // a filesystem that fails to mount is never formatted (net/fscache.h).
+  s_fsOk = fsCacheMount();                    // C13: formats an erased partition only
   if (!s_fsOk) { Serial.println("[logo] FATFS mount failed - no persistent cache"); return; }
   if (!FFat.exists(kFsDir)) FFat.mkdir(kFsDir);
   // Counted once, read-only, so the AR_LOGO_FS_MAX cap needs no per-save scan.

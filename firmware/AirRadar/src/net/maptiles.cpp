@@ -27,6 +27,7 @@
 #include "maptiles.h"
 // Pixel arithmetic only -- no LVGL, no globals -- so it is safe on core 0.
 #include "../ui/bezel.h"
+#include "fscache.h"
 #include "../logic/png_check.h"
 #include "../logic/map_sched.h"
 #include "../logic/cache_rec.h"
@@ -572,8 +573,8 @@ void mapBegin() {
   s_imgDsc.data_size = MAP_BUF_BYTES;
   s_imgDsc.data      = (const uint8_t*)s_front;
 
-  // FFat.begin() returns true if another module already mounted it.
-  s_fsOk = FFat.begin(true);
+  // One mount decision for all three caches (net/fscache.h).
+  s_fsOk = fsCacheMount();              // C13: formats an erased partition only
   if (s_fsOk) {
     if (!FFat.exists(kCacheDir)) FFat.mkdir(kCacheDir);
     char keyNow[40]; cacheKeyNow(keyNow, sizeof(keyNow));
