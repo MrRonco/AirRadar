@@ -4,17 +4,17 @@
 
 **A real-time ADS-B air-traffic radar that runs entirely on an ESP32-S3 touchscreen.**
 
-No cloud account. No API key. No companion app. Point it at your own receiver and it
-draws the sky above your house on a 7-inch panel.
+No cloud account. No API key for the aircraft data. No companion app. Point it at your
+own receiver and it draws the sky above your house on a 7-inch panel.
 
-[![firmware](https://img.shields.io/badge/firmware-v7.2.6-6fc7d8?style=flat-square)](docs/HISTORY.md) [![platform](https://img.shields.io/badge/ESP32--S3-16MB%20%2F%208MB%20PSRAM-9b8ce0?style=flat-square)](docs/HARDWARE.md) [![ui](https://img.shields.io/badge/LVGL-8.3.11-ffc061?style=flat-square)](https://lvgl.io) [![data](https://img.shields.io/badge/API%20keys%20required-none-6fc7d8?style=flat-square)](#data-sources) [![install](https://img.shields.io/badge/install-one--click%20web%20flasher-9b8ce0?style=flat-square)](https://mrronco.github.io/AirRadar/flasher/) [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-ffc061?style=flat-square)](LICENSE) [![coffee](https://img.shields.io/badge/buy%20me%20a%20coffee-mrronco-9b8ce0?style=flat-square&logo=buymeacoffee&logoColor=white)](https://www.buymeacoffee.com/mrronco)
+[![firmware](https://img.shields.io/badge/firmware-v7.3.0-6fc7d8?style=flat-square)](docs/HISTORY.md) [![platform](https://img.shields.io/badge/ESP32--S3-16MB%20%2F%208MB%20PSRAM-9b8ce0?style=flat-square)](docs/HARDWARE.md) [![ui](https://img.shields.io/badge/LVGL-8.3.11-ffc061?style=flat-square)](https://lvgl.io) [![data](https://img.shields.io/badge/aircraft%20data-no%20API%20key-6fc7d8?style=flat-square)](#data-sources) [![install](https://img.shields.io/badge/install-one--click%20web%20flasher-9b8ce0?style=flat-square)](https://mrronco.github.io/AirRadar/flasher/) [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-ffc061?style=flat-square)](LICENSE) [![coffee](https://img.shields.io/badge/buy%20me%20a%20coffee-mrronco-9b8ce0?style=flat-square&logo=buymeacoffee&logoColor=white)](https://www.buymeacoffee.com/mrronco)
 
 <img src="docs/img/panel.png" width="820" alt="AirRadar main screen: a dark base map under a coverage disc ringed by a graduated bearing bezel, twenty aircraft around London Heathrow with their callsigns, low arrivals in amber clustered near the centre, a coasting callsign prefixed with a tilde, a full hour of traffic history as a sparkline in the left card, and a Qantas 787-9 pinned in the right-hand card with its Perth to London route and a live instrument grid">
 
 <sub>Rendered by the firmware's own UI code in the <a href="desktop/README.md">desktop harness</a>,
 on synthetic traffic around a public demo location (London Heathrow) — a capture off a real panel
 shows its owner's sky, and a sky with a clock and distances on it is enough to find the receiver.
-Twenty aircraft on a busy afternoon; the pinned target is a Boeing 787-9 inbound on
+Twenty aircraft in a busy sky; the pinned target is a Boeing 787-9 inbound on
 <b>Perth → London</b>, so the right-hand card carries its route, airframe and a live instrument
 grid, with the operator's ICAO code in its brand colour standing in for a logo. The sparkline in
 the left card is a full hour of aircraft-in-range, one bar per minute. Coasting callsigns are greyed
@@ -22,8 +22,9 @@ and prefixed <code>~</code>: those positions are dead-reckoned from the last kno
 than reported, and the panel says so instead of drawing them like the rest. The row above the
 sparkline reads <code>3&nbsp;COASTING</code> rather than <code>LAST HOUR</code> — the two share the
 slot, and the count wins whenever there is one. The disc is ringed by a bearing scale graduated
-every 10°. The ground is the harness's synthetic stand-in for the map; on the panel it is real
-cartography.</sub>
+every 10°. The ground is the harness's synthetic stand-in for the map. On the panel it is real
+cartography when a map can be fetched, which at the moment it cannot: see
+<a href="#data-sources">Data sources</a>.</sub>
 
 </div>
 
@@ -38,19 +39,19 @@ public APIs — airline, route, airframe, weather.
 
 It is a finished appliance, not a demo sketch. Provisioning, network config, OTA
 updates, a web console, Home Assistant integration and persistent caches all live on
-the device. The only things you supply are Wi-Fi and coordinates.
+the device. The only things you supply are Wi-Fi, coordinates and a Web & API password.
 
 | | |
 |---|---|
-| **Feeder-first** | Reads `aircraft.json` from any readsb/tar1090 feeder (adsb.im, PiAware, dump1090-fa) at 2 s. Falls back to airplanes.live automatically and snaps back on its own. |
+| **Feeder-first** | Reads `aircraft.json` from any readsb/tar1090 feeder (adsb.im, PiAware, dump1090-fa) at 2 s. Falls back to airplanes.live when the feeder cannot be reached, and snaps back on its own. |
 | **It never stops moving** | Targets are dead-reckoned from heading and ground speed between polls. Lose a report and the glyph goes translucent and *coasts* along its last vector before dropping at 60 s. |
 | **Reads at a glance** | Glyph colour encodes altitude band, glyph size encodes proximity, a white ring marks selection, a square marks military, gold marks your watchlist. **Red is reserved for emergency squawks** — 7500, 7600, 7700 — and nothing else uses it. |
-| **Real base map** | CARTO dark tiles stitched on-device into one 800×480 image behind the whole screen, dimmed outside your coverage radius so the disc still reads as the instrument. |
+| **Real base map** | CARTO dark tiles stitched on-device into one 800×480 image behind the whole screen, dimmed outside your coverage radius so the disc still reads as the instrument. **Currently unavailable:** CARTO's keyless tiles now return an "API KEY REQUIRED" placeholder, and v7.3.0 refuses it, so the scope draws without a map. See [Data sources](#data-sources). |
 | **Knows the flight** | Airline logo and name, origin → destination, airframe type, registration and year — resolved lazily and cached to flash so they survive a reboot. |
 | **Says what is coming toward you** | `NEAREST` is not just a distance. Closing traffic reads `9 KM IN 3 MIN`; anything on its way out reads `OUTBOUND`. Computed from data already on the wire — no network, no extra fetch. |
 | **Remembers the last hour** | A sparkline of aircraft-in-range per minute, so "is this busy or quiet?" has an answer. 60 bytes of RAM, repainted once a minute, nothing written to flash. |
 | **Says when it does not know** | Coasted positions are marked, a departed pin stops reporting `LIVE`, an unsynced clock says `SYNCING` rather than a plausible time, and a capped track list says `OF 57`. |
-| **Runs headless too** | JSON API, Prometheus metrics, live screenshot endpoint, MQTT with Home Assistant auto-discovery, and OTA firmware upload over the network. |
+| **Runs headless too** | JSON API, Prometheus metrics, live screenshot endpoint, MQTT with Home Assistant auto-discovery, and signed OTA firmware updates over the network. |
 
 ---
 
@@ -62,7 +63,8 @@ the device. The only things you supply are Wi-Fi and coordinates.
 
 <sub><b>The coverage lens.</b> The map covers all 800×480, but everything outside your receiver's
 range is dimmed with a feathered falloff — so the scope still reads as a disc without drawing a
-hard edge across the geography. The tiles are CARTO <code>dark_nolabels</code>: place names at this
+hard edge across the geography. The tiles are CARTO <code>dark_nolabels</code> (currently unavailable
+without a key: see <a href="#data-sources">Data sources</a>). Place names at this
 zoom are not legible across a room, only textural, and the scope wants a ground rather than a map.
 This is the layer alone, with the bearing bezel already engraved into it; the scope chrome is
 composited over it. Rendered in the desktop harness, so the ground here is its synthetic stand-in,
@@ -154,33 +156,93 @@ The status strip and traffic table poll `/metrics` and `/api/state` live, and bo
 background tab is a real load. The panel mirror is manual-only for the same reason: it
 is a 1.1 MB BMP and it blocks the display for about two seconds.
 
-### API
+### Access and the Web & API password
 
 Everything sits behind HTTP Basic auth (`admin` + your **Web & API password**) once a
-password is set. Writes are additionally guarded by validating the `Host` header
-against the names this device answers to, *then* matching `Origin` against it — an
-origin check alone proves only that a requester agrees with itself, which under DNS
-rebinding it always does.
+password is set. Before the password is checked, every request has to pass three
+guards in order: the `Host` header must be a name this device answers to (its mDNS
+name, the bare label or its IP); `Sec-Fetch-Site` must not say `cross-site` or
+`same-site`, except for a plain link that opens the console; and `Origin`, when
+present, must match that Host exactly. An origin check alone proves only that a
+requester agrees with itself, which under DNS rebinding it always does.
+
+**Set a password.** A new device has none. Until one is set:
+
+- `/update`, `/forget`, `/wifi`, `/net`, `/integrations` and `/api/probe` answer
+  **403** with an explanation, before anything is changed;
+- `POST /api/config` refuses the fields that change where the device connects or who
+  can log in: `ppass`, `ssid`, `pass`, the static-IP fields (`nstat`, `nip`, `ngw`,
+  `nmask`, `ndns`), `mqtturi` and `mqtten`;
+- the panel shows a banner above the scope, **WEB CONSOLE OPEN · SET A PASSWORD IN
+  SETTINGS**, which goes away as soon as a password is set.
+
+**The first password can only be set on the touchscreen** (Settings → SYSTEM → Web &
+API password). No web route can set it while it is empty, because otherwise whoever
+reached the console first could set one and lock you out. After that it can also be
+changed from the console. It must be **8–64 printable ASCII characters**. A shorter
+password set before v7.3.0 keeps working; it just cannot be set again.
+
+Without a password, the read-only routes, `/save` (location, feeder URL, labels,
+units and clock) and `/api/select` stay open on your LAN, as they always have. That means
+anyone on the LAN can read your home coordinates from `/api/state` and
+`/api/config`, and change the feeder URL.
+
+**Failed logins back off.** After 5 wrong passwords from one address, the console
+answers **429** with `Retry-After`. The lockout starts at 30 s, doubles with each
+further failure up to 15 min, and is forgotten after a success or 15 min of quiet. The
+touchscreen is never locked out.
+
+**Requests are bounded,** so a slow or oversized request cannot hold up the display.
+The request line is at most 1,024 bytes, the head at most 1,436 bytes (one TCP
+segment) with up to 32 headers, and a body at most 4 KB (except `/update`). Chunked
+encoding is not accepted, and a request has 2 s to arrive. Anything else is refused
+with 400, 408, 413, 414, 431 or 501.
+
+**Every response** carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`
+and `Referrer-Policy: no-referrer`. The console page also carries a
+`Content-Security-Policy` with a fresh nonce on each load, and every value it shows
+from the feed or the route lookup is escaped.
+
+### API
 
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/state` | Full track list + device state as JSON |
-| `GET` / `POST /api/config` | Read or write every setting |
-| `GET /metrics` | Prometheus format, including `heap_free` / `heap_min` / `heap_largest` |
+| `GET` / `POST /api/config` | Read or write every setting. Booleans must be `1`/`0`/`true`/`false`/`on`/`off`; anything else is a 400 |
+| `GET /metrics` | Prometheus format, including `heap_free` / `heap_min` / `heap_largest` and the series below |
 | `GET /screen.bmp` | The live 800×480 framebuffer as a BMP |
 | `POST /api/select` | Pin an aircraft on the panel by ICAO hex |
-| `GET /api/probe?url=` | Device-side fetch test — settles "is it my firewall or your firmware?" |
+| `POST /api/probe` | Device-side fetch test — settles "is it my firewall or your firmware?" POST only; a GET answers 405 |
 | `GET /api/stalls` | Per-stage loop timing, flushed pixels and their bounding box |
-| `GET /api/heapwalk` | Live heap blocks *with their contents* — how the 72 B/s leak was caught |
-| `POST /update` | OTA firmware upload |
+| `GET /api/heapwalk` | Live heap blocks *with their contents*. **Bench builds only**: compiled in only when `AR_DIAG` is defined, never in a release |
+| `POST /update` | Signed OTA firmware upload (see [Updating](#updating-an-installed-device)) |
 
 The last three are diagnostics rather than API surface, and they are in this table
 because each one closed an investigation that inspection had failed to close. On this
 board CDC-on-boot makes serial awkward, so the device reports on itself over HTTP.
+`/api/heapwalk` is the exception: heap contents can include anything the device holds,
+passwords included, so release builds leave it out.
+
+New in v7.3.0, `/metrics` also says **why** something is missing:
+
+| Series | Reads |
+|---|---|
+| `airradar_map_status{reason="..."}` | `ok`, `none`, `provider_placeholder`, `tile_fetch_failed`, `tile_decode_failed`, `no_memory` or `tls_busy` — a blank map explained without a serial cable |
+| `airradar_feed_parse_failures` | Feeder bodies that arrived but could not be used. Rising while `airradar_feed_local` stays 1 means "feed too large or malformed", not "feeder down" |
+| `airradar_feed_last_parse_error{reason="..."}` | `ok`, `no_aircraft_array`, `truncated`, `bad_element`, `element_too_big` or `bad_separator` |
+| `airradar_tracks_evicted` | Stale tracks displaced by a nearer new aircraft when the 40-track table is full |
+| `airradar_tracks_dropped` | New aircraft that found no slot at all. Should stay 0 |
+
+The reason labels are fixed firmware tokens, never upstream text.
+
+`curl -u admin` asks for the password at a prompt, so it never sits in your shell
+history:
 
 ```bash
-curl -s http://airradar.local/api/state | jq '.tracks[0]'
-curl -F "update=@firmware/airradar-ota.bin" http://airradar.local/update
+curl -s -u admin http://airradar.local/api/state | jq '.tracks[0]'
+curl -u admin --data-urlencode url=http://<your-pi>:8080/data/aircraft.json \
+     http://airradar.local/api/probe
+curl -u admin -F "update=@airradar-ota.bin" http://airradar.local/update
 ```
 
 ### Home Assistant
@@ -227,9 +289,9 @@ interface and the 8 MB of PSRAM, and they go together. An SPI display cannot mov
 800×480×16 bits fast enough to redraw a live map; the RGB parallel bus can, because the
 panel's DMA scans a framebuffer held in PSRAM continuously. That framebuffer is 768 KB,
 which is why 8 MB of PSRAM rather than 2 MB is the deciding spec. The 16 MB flash then
-leaves nearly 10 MB of FATFS free for the map, logo and route caches — enough that the
-device draws a full base map about five seconds after power-on, before Wi-Fi has even
-associated.
+leaves nearly 10 MB of FATFS free for the map, logo and route caches — enough that,
+with a map cached, the device draws it about five seconds after power-on, before Wi-Fi
+has even associated.
 
 That same DMA is also the project's central engineering constraint: it consumes most of
 the available PSRAM bandwidth all the time, so every pixel the CPU writes is competing
@@ -283,8 +345,8 @@ to configure.
 > The one-click image is a **first-install** image. Running it on a device you have
 > already set up erases NVS — every setting, including the Wi-Fi password, which is
 > never recoverable because the web UI is designed not to serve it back. To *update* an
-> existing device, use OTA instead: the web console's **Firmware** section, or
-> `curl -F "update=@airradar-ota.bin" http://airradar.local/update`.
+> existing device, use OTA instead: see
+> [Updating an installed device](#updating-an-installed-device).
 
 ### From source
 
@@ -317,28 +379,94 @@ it otherwise, and the failure mode is a confusing wall of missing-symbol errors.
 2. Enter your latitude and longitude on the numpad. This is the centre of the scope.
 3. Open `http://airradar.local/` and set your **Feeder URL**
    (`http://<your-pi>:8080/data/aircraft.json`).
+4. On the panel, set a **Web & API password** (Settings → SYSTEM, 8–64 characters).
+   Until you do, the panel shows a *WEB CONSOLE OPEN* banner and the console refuses
+   firmware updates and Wi-Fi, network, MQTT and password changes
+   ([why](#access-and-the-web--api-password)).
 
 That is the whole setup. Everything else has a working default.
+
+### Updating an installed device
+
+Updates go over the network, from the web console's **Firmware** section or with curl:
+
+```bash
+curl -u admin -F "update=@airradar-ota.bin" http://airradar.local/update
+```
+
+**From v7.3.0 on, a device installs only images signed with the project's release
+key.** The file to use is **`airradar-ota.bin` from the
+[GitHub release](https://github.com/MrRonco/AirRadar/releases)**, which is the signed
+image. The plain `.bin` that `arduino-cli` builds is unsigned and is refused, and so is
+anything signed with another key or cut short in transit. A refused upload answers
+**500** with the reason (for example *image is not signed* or *signature does not match
+the release key*), and the device keeps running the version it had: no reboot, nothing
+changed. Updating also needs a Web & API password; with none set, `/update` answers
+403.
+
+A good upload answers *OK, rebooting*, and the panel restarts on the new version. That
+version is **on probation** until it has proved it runs: the display has come up, the
+main loop has completed a pass, and Wi-Fi has been up for 15 s (or 2 minutes have
+passed without Wi-Fi). If it crashes or resets before then, the next boot goes back
+to the previous version on its own. One side effect: a reboot you cause inside that
+window, such as saving Wi-Fi settings seconds after an update, also counts as a
+failure and returns you to the previous version. Upload again and wait a minute
+before changing settings. Images flashed over USB are never on probation.
+
+**Coming from v7.2.6 or earlier:** older versions accept any image, and they ignore
+the signature block on a signed one, so v7.3.0's `airradar-ota.bin` installs on them
+the usual way. Every update after that must be signed.
+
+**Building your own firmware:** your build is not signed with the release key, so a
+v7.3.0 device refuses it over the network. Flash it over USB instead
+([`firmware/BUILD.md`](firmware/BUILD.md)). If you want OTA for your own builds,
+`tools/ota-keygen.sh` makes your own key and public-key header, and
+`tools/ota-sign.sh` signs with it. A device running that build then accepts only
+your key, not the project's releases.
 
 ---
 
 ## Data sources
 
-Every source is keyless and free. Nothing about you is sent anywhere — the aircraft
-data path is your antenna to your panel.
+The aircraft data, routes, weather, logos and ISS position are all keyless and free.
+The base map is not, at the moment: see below.
+
+With your own feeder, the aircraft data path is your antenna to your panel. Your
+coordinates do leave the device in two places: the weather query, and the
+airplanes.live fallback, which asks for the aircraft around your position. The
+fallback runs only when your feeder cannot be reached or answers with an error. A
+feeder that answers but sends something the panel cannot read is reported on
+`/metrics` and never sent to the cloud instead.
 
 | Source | Used for | Cadence |
 |---|---|---|
 | Your feeder (readsb/tar1090) | Aircraft — **primary** | 2 s |
-| [airplanes.live](https://airplanes.live) | Aircraft — automatic fallback | 8 s |
+| [airplanes.live](https://airplanes.live) | Aircraft — fallback when the feeder is unreachable | 8 s |
 | [adsbdb](https://www.adsbdb.com) | Airline name, origin → destination | Lazy, cached to flash |
 | [Open-Meteo](https://open-meteo.com) | Local conditions and wind | ~15 min |
-| [CARTO](https://carto.com/basemaps) | Dark base map tiles | Once per {lat, lon, range} |
-| [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) | Airline logos — *optional layer, no licence granted* | On demand, cached to flash |
+| [CARTO](https://carto.com/basemaps) | Dark base map tiles — **currently unavailable** (below) | Once per {lat, lon, range} |
+| [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) | Airline logos — *optional layer, no licence granted*; fetched from a pinned commit | On demand, cached to flash |
 | open-notify | ISS overhead | 15 s |
 
 The 8 s fallback interval is **API courtesy** — airplanes.live is free and unmetered, so
 please do not tighten it. Your own feeder is polled at 2 s because it is yours.
+
+> [!NOTE]
+> **The base map cannot currently be fetched.** CARTO's raster basemaps now require an
+> API key. Requests without one still succeed, but every tile is the same
+> *"API KEY REQUIRED"* placeholder image. v7.3.0 recognises the placeholder and refuses
+> it: it never draws it and never caches it. A device with no usable cached map
+> therefore shows the scope on a plain dark ground: range rings, axes, compass letters
+> and every aircraft as usual, but no map and no bearing scale, which is engraved into
+> the map image. `/metrics` reads
+> `airradar_map_status{reason="provider_placeholder"}`. It retries with a backoff that
+> grows to once an hour.
+>
+> **That includes devices upgraded from v7.2.6.** v7.3.0 checks every cached map file
+> against a new integrity record, and files written by earlier versions have none, so
+> they are discarded and refetched once, and the refetch currently gets the
+> placeholder. Aircraft, routes, weather and everything else work as before. No
+> replacement provider or key has been chosen yet.
 
 ---
 
@@ -373,10 +501,16 @@ value actually changed.
   screen about 5 seconds after boot, *before Wi-Fi finishes associating.* Its key
   carries a **recipe version** alongside `{lat, lon}`: a cache key covering only the
   inputs would leave every device that already had a map showing the old tint forever
-  after a style change, with no error and no way to tell from the panel.
-- `/lg/<ICAO>` — airline logos, with a 24-slot RAM tier in front.
+  after a style change, with no error and no way to tell from the panel. Since v7.3.0
+  each file also ends in a 24-byte record (recipe, range, location and a CRC) written
+  in the same pass as the pixels, so a file that does not hold what its name says is
+  ignored and refetched rather than shown.
+- `/lg/<ICAO>` — airline logos, with a 24-slot RAM tier in front. Each file carries a
+  small header and checksum, only a logo that arrived whole and decoded is ever
+  written, and the folder is capped at 512 files.
 - `/rt/tbl` — resolved routes. A callsign's route is static, so caching it means origin
-  and destination survive both a reboot and a network outage.
+  and destination survive both a reboot and a network outage. Records that would not
+  pass today's validation are dropped at load and fetched again.
 
 **Track lifecycle.** Fresh under 20 s draws a solid glyph. From 20–60 s it goes
 translucent and *coasts* — position extrapolated from the last known heading and speed.
@@ -470,14 +604,17 @@ alone.
 ## Repo layout
 
 ```
-firmware/AirRadar/       v7 LVGL application — ~10,600 lines of C++ across 42 files
+firmware/AirRadar/       v7 LVGL application — ~14,700 lines of C++ across 102 files
   src/core/                state, track lifecycle, dead reckoning
   src/net/                 feeder, enrichment, map tiles, logos
   src/ui/                  scope, cards, settings, legend, bezel, sparkline, theme
-  src/svc/                 web console + API, MQTT
+  src/svc/                 web console + API, OTA, MQTT
   src/hal/                 display, touch, backlight
+  src/logic/               host-testable decisions: validation, policy, parsers, caches
 firmware/tools/          asset and font generation
-flasher/                 ESP Web Tools one-click installer (GitHub Pages)
+flasher/                 ESP Web Tools one-click installer (GitHub Pages), vendored
+tests/                   host unit tests, browser tests, release checks
+tools/                   repo policy check, release build, OTA signing
 docs/                    hardware notes, port log, history, roadmap
 AirRadar.ino             legacy v6 single-sketch app: reference only, never flash it
 LICENSES/                upstream licence texts for the bundled components
@@ -501,10 +638,14 @@ Shipped in v7.1: full-bleed map · spatial label decluttering · FATFS map and r
 caches · legend overlay · desktop web console · six-face type scale with tabular figures.
 In v7.2.4–v7.2.5, two design audits totalling 69 implemented findings: the bearing
 bezel, metric/imperial units, a list-based time zone picker, the approach readout and
-the traffic sparkline.
+the traffic sparkline. v7.3.0 is a security release, the first after an independent
+review: a console that refuses dangerous changes until a password exists, signed OTA
+with working rollback, validated network input and caches, and published images
+rendered on synthetic data. See [`docs/HISTORY.md`](docs/HISTORY.md).
 
 Still open — see [`docs/ROADMAP.md`](docs/ROADMAP.md):
 
+- **A base map source.** CARTO now requires a key; no provider or key is chosen yet
 - ETA to *destination* (v7.2.5 shipped time-to-you, which is a different question)
 - Session stats beyond the hour — max range today, peak count
 - A served `/live` page in the web console
@@ -562,8 +703,8 @@ session rediscovering them. The bug is still open.
 
 [`CLAUDE.md`](CLAUDE.md) is the working context file for that collaboration, and it is
 worth reading even if you never touch an LLM. It deliberately does not repeat this
-README — it is the accumulated hardware truth of this board. Every one of its eighteen
-non-negotiable rules cost a real debugging session, and if you are porting to similar
+README — it is the accumulated hardware truth of this board. Every one of its
+thirty-eight non-negotiable rules cost a real debugging session or a review finding, and if you are porting to similar
 hardware it is the more useful document of the two.
 
 Design direction, hardware decisions, priorities and the final call on every change
@@ -616,6 +757,7 @@ worth knowing about:
   Apache-2.0 Espressif components. All are GPL-3-compatible; note that Apache-2.0 is
   compatible with GPL **v3 only**, which is why this is v3-or-later and not v2.
 
-Map imagery committed here is © [CARTO](https://carto.com/attributions), data ©
+Map imagery the firmware draws is © [CARTO](https://carto.com/attributions), data ©
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. That attribution
-travels with any redistribution.
+travels with any redistribution. The images in `docs/img/` use the desktop harness's
+synthetic ground, not CARTO tiles.
