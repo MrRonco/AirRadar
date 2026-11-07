@@ -20,6 +20,7 @@
 #include <lvgl.h>
 #include "Arduino.h"
 #include "scenarios.h"
+#include "checks.h"
 #include "../firmware/AirRadar/src/config.h"
 #include "../firmware/AirRadar/src/core/state.h"
 #include "../firmware/AirRadar/src/core/units.h"
@@ -167,6 +168,8 @@ int main(int argc, char** argv) {
   bool imperial = false;
   int  scrollY = 0;              // 0 = leave fakemap.cpp's own default alone
   const char* mapFile = nullptr;
+  const char* check = nullptr;
+  const char* firstRun = nullptr;
   bool openConsole = false;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
@@ -199,7 +202,15 @@ int main(int argc, char** argv) {
     // --legacy-map credits the ground as a kept older-recipe file would be
     // (CARTO's credit, code review C-L1) instead of the configured provider.
     else if (!strcmp(argv[i], "--legacy-map")) fakeMapSetLegacy(true);
+    // --check NAME drives the real screens through a behaviour sequence and
+    // exits non-zero on a failed expectation (checks.cpp). Headless.
+    else if (!strcmp(argv[i], "--check") && i + 1 < argc) check = argv[++i];
+    // --firstrun STEP renders a first-run screen (wifi, wifipass, location,
+    // password, feeder), reached from an erased state through the real
+    // handlers rather than by poking the screen into place.
+    else if (!strcmp(argv[i], "--firstrun") && i + 1 < argc) firstRun = argv[++i];
   }
+  if (check && !shot) shot = "";        // headless: no window for a check
 
   if (SDL_Init(shot ? 0 : SDL_INIT_VIDEO) != 0) {
     fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
@@ -250,6 +261,8 @@ int main(int argc, char** argv) {
   uiInit();
   scenarioApply(s_scenario);
   uiTick(millis());
+  if (check) return runCheck(check) ? 0 : 1;
+  if (firstRun && !runFirstRunTo(firstRun)) return 1;
 
   if (shot) {
     if (!strcmp(screen, "settings")) uiShow(SCR_SETTINGS);

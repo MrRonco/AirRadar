@@ -799,6 +799,11 @@ static void handleSave() {
     }
     locCh |= (lon != g_set.homeLon);
   }
+  // Review S-L1: 0,0 is "no location" and sends the next boot to setup.
+  if (!homeMoveAllowed(g_set.homeLat, g_set.homeLon, lat, lon)) {
+    server.send(400, "text/plain", "0, 0 is not a location");
+    return;
+  }
   if (server.hasArg("feed")) {
     String v = server.arg("feed");
     v.trim();
@@ -1112,13 +1117,16 @@ static bool argInt(const char* name, long* out) {
 }
 
 static bool apiCfgValidate(String& err) {
-  double d;
+  double homeLa = g_set.homeLat, homeLo = g_set.homeLon;   // where it would leave home
   long n;
-  if (server.hasArg("lat") && !parseLat(server.arg("lat").c_str(), &d)) {
+  if (server.hasArg("lat") && !parseLat(server.arg("lat").c_str(), &homeLa)) {
     err = "lat must be a number between -90 and 90"; return false;
   }
-  if (server.hasArg("lon") && !parseLon(server.arg("lon").c_str(), &d)) {
+  if (server.hasArg("lon") && !parseLon(server.arg("lon").c_str(), &homeLo)) {
     err = "lon must be a number between -180 and 180"; return false;
+  }
+  if (!homeMoveAllowed(g_set.homeLat, g_set.homeLon, homeLa, homeLo)) {   // review S-L1
+    err = "0,0 is not a location"; return false;
   }
   if (server.hasArg("feed")) {
     if (feedUrlDecide(g_set.feedUrl.c_str(), server.arg("feed").c_str()) == FEED_URL_INVALID) {

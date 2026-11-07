@@ -4,6 +4,7 @@
 // rule-30 incident was a guard that looked at the first character and let a
 // conversion function decide the rest.
 #include "validate.h"
+#include "geo.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,20 @@ bool parseLon(const char* s, double* out) {
   if (!parseStrictDouble(s, &v) || !(v >= -180.0 && v <= 180.0)) return false;
   *out = v;
   return true;
+}
+
+// "No location" IS the shipped default (review C-L3). If the default ever
+// moved to a real place, every erased panel would read as configured and
+// skip the location step; this fails the build instead.
+static_assert(AR_DEFAULT_LAT == 0.0 && AR_DEFAULT_LON == 0.0,
+              "homeLocationSet: 'no location' is the shipped default, 0,0");
+
+bool homeLocationSet(double lat, double lon) {
+  return geoLatLonValid(lat, lon) && !(lat == AR_DEFAULT_LAT && lon == AR_DEFAULT_LON);
+}
+
+bool homeMoveAllowed(double curLat, double curLon, double newLat, double newLon) {
+  return homeLocationSet(newLat, newLon) || (newLat == curLat && newLon == curLon);
 }
 
 bool parseStrictInt(const char* s, long* out) {
@@ -333,4 +348,15 @@ MqttUriAction mqttUriDecidePanel(const char* entered) {
   // No stored value to compare against: on the panel an unchanged entry is
   // simply set again.
   return mqttUriDecide(nullptr, entered);
+}
+
+FeedUrlAction feedUrlDecidePanel(const char* stored, const char* entered, char* out,
+                                 size_t cap) {
+  if (!feedUrlFromPanel(entered, out, cap)) return FEED_URL_INVALID;
+  if (stored && httpUrlHasUserinfo(stored)) {
+    char red[AR_URL_MAX + 1];
+    httpUrlRedact(stored, red, sizeof(red));
+    if (!strcmp(red, out)) return FEED_URL_KEEP;
+  }
+  return FEED_URL_SET;
 }

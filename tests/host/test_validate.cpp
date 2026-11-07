@@ -307,6 +307,39 @@ TEST(panel_feeder_entry_is_normalised_and_checked) {
   CHECK(!feedUrlFromPanel(nullptr, out, sizeof(out)));
 }
 
+// Review S-L4. The panel's feeder editor showed the stored URL verbatim,
+// user:pass included, and /screen.bmp is open while no password is set. It
+// now opens on the redacted form, so that form coming back is a KEEP (rule
+// 14, the same echo rule as /api/config, R2-S5): saving it unchanged must
+// never replace the stored credentials with nothing.
+TEST(panel_feeder_redacted_echo_keeps_the_credentials) {
+  const char* stored = "http://u:p@feeder.example:8080/data/aircraft.json";
+  char out[AR_URL_MAX + 1];
+  CHECK_EQ(feedUrlDecidePanel(stored, "http://feeder.example:8080/data/aircraft.json",
+                              out, sizeof(out)), FEED_URL_KEEP);
+  CHECK_EQ(feedUrlDecidePanel(stored, "  http://feeder.example:8080/data/aircraft.json ",
+                              out, sizeof(out)), FEED_URL_KEEP);
+  // the panel adds http:// to a bare host, and then it is the same echo
+  CHECK_EQ(feedUrlDecidePanel(stored, "feeder.example:8080/data/aircraft.json",
+                              out, sizeof(out)), FEED_URL_KEEP);
+  // a change is a SET, credentials typed again or not
+  CHECK_EQ(feedUrlDecidePanel(stored, "http://u:q@feeder.example:8080/data/aircraft.json",
+                              out, sizeof(out)), FEED_URL_SET);
+  CHECK(!strcmp(out, "http://u:q@feeder.example:8080/data/aircraft.json"));
+  CHECK_EQ(feedUrlDecidePanel(stored, "feeder.example:9090/data/aircraft.json",
+                              out, sizeof(out)), FEED_URL_SET);
+  CHECK(!strcmp(out, "http://feeder.example:9090/data/aircraft.json"));
+  CHECK_EQ(feedUrlDecidePanel(stored, "", out, sizeof(out)), FEED_URL_INVALID);
+  CHECK_EQ(feedUrlDecidePanel(stored, "http://", out, sizeof(out)), FEED_URL_INVALID);
+  CHECK_EQ(feedUrlDecidePanel(stored, nullptr, out, sizeof(out)), FEED_URL_INVALID);
+  // without credentials there is nothing to keep: the entry is the entry
+  const char* plain = "http://feeder.example:8080/data/aircraft.json";
+  CHECK_EQ(feedUrlDecidePanel(plain, plain, out, sizeof(out)), FEED_URL_SET);
+  CHECK(!strcmp(out, plain));
+  CHECK_EQ(feedUrlDecidePanel(nullptr, plain, out, sizeof(out)), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecidePanel("", plain, out, sizeof(out)), FEED_URL_SET);
+}
+
 // The reviewer's case: longer than the feeder job's buffer, stored, then cut.
 TEST(panel_feeder_entry_respects_the_length_cap) {
   char out[AR_URL_MAX + 1];
@@ -333,4 +366,43 @@ TEST(panel_mqtt_entry_clears_sets_or_refuses) {
   CHECK_EQ(mqttUriDecidePanel("mqtt://broker example"), MQTT_URI_INVALID);
   const std::string longUri = "mqtt://" + std::string(200, 'c');
   CHECK_EQ(mqttUriDecidePanel(longUri.c_str()), MQTT_URI_INVALID);
+}
+
+// Review S-L1. 0,0 is what an erased device has (AR_DEFAULT_LAT/LON), and
+// the first run reads it as "no location". /save and /api/config accepted it
+// from any LAN client while no password was set, parking the panel on the
+// location step at the next boot. A MOVE to 0,0 is refused; a request that
+// leaves an already-unset location unset changes nothing and is not.
+TEST(home_location_set_and_moves) {
+  CHECK(!homeLocationSet(AR_DEFAULT_LAT, AR_DEFAULT_LON));   // review C-L3
+  CHECK(!homeLocationSet(0.0, 0.0));
+  CHECK(!homeLocationSet(-0.0, 0.0));
+  CHECK(!homeLocationSet(0.0, -0.0));
+  CHECK(!homeLocationSet(91.0, 12.0));      // and nothing off the globe
+  CHECK(!homeLocationSet(12.0, 1REDACTED);
+  CHECK(homeLocationSet(0.0, 12.5));        // the equator is a place
+  CHECK(homeLocationSet(12.5, 0.0));        // so is the prime meridian
+  CHECK(homeLocationSet(1e-7, 0.0));
+  // moves: from a real place
+  CHECK(!homeMoveAllowed(12.5, -45.25, 0.0, 0.0));
+  CHECK(!homeMoveAllowed(12.5, 0.0, 0.0, 0.0));      // lat=0 alone makes 0,0
+  CHECK(!homeMoveAllowed(0.0, -45.25, -0.0, 0.0));
+  CHECK(homeMoveAllowed(12.5, -45.25, 13.0, -45.25));
+  CHECK(homeMoveAllowed(12.5, -45.25, 12.5, -45.25));  // unchanged
+  // from no location: anything real, or staying unset
+  CHECK(homeMoveAllowed(0.0, 0.0, 12.5, -45.25));
+  CHECK(homeMoveAllowed(0.0, 0.0, 0.0, 0.0));
+  CHECK(homeMoveAllowed(0.0, 0.0, -0.0, 0.0));
+}
+
+// The same through the parsers the handlers use, with wrong input as well
+// as empty input (rule 30's lesson): every spelling of zero is still 0,0.
+TEST(home_zero_spellings_are_not_a_location) {
+  const char* zeros[] = {"0", "-0", "+0", "0.0", "00", "0.", " 0 ", "-0.000"};
+  for (const char* z : zeros) {
+    double la = 9, lo = 9;
+    CHECK(parseLat(z, &la));
+    CHECK(parseLon(z, &lo));
+    CHECK(!homeMoveAllowed(12.5, -45.25, la, lo));
+  }
 }
