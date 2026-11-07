@@ -41,13 +41,25 @@ static lv_obj_t* s_wifiClose = nullptr;    // hidden during the first run
 static lv_obj_t* s_wifiNext  = nullptr;    // first run only, once a network is stored
 static bool      s_wifiFrClose = false, s_wifiFrNext = false;   // change cache
 
-// text editor
+// text editor. Hint copy is ASCII only (font_body18: 0x20-0x7E, 0xB0, 0xB7)
+// and one line in EDIT_HINT_W (608 px); checks.cpp tests that it fits.
+static const char* const SET_HINT_PPASS =
+    AR_STR(AR_PPASS_MIN) "-" AR_STR(AR_PPASS_MAX) " characters. User name: admin. Blank turns it off.";
+static const char* const SET_HINT_MQTT = "mqtt://host[:port]. Blank clears it.";
+static const char* const SET_HINT_FEED =
+    "Your tar1090 or readsb receiver. A bare host gets http://";
+static const char* const SET_HINT_WIFIPASS =
+    "Up to " AR_STR(AR_WIFI_PASS_MAX) " characters. Case matters.";
 static lv_obj_t* s_teTitle = nullptr;
 static lv_obj_t* s_teTa    = nullptr;
 static lv_obj_t* s_teKb    = nullptr;
 static void (*s_teOnSave)(const char*) = nullptr;
 static TextEditFlow s_teFlow = {};
 static uint32_t s_editSeq = 0;
+static lv_obj_t* s_teHint  = nullptr;      // the rule, stated before typing
+static lv_obj_t* s_teErr   = nullptr;      // a refusal, in the hint's place
+static bool      s_teErrOn = false;        // change cache (rule 8)
+static bool      s_teRefused = false;      // set by texteditRefuse() in onSave
 
 // static-IP chained entry
 static String s_ipVals[4];
@@ -134,7 +146,6 @@ static lv_obj_t* mkGroup(lv_obj_t* col, const char* title) {
   return g;
 }
 
-static const int SET_KEY_W = 148;   // leaves ~186 px for the value cluster
 
 static lv_obj_t* mkRow(lv_obj_t* group, const char* key, bool divider) {
   if (divider) {
@@ -169,7 +180,11 @@ static lv_obj_t* mkRow(lv_obj_t* group, const char* key, bool divider) {
   // every key by ~20% and pushed the densest rows (Night mode, Aircraft class)
   // past the row width — LVGL flex does not shrink children, it overflows, so
   // the value cluster ended up drawn on top of the key.
-  lv_obj_set_width(k, SET_KEY_W);
+  //
+  // And one line HIGH. LONG_DOT only dots when the height is fixed; with
+  // SIZE_CONTENT the label wraps instead, which is how "Web & API password"
+  // came out on two lines with its value beside the first.
+  lv_obj_set_size(k, SET_KEY_W, lv_font_get_line_height(F_UI15));
   lv_label_set_long_mode(k, LV_LABEL_LONG_DOT);
   return r;
 }
@@ -402,7 +417,7 @@ bool settingsApplyFeeder(const char* v) {
   if (a == FEED_URL_INVALID) {
     String t(v);
     t.trim();
-    toast(t.length() ? "Feeder URL invalid" : "Feeder URL empty");
+    texteditRefuse(t.length() ? "Not saved: not a feeder URL" : "Not saved: the URL is empty");
     return false;
   }
   if (a == FEED_URL_KEEP) {
@@ -431,7 +446,7 @@ const char* settingsFeederHint() {
 }
 static void saveMqttUri(const char* v) {
   const MqttUriAction a = mqttUriDecidePanel(v);   // review R2-S11
-  if (a == MQTT_URI_INVALID) { toast("Must be mqtt://host[:port]"); return; }
+  if (a == MQTT_URI_INVALID) { texteditRefuse("Not saved: use mqtt://host[:port]"); return; }
   String s(v);
   s.trim();
   g_set.mqttUri = (a == MQTT_URI_CLEAR) ? String() : s;
@@ -443,7 +458,7 @@ bool settingsApplyPanelPass(const char* v) {
   // S12: any non-empty string used to become the password guarding /update.
   // Empty still turns it off; anything else must be 8-64 printable ASCII.
   if (panelPassDecidePanel(v) == PPASS_INVALID) {
-    toast("Use " AR_STR(AR_PPASS_MIN) "-" AR_STR(AR_PPASS_MAX) " characters");
+    texteditRefuse("Not saved: use " AR_STR(AR_PPASS_MIN) "-" AR_STR(AR_PPASS_MAX) " characters");
     return false;
   }
   g_set.panelPass = String(v);
@@ -524,15 +539,22 @@ static void editFeeder(lv_event_t*) {
   char red[AR_URL_MAX + 1];
   settingsFeederShown(red, sizeof(red));
   TextEditFlow flow = {};
-  flow.hint = settingsFeederHint();
+  const char* credHint = settingsFeederHint();
+  flow.hint = credHint ? credHint : SET_HINT_FEED;
   texteditOpenFlow("FEEDER URL", red, false, saveFeeder, flow);
 }
+// The rule before typing: the owner set a 4-character password that was
+// refused, and nothing on this screen had said there was a minimum.
 static void editPPass(lv_event_t*) {
-  texteditOpen("WEB & API PASSWORD - USER \"admin\"", "", true, savePanelPass);
+  TextEditFlow flow = {};
+  flow.hint = SET_HINT_PPASS;
+  texteditOpenFlow("WEB & API PASSWORD", "", true, savePanelPass, flow);
 }
 static void mqttRowLong(lv_event_t* e) {
-  if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED)
-    texteditOpen("MQTT URI", g_set.mqttUri.c_str(), false, saveMqttUri);
+  if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
+  TextEditFlow flow = {};
+  flow.hint = SET_HINT_MQTT;
+  texteditOpenFlow("MQTT URI", g_set.mqttUri.c_str(), false, saveMqttUri, flow);
 }
 static void toggleIpMode(lv_event_t*) {
   if (g_set.netStatic) {
@@ -667,6 +689,11 @@ static void wifiLeave() {
 }
 
 static void wifiPassSaved(const char* pass) {
+  // The console's limit (web.cpp handleWifi); longer was handed to the radio
+  if (!wifiPassValid(pass)) {
+    texteditRefuse("Not saved: up to " AR_STR(AR_WIFI_PASS_MAX) " characters");
+    return;
+  }
   s_pendPass = pass;
   uiShow(SCR_WIFI);
   wifiRun(wifiFlowConnect(&s_wf, millis()), 0);
@@ -683,6 +710,7 @@ static void wifiPassCancel() {
 static void wifiPassOpen() {
   TextEditFlow flow = {};
   flow.onCancel = wifiPassCancel;
+  flow.hint = SET_HINT_WIFIPASS;
   texteditOpenFlow("PASSWORD", "", true, wifiPassSaved, flow);
 }
 static void wifiNetClicked(lv_event_t* e) {
@@ -704,8 +732,7 @@ static void wifiOtherOpen() {
 }
 static void wifiOtherSaved(const char* v) {
   if (!wifiSsidValid(v)) {
-    toast("Network name: 1 to " AR_STR(AR_SSID_MAX) " characters");
-    wifiOtherOpen();
+    texteditRefuse("Not saved: 1 to " AR_STR(AR_SSID_MAX) " characters");
     return;
   }
   s_pendSsid = v;
@@ -1031,13 +1058,43 @@ static void teCancel() {
   else uiShow(SCR_SETTINGS);
 }
 
+// Hint or refusal in the strip under the field. Change-cached (rule 8): the
+// textarea sends VALUE_CHANGED on every keystroke, and only the first one
+// after a refusal has anything to change.
+static void teShowErr(bool on) {
+  if (on == s_teErrOn || !s_teErr) return;
+  if (on) lv_obj_clear_flag(s_teErr, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_add_flag(s_teErr, LV_OBJ_FLAG_HIDDEN);
+  if (s_teHint) {
+    if (on) lv_obj_add_flag(s_teHint, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_clear_flag(s_teHint, LV_OBJ_FLAG_HIDDEN);
+  }
+  s_teErrOn = on;
+}
+static void teTyped(lv_event_t*) { teShowErr(false); }
+
+void texteditRefuse(const char* msg) {
+  if (g_screen != SCR_TEXTEDIT || !s_teErr) { toast(msg); return; }
+  s_teRefused = true;
+  // A refused SECRET does not stay on screen (security review P1): masked,
+  // it still shows its length and, for pwd_show_time, its last character,
+  // and /screen.bmp is open while no password is set. Cleared BEFORE the
+  // reason is shown, because clearing sends the VALUE_CHANGED that hides it.
+  // Anything else stays, to be corrected.
+  if (s_teTa && lv_textarea_get_password_mode(s_teTa)) lv_textarea_set_text(s_teTa, "");
+  lv_label_set_text(s_teErr, msg);
+  teShowErr(true);
+}
+
 static void teKbEvent(lv_event_t* e) {
   lv_event_code_t code = lv_event_get_code(e);
   if (code == LV_EVENT_READY) {
     uint32_t seqBefore = s_editSeq;
     static char buf[192];
     strlcpy(buf, lv_textarea_get_text(s_teTa), sizeof(buf));
+    s_teRefused = false;
     if (s_teOnSave) s_teOnSave(buf);
+    if (s_teRefused) return;                   // refused: stay, text and reason kept
     // if the save callback opened another editor, stay; else return to settings
     if (s_editSeq == seqBefore && g_screen == SCR_TEXTEDIT) uiShow(SCR_SETTINGS);
   } else if (code == LV_EVENT_CANCEL) {
@@ -1052,16 +1109,24 @@ static void teSkipBtn(lv_event_t*) {
 }
 
 
+// One line in the strip: fixed width and one line high, so LONG_DOT dots
+// rather than wraps into the keyboard (rule 13).
+static lv_obj_t* teStripLabel(lv_obj_t* root, const char* text, lv_color_t col) {
+  lv_obj_t* h = lv_label_create(root);
+  lv_obj_set_size(h, EDIT_HINT_W, lv_font_get_line_height(F_UI15));
+  lv_label_set_long_mode(h, LV_LABEL_LONG_DOT);
+  lv_label_set_text(h, text);
+  lv_obj_set_style_text_font(h, F_UI15, 0);
+  lv_obj_set_style_text_color(h, col, 0);
+  lv_obj_set_pos(h, EDIT_HINT_X, EDIT_STRIP_Y + EDIT_HINT_DY);
+  return h;
+}
+
 static void texteditFlowChrome(lv_obj_t* root, const TextEditFlow& flow) {
-  if (flow.hint) {
-    lv_obj_t* h = lv_label_create(root);
-    lv_obj_set_width(h, EDIT_HINT_W);                  // rule 13: fixed, dotted
-    lv_label_set_long_mode(h, LV_LABEL_LONG_DOT);
-    lv_label_set_text(h, flow.hint);
-    lv_obj_set_style_text_font(h, F_UI15, 0);
-    lv_obj_set_style_text_color(h, C_IVORY2, 0);
-    lv_obj_set_pos(h, EDIT_HINT_X, EDIT_STRIP_Y + EDIT_HINT_DY);
-  }
+  s_teHint = flow.hint ? teStripLabel(root, flow.hint, C_IVORY2) : nullptr;
+  s_teErr = teStripLabel(root, "", C_RED);           // built hidden, shown on refusal
+  lv_obj_add_flag(s_teErr, LV_OBJ_FLAG_HIDDEN);
+  s_teErrOn = false;
   if (!flow.onSkip) return;
   lv_obj_t* b = lv_btn_create(root);
   lv_obj_set_size(b, EDIT_SKIP_W, EDIT_SKIP_H);
@@ -1117,6 +1182,7 @@ void texteditOpenFlow(const char* title, const char* initial, bool password,
   // feeder URL opened as "://adsb.local:8080/..." with its scheme cut off.
   lv_textarea_set_text(s_teTa, initial ? initial : "");
   texteditFlowChrome(root, flow);
+  lv_obj_add_event_cb(s_teTa, teTyped, LV_EVENT_VALUE_CHANGED, NULL);
 
   s_teKb = lv_keyboard_create(root);
   lv_obj_set_size(s_teKb, SCR_W, 300);
@@ -1314,7 +1380,9 @@ void settingsBuild() {
   // told the owner it locked the touchscreen. It does not, and someone could
   // reasonably have made a security decision on that. A real panel lock is a
   // separate feature and deserves a separate name.
-  r = mkRow(g, "Web & API password", false);
+  // "Web password", not "Web & API password": the longer one did not fit
+  // SET_KEY_W and wrapped. The editor's title still says WEB & API.
+  r = mkRow(g, "Web password", false);
   s_vPPass = mkChevronValue(r, "off");
   lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(r, editPPass, LV_EVENT_CLICKED, NULL);

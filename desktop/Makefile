@@ -41,7 +41,7 @@ FW_CXX = $(SRC)/ui/ui_nav.cpp $(SRC)/ui/ui_cards.cpp $(SRC)/ui/ui_scope.cpp \
          $(SRC)/logic/wifi_flow.cpp $(SRC)/logic/first_run.cpp
 FW_C   = $(wildcard $(SRC)/assets/*.c)
 LV_C   = $(shell find $(LVGL)/src -name '*.c')
-OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp checks.cpp check_credit.cpp
+OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp checks.cpp check_credit.cpp check_keys.cpp
 
 OBJ = $(patsubst %,$(BUILD)/%.o,$(notdir $(OWN)) $(notdir $(FW_CXX)) $(notdir $(FW_C))) \
       $(patsubst $(LVGL)/%,$(BUILD)/lv/%.o,$(LV_C))
@@ -80,7 +80,7 @@ shots: $(BIN)
 
 # Behaviour checks that drive the real screens through the real handlers
 # (checks.cpp). Each exits non-zero on a failed expectation.
-CHECKS = wifi coords firstrun feeder
+CHECKS = wifi coords firstrun feeder keys refuse
 checks: $(BIN)
 	@for c in $(CHECKS); do ./$(BIN) --check $$c || exit 1; done
 

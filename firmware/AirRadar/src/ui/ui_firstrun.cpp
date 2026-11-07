@@ -84,13 +84,13 @@ static void frPassSave(const char* v) {
   // the same editor turns the password OFF for a blank; here that would be a
   // way to clear one by pressing OK. Decided in logic/first_run.
   if (firstRunFieldSkips(FR_PASSWORD, v)) { frPassSkip(); return; }
-  if (!settingsApplyPanelPass(v)) { showPassword(); return; }   // toasted; again
+  if (!settingsApplyPanelPass(v)) return;      // refused in place, text kept
   uiFirstRunEvent(FR_PASSWORD, FRE_COMPLETED);
 }
 
 static void frFeedSave(const char* v) {
   if (firstRunFieldSkips(FR_FEEDER, v)) { frFeedSkip(); return; }  // keep the stored one
-  if (!settingsApplyFeeder(v)) { showFeeder(v); return; }       // keep what was typed
+  if (!settingsApplyFeeder(v)) return;         // refused in place, text kept
   uiFirstRunEvent(FR_FEEDER, FRE_COMPLETED);
 }
 
