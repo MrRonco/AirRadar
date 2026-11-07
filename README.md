@@ -392,12 +392,12 @@ it otherwise, and the failure mode is a confusing wall of missing-symbol errors.
 
 1. The panel scans for Wi-Fi. Pick your network, type the password on the touch keyboard.
 2. Enter your latitude and longitude on the numpad. This is the centre of the scope.
-3. Open `http://airradar.local/` and set your **Feeder URL**
-   (`http://<your-pi>:8080/data/aircraft.json`).
-4. On the panel, set a **Web & API password** (Settings → SYSTEM, 8–64 characters).
+3. On the panel, set a **Web & API password** (Settings → SYSTEM, 8–64 characters).
    Until you do, the panel shows a *WEB CONSOLE OPEN* banner and the console refuses
-   firmware updates and Wi-Fi, network, MQTT and password changes
+   firmware updates and Wi-Fi, network, MQTT, feeder-URL and password changes
    ([why](#access-and-the-web--api-password)).
+4. Set your **Feeder URL** (`http://<your-pi>:8080/data/aircraft.json`), either on the
+   panel (Settings → NETWORK) or in the console at `http://airradar.local/`.
 
 That is the whole setup. Everything else has a working default.
 
