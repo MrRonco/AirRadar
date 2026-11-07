@@ -85,13 +85,13 @@ static lv_obj_t* mkCloseBtn(lv_obj_t* parent, lv_event_cb_t cb) {
   lv_obj_t* b = lv_btn_create(parent);
   // 40 px is 7.6 mm and this is the ONLY exit from every overlay screen.
   // There is 24 px of PAGE_PAD and an empty title bar around it.
-  lv_obj_set_size(b, 52, 52);
+  lv_obj_set_size(b, CLOSE_BTN_S, CLOSE_BTN_S);
   lv_obj_set_style_radius(b, R_MD, 0);
   lv_obj_set_style_bg_color(b, C_CARD_HI, 0);
   lv_obj_set_style_bg_opa(b, 150, 0);
   lv_obj_set_style_border_width(b, 0, 0);
   lv_obj_set_style_shadow_width(b, 0, 0);
-  lv_obj_align(b, LV_ALIGN_TOP_RIGHT, -24, 22);
+  lv_obj_align(b, LV_ALIGN_TOP_RIGHT, -CLOSE_BTN_DX, CLOSE_BTN_Y);
   lv_obj_t* l = lv_label_create(b);
   lv_label_set_text(l, LV_SYMBOL_CLOSE);
   lv_obj_set_style_text_font(l, F_SYM16, 0);
@@ -795,8 +795,8 @@ void wifiScreenBuild() {
   lv_obj_set_style_pad_row(s_wifiList, 8, 0);
 
   lv_obj_t* rescan = lv_btn_create(root);
-  lv_obj_set_size(rescan, 160, 46);
-  lv_obj_set_pos(rescan, 610, 112);
+  lv_obj_set_size(rescan, WIFI_BTN_W, WIFI_BTN_H);
+  lv_obj_set_pos(rescan, WIFI_BTN_X, WIFI_BTN_Y);
   lv_obj_set_style_bg_color(rescan, C_CY, 0);
   lv_obj_set_style_radius(rescan, R_MD, 0);
   lv_obj_t* rl = lv_label_create(rescan);
@@ -808,8 +808,8 @@ void wifiScreenBuild() {
 
   // Outlined, under RESCAN: picking a network is still the main action here.
   lv_obj_t* other = lv_btn_create(root);
-  lv_obj_set_size(other, 160, 46);
-  lv_obj_set_pos(other, 610, 170);
+  lv_obj_set_size(other, WIFI_BTN_W, WIFI_BTN_H);
+  lv_obj_set_pos(other, WIFI_BTN_X, WIFI_BTN_Y + WIFI_BTN_PITCH);
   lv_obj_set_style_bg_opa(other, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_color(other, C_CY, 0);
   lv_obj_set_style_border_opa(other, 140, 0);
@@ -824,8 +824,8 @@ void wifiScreenBuild() {
   lv_obj_add_event_cb(other, wifiOtherBtn, LV_EVENT_CLICKED, NULL);
 
   s_wifiNext = lv_btn_create(root);
-  lv_obj_set_size(s_wifiNext, 160, 46);
-  lv_obj_set_pos(s_wifiNext, 610, 228);
+  lv_obj_set_size(s_wifiNext, WIFI_BTN_W, WIFI_BTN_H);
+  lv_obj_set_pos(s_wifiNext, WIFI_BTN_X, WIFI_BTN_Y + 2 * WIFI_BTN_PITCH);
   lv_obj_set_style_bg_opa(s_wifiNext, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_color(s_wifiNext, C_CY, 0);
   lv_obj_set_style_border_opa(s_wifiNext, 140, 0);
@@ -990,7 +990,7 @@ void coordsScreenBuild() {
   lv_label_set_text(hint, "Decimal degrees. South and west are negative.");
   lv_obj_set_style_text_font(hint, F_UI15, 0);
   lv_obj_set_style_text_color(hint, C_IVORY2, 0);
-  lv_obj_set_pos(hint, 30, 172);
+  lv_obj_set_pos(hint, COORD_HINT_X, COORD_HINT_Y);
 
   s_coordKb = lv_keyboard_create(root);
   lv_keyboard_set_mode(s_coordKb, LV_KEYBOARD_MODE_NUMBER);
@@ -1051,24 +1051,21 @@ static void teSkipBtn(lv_event_t*) {
   if (cb) cb();
 }
 
-// The strip between the field (ends y 124) and the keyboard (starts y 180).
-static const int TE_SKIP_W = 120, TE_SKIP_H = 44, TE_STRIP_Y = 130;
-static const int TE_HINT_W = 744 - TE_SKIP_W - 16;   // field width less SKIP
 
 static void texteditFlowChrome(lv_obj_t* root, const TextEditFlow& flow) {
   if (flow.hint) {
     lv_obj_t* h = lv_label_create(root);
-    lv_obj_set_width(h, TE_HINT_W);                    // rule 13: fixed, dotted
+    lv_obj_set_width(h, EDIT_HINT_W);                  // rule 13: fixed, dotted
     lv_label_set_long_mode(h, LV_LABEL_LONG_DOT);
     lv_label_set_text(h, flow.hint);
     lv_obj_set_style_text_font(h, F_UI15, 0);
     lv_obj_set_style_text_color(h, C_IVORY2, 0);
-    lv_obj_set_pos(h, 30, TE_STRIP_Y + 11);
+    lv_obj_set_pos(h, EDIT_HINT_X, EDIT_STRIP_Y + EDIT_HINT_DY);
   }
   if (!flow.onSkip) return;
   lv_obj_t* b = lv_btn_create(root);
-  lv_obj_set_size(b, TE_SKIP_W, TE_SKIP_H);
-  lv_obj_set_pos(b, 28 + 744 - TE_SKIP_W, TE_STRIP_Y);  // flush with the field
+  lv_obj_set_size(b, EDIT_SKIP_W, EDIT_SKIP_H);
+  lv_obj_set_pos(b, EDIT_FIELD_X + EDIT_FIELD_W - EDIT_SKIP_W, EDIT_STRIP_Y);  // flush with the field
   lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_color(b, C_CY, 0);
   lv_obj_set_style_border_opa(b, 140, 0);
@@ -1102,14 +1099,14 @@ void texteditOpenFlow(const char* title, const char* initial, bool password,
   lv_label_set_text(s_teTitle, title);
   lv_obj_add_style(s_teTitle, &st_microlbl, 0);
   lv_obj_set_style_text_color(s_teTitle, C_CY_SOFT, 0);
-  lv_obj_set_pos(s_teTitle, 30, 30);
+  lv_obj_set_pos(s_teTitle, EDIT_TITLE_X, EDIT_TITLE_Y);
 
   s_teTa = lv_textarea_create(root);
   lv_textarea_set_one_line(s_teTa, true);
   lv_textarea_set_password_mode(s_teTa, password);
   lv_textarea_set_max_length(s_teTa, 160);
-  lv_obj_set_size(s_teTa, 744, 52);
-  lv_obj_set_pos(s_teTa, 28, 72);              // clear of the close button
+  lv_obj_set_size(s_teTa, EDIT_FIELD_W, EDIT_FIELD_H);
+  lv_obj_set_pos(s_teTa, EDIT_FIELD_X, EDIT_FIELD_Y);   // clear of the close button
   lv_obj_set_style_bg_color(s_teTa, C_CARD_HI, 0);
   lv_obj_set_style_bg_opa(s_teTa, 150, 0);
   lv_obj_set_style_text_font(s_teTa, F_UI15, 0);

@@ -17,16 +17,12 @@
 #include "ui.h"
 
 // Copy. ASCII only: font_body18 has 0x20-0x7E, 0xB0 and 0xB7, no dash or
-// ellipsis. Each is one line in TE_HINT_W (608 px).
+// ellipsis. Each is one line in EDIT_HINT_W (608 px).
 static const char* const FR_HINT_PASS =
     "Without one, the web console cannot change network settings.";
 static const char* const FR_HINT_FEED =
     "Your tar1090 or readsb receiver. Skip to keep the default.";
 static const char* const FR_TITLE_PASS = "WEB & API PASSWORD - USER \"admin\"";
-
-// Left of the 52 px close button at (-24, 22), on its centre line.
-static const int FR_CAP_X = -(24 + 52 + 16);
-static const int FR_CAP_Y = 40;
 
 static FirstRunStep s_step = FR_OFF;
 static lv_obj_t*    s_cap = nullptr;
@@ -52,7 +48,7 @@ void uiFirstRunBuild() {
   lv_obj_add_style(s_cap, &st_microlbl, 0);     // tracked: it names the step
   lv_obj_set_style_text_color(s_cap, C_CY_SOFT, 0);
   lv_label_set_text(s_cap, "");
-  lv_obj_align(s_cap, LV_ALIGN_TOP_RIGHT, FR_CAP_X, FR_CAP_Y);
+  lv_obj_align(s_cap, LV_ALIGN_TOP_RIGHT, -FR_CAP_DX, FR_CAP_Y);   // config.h
   lv_obj_add_flag(s_cap, LV_OBJ_FLAG_HIDDEN);
 }
 

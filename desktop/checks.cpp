@@ -163,6 +163,9 @@ void checkEditorLayout(const char* hintPrefix) {
   expect(box(skip).y2 < box(findClass(root, &lv_keyboard_class)).y1, "SKIP clears the keyboard");
   expect(apart(box(cap), box(close)) && apart(box(cap), box(title)),
          "the caption clears the title and the close button");
+  // Review C-L5: both are micro13 labels, so they share a line
+  expect(box(cap).y1 == box(title).y1 && box(cap).y2 == box(title).y2,
+         "the caption sits on the editor title's line");
 }
 
 
