@@ -309,3 +309,40 @@ TEST(map_polar_home_jobs_clamped) {
   CHECK(mapClampLat(-91.0) == -85.0);
   CHECK(mapClampLat(12.5) == 12.5);
 }
+
+// C11 (a): a prefetch's cache write reads the BACK buffer over many loop
+// passes. A range change in that window spawned a fetch that resampled into
+// BACK under the write, so the cached file mixed two maps. Step 3 now waits
+// for the write like 2b and 2c do.
+TEST(map_spawn_waits_for_back_buffer_write) {
+  MapSched s;
+  FakePort p;
+  MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  p.cdnUp = true;
+  p.pumpPasses = 400;                   // ~4 s of chunked writing
+  run(s, p, e, 1600);                   // the 50 km prefetch lands at 1.5 s
+  CHECK(p.writing);
+  CHECK(p.wrSrc == MAP_BUF_BACK);
+  e.rangeKm = 150;                      // the user presses the range button
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 12000);
+  CHECK(!p.backTouchedWhileWriting);
+  for (const Write& w : p.writes) CHECK_EQ(w.fileKm, w.pixelsKm);
+  CHECK_EQ(p.frontKm, 150);             // and the user still gets the map
+}
+
+// C11 (b): with every range cached, 2b asked flash (an FFat.open) four times
+// per loop pass -- several hundred times a second.
+TEST(map_prefetch_does_not_poll_flash_when_all_cached) {
+  MapSched s;
+  FakePort p;
+  const MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  static const int steps[] = AR_RANGE_STEPS;
+  for (int km : steps) p.files.insert(km);
+  run(s, p, e, 10000);
+  std::printf("    all cached, 10 s: %d cacheHas calls\n", p.cacheHasCalls);
+  CHECK(p.cacheHasCalls <= kMapRangeSteps);
+  CHECK_EQ(p.spawns, 0);
+}

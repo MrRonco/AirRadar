@@ -81,6 +81,12 @@ struct MapSched {
   bool     prefetchOff;
   bool     keyed;                 // keyLat/keyLon hold the home last seen
   double   keyLat, keyLon;
+  // C11: ranges known to be on flash for this home (bit i = AR_RANGE_STEPS[i]),
+  // so the prefetch pass stops asking flash -- an FFat.open each -- four times
+  // per loop pass once everything is cached. Positive answers only; cleared
+  // when the home moves (the cache is re-keyed and wiped).
+  uint8_t  knownCached;
+  int      writeKm;               // range of the write in progress
 };
 
 // The Mercator band the tile maths is valid in. Every job's latitude, and

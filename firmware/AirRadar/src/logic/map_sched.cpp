@@ -48,7 +48,27 @@ static void noteHome(MapSched& s, const MapEnv& env) {
   s.keyed = true;
   s.keyLat = env.homeLat;
   s.keyLon = env.homeLon;
+  s.knownCached = 0;
   backoffReset(s.autoBackoff);
+}
+
+static int stepIndex(int km) {
+  static const int steps[] = AR_RANGE_STEPS;
+  for (int i = 0; i < kMapRangeSteps; i++)
+    if (steps[i] == km) return i;
+  return -1;
+}
+
+static void noteCached(MapSched& s, int km) {
+  const int i = stepIndex(km);
+  if (i >= 0) s.knownCached |= (uint8_t)(1u << i);
+}
+
+static bool queueWrite(MapSched& s, MapPort& port, int km, MapBuf src) {
+  if (!port.cacheQueueWrite(km, src)) return false;
+  s.writeBusy = true;
+  s.writeKm = km;
+  return true;
 }
 
 static void showFromCache(MapSched& s, const MapEnv& env) {
@@ -63,6 +83,7 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
   noteHome(s, env);
   const MapWrite w = port.cachePump();
   if (w == MAPW_DONE_OK || w == MAPW_DONE_FAIL) s.writeBusy = false;
+  if (w == MAPW_DONE_OK) noteCached(s, s.writeKm);
   // C1: flash said no. Every further prefetch would download 15 tiles only for
   // the write to fail again, so stop prefetching for this boot. The shown
   // range still fetches normally; it just is not cached.
@@ -75,8 +96,8 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
     if (s.job.cacheOnly) {
       // Prefetched for the cache only -- persist it, leave the display alone.
       // The file is named from the job that produced these pixels (C2).
-      if (port.cacheQueueWrite(s.job.rangeKm, MAP_BUF_BACK)) s.writeBusy = true;
-      else s.prefetchOff = true;           // C1: same as a failed write
+      if (!queueWrite(s, port, s.job.rangeKm, MAP_BUF_BACK))
+        s.prefetchOff = true;              // C1: same as a failed write
     } else {
       port.swapBuffers();
       s.haveImage = true;
@@ -84,7 +105,7 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
       s.appliedRange = s.job.rangeKm;
       s.appliedLat = s.job.lat;
       s.appliedLon = s.job.lon;
-      if (port.cacheQueueWrite(s.appliedRange, MAP_BUF_FRONT)) s.writeBusy = true;
+      queueWrite(s, port, s.appliedRange, MAP_BUF_FRONT);
     }
   }
 
@@ -134,7 +155,10 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
       s.appliedRange == env.rangeKm && port.tlsGateOpen()) {
     static const int steps[] = AR_RANGE_STEPS;
     for (int km : steps) {
-      if (km == env.rangeKm || port.cacheHas(km)) continue;
+      if (km == env.rangeKm) continue;
+      const int i = stepIndex(km);
+      if (i >= 0 && (s.knownCached & (1u << i))) continue;
+      if (port.cacheHas(km)) { noteCached(s, km); continue; }
       // Clamped like the display fetch (v7.2.6 forgot here, C11): the trailer
       // records this latitude, and a polar home must match its own cache.
       s.job.lat = mapClampLat(env.homeLat);
@@ -163,9 +187,10 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
   }
 
   // 3) Spawn at most one fetch. !taskStitched: a finished stitch owns the
-  //    back buffer until it is published.
-  if (s.refreshWanted && !port.taskInFlight() && !port.taskStitched() && env.mapEn &&
-      env.wifiUp) {
+  //    back buffer until it is published. !writeBusy (C11): a prefetch's
+  //    write reads BACK over many passes, and the task resamples into BACK.
+  if (s.refreshWanted && !port.taskInFlight() && !port.taskStitched() && !s.writeBusy &&
+      env.mapEn && env.wifiUp) {
     // Gate in loop context (rule 11): clearing the want flag and arming a
     // quiet retry is what stops the heap being re-tested every pass.
     if (!port.tlsGateOpen()) {
