@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Franco Raso
+// validate.h — whole-string input checks shared by every web entry point.
+//
+// Rule 30 was fixed once, in /save, and the same partial-validation bug lived
+// on in /api/config: toDouble() parses "12,34" as 12, "abc" as 0, and both
+// pass a range test. One implementation now serves /save, /api/config, the
+// network forms and the touch UI, so the next entry point cannot drift.
+//
+// Plain C++17, no Arduino types: const char* in, plain values out.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include "../config.h"
+
+// Optional sign, digits, at most one '.', at least one digit. Surrounding
+// ASCII whitespace is trimmed (the form handlers always trimmed). Anything
+// else anywhere in the string -- a comma, a letter, an exponent, "inf" --
+// rejects the whole value. Returns false and leaves *out alone on rejection.
+bool parseStrictDouble(const char* s, double* out);
+bool parseLat(const char* s, double* out);     // strict and -90..90
+bool parseLon(const char* s, double* out);     // strict and -180..180
+// Optional sign and digits only, within int32.
+bool parseStrictInt(const char* s, long* out);
+// "1"/"true"/"on" -> 1, "0"/"false"/"off" -> 0, anything else -> -1. The old
+// argBool() turned a typo ("yes") into "off" and silently disabled a layer.
+int parseStrictBool(const char* s);
+
+// http:// or https://, a non-empty remainder, at most AR_URL_MAX bytes, and
+// no whitespace or control characters.
+bool httpUrlValid(const char* s);
+bool wifiSsidValid(const char* s);    // 1..AR_SSID_MAX bytes
+bool wifiPassValid(const char* s);    // 0..AR_WIFI_PASS_MAX bytes (0 = keep)
+bool panelPassValid(const char* s);   // AR_PPASS_MIN..AR_PPASS_MAX printable ASCII
+
+// "mqtt://user:pass@host:port" -> "mqtt://host:port". Always terminates.
+void mqttUriRedact(const char* uri, char* out, size_t cap);
+
+// What a submitted MQTT URI means against the stored one. Blank keeps (rule
+// 14), "-" clears, and the redacted echo of the stored URI keeps too: GET
+// /api/config serves the redacted form, so a client that reads, edits another
+// field and writes the document back would otherwise erase the credentials.
+enum MqttUriAction { MQTT_URI_KEEP, MQTT_URI_CLEAR, MQTT_URI_SET, MQTT_URI_INVALID };
+MqttUriAction mqttUriDecide(const char* stored, const char* submitted);
+
+// Dotted quad, four decimal octets 0..255, no leading zeros, surrounding
+// whitespace trimmed. Host byte order (192.0.2.10 -> 0xC000020A).
+bool parseIpv4(const char* s, uint32_t* out);
+// Contiguous, prefix length 1..30 (a /31 or /32 leaves no usable host here).
+bool netmaskValid(uint32_t mask);
+
+enum StaticIpResult {
+  STATIC_IP_OK,
+  STATIC_IP_BAD_ADDR,   // 0.0.0.0, loopback, multicast, network or broadcast
+  STATIC_IP_BAD_MASK,
+  STATIC_IP_BAD_GW,     // outside the subnet, or equal to the address
+  STATIC_IP_BAD_DNS,
+  STATIC_IP_BAD_FORMAT, // a field is not a dotted quad
+};
+StaticIpResult staticIpCheck(uint32_t ip, uint32_t gw, uint32_t mask,
+                             uint32_t dns, bool hasDns);
+// The /net form as submitted: parse all four (a blank DNS means "use the
+// gateway"), then the policy above. Review C13: the form used to accept
+// anything IPAddress::fromString() parsed, 0.0.0.0 included, and reboot the
+// panel off the network.
+StaticIpResult staticIpFormCheck(const char* ip, const char* gw, const char* mask,
+                                 const char* dns);
+const char* staticIpResultText(StaticIpResult r);
+
+// Web & API password (review S12). The touchscreen and the web console used
+// to store any non-empty string, so "1" was a password guarding /update.
+// 8..64 printable ASCII: what the panel keyboard can type, and nothing that
+// could split an Authorization header.
+enum PanelPassAction { PPASS_KEEP, PPASS_CLEAR, PPASS_SET, PPASS_INVALID };
+// Console form: blank keeps (the field never echoes the secret, rule 14),
+// "-" clears, otherwise it must be valid.
+PanelPassAction panelPassDecideWeb(const char* submitted);
+// Touchscreen: an empty entry turns the password off, otherwise it must be valid.
+PanelPassAction panelPassDecidePanel(const char* entered);

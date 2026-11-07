@@ -9,21 +9,24 @@
 // so touching g_tracks / g_set / NVS here is legal per the threading contract.
 //
 // Security: HTTP Basic auth ("admin"/<panelPass>) guards EVERY handler when a
-// panel password is set. Stored passwords are never echoed into HTML or JSON.
+// panel password is set; without one, guard() refuses the dangerous routes
+// (logic/web_policy.cpp). Stored passwords are never echoed into HTML or JSON.
 #include <WiFi.h>
 #include <WiFiClient.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
-#include <Update.h>
+#include <esp_random.h>
 #include <ArduinoJson.h>
 #include "web.h"
+#include "web_gate.h"
 #include "../core/units.h"
 #include "../core/timezones.h"
 #include "../ui/spark.h"
 #include "heapwalk.h"
 #include "../core/stall.h"
 #include "mqtt.h"
+#include "ota.h"
 #include "../config.h"
 #include "../core/state.h"
 #include "../core/tracks.h"
@@ -32,8 +35,13 @@
 #include "../net/maptiles.h"
 #include "../ui/theme.h"
 #include "../hal/hal_display.h"
+#include "../logic/auth_throttle.h"
+#include "../logic/validate.h"
+#include "../logic/web_headers.h"
+#include "../logic/web_policy.h"
 
-static WebServer server(80);
+// Requests are parsed only once they have fully arrived (web_gate.h, S4).
+static GatedWebServer server(80);
 static bool s_serverUp = false;
 
 // ---------- file-local constants (no magic numbers) ----------
@@ -78,6 +86,40 @@ static bool hostAllowed(const String& raw) {
          h.equals(WiFi.localIP().toString());
 }
 
+// S12: failed-login back-off per client address. Without it a LAN client
+// could guess the password as fast as the server answered -- and the
+// password is what stands in front of /update.
+static AuthThrottle s_authThrottle;
+static const AuthThrottleLimits kAuthLimits = {AR_AUTH_FREE_FAILS, AR_AUTH_LOCK_MS,
+                                               AR_AUTH_LOCK_MAX_MS, AR_AUTH_FORGET_MS};
+static const char kTooManyMsg[] =
+    "Too many failed logins from this address. Wait and retry; the panel's own "
+    "settings are never locked.";
+
+static bool checkPassword() {
+  const uint32_t ip = (uint32_t)server.client().remoteIP();
+  const uint32_t now = millis();
+  uint32_t retry = 0;
+  // Checked BEFORE the credentials: a lockout that a correct guess could
+  // pass through would only tell the guesser when they had won.
+  if (authThrottleBlocked(&s_authThrottle, ip, now, kAuthLimits, &retry)) {
+    server.sendHeader("Retry-After", String(retry));
+    server.send(429, "text/plain", kTooManyMsg);
+    return false;
+  }
+  if (server.authenticate("admin", g_set.panelPass.c_str())) {
+    authThrottleSuccess(&s_authThrottle, ip);
+    return true;
+  }
+  // A browser's first request carries no credentials; only a wrong guess counts.
+  if (server.hasHeader("Authorization")) {
+    authThrottleFail(&s_authThrottle, ip, now, kAuthLimits);
+    Serial.printf("[web] failed login from %s\n", server.client().remoteIP().toString().c_str());
+  }
+  server.requestAuthentication();
+  return false;
+}
+
 static bool authed() {
   // Host FIRST, because the cross-origin test below cannot see the attack it
   // matters for. That test only ever proved Origin and Host AGREE — and both
@@ -90,6 +132,18 @@ static bool authed() {
   if (!hostAllowed(hostHdr)) {
     Serial.printf("[web] rejected, unrecognised Host: %s\n", hostHdr.c_str());
     server.send(403, "text/plain", "unrecognised Host");
+    return false;
+  }
+  // Fetch metadata next (review S5). The Origin test below only runs when an
+  // Origin is sent, and a browser sends none on a GET -- so an <img> on any
+  // page could drive GET /api/probe from the victim's browser, credentials
+  // attached. Sec-Fetch-Site is browser-set and covers every method.
+  const String sfs = server.header("Sec-Fetch-Site");
+  if (!webFetchAllowed(sfs.c_str(), server.header("Sec-Fetch-Mode").c_str(),
+                       server.header("Sec-Fetch-Dest").c_str(),
+                       server.method() == HTTP_GET)) {
+    Serial.printf("[web] rejected, Sec-Fetch-Site: %s\n", sfs.c_str());
+    server.send(403, "text/plain", "cross-site request rejected");
     return false;
   }
   // Cross-site guard: browsers auto-attach Basic credentials, so a malicious
@@ -110,8 +164,33 @@ static bool authed() {
     }
   }
   if (!g_set.panelPass.length()) return true;
-  if (server.authenticate("admin", g_set.panelPass.c_str())) return true;
-  server.requestAuthentication();
+  return checkPassword();
+}
+
+static bool passwordSet() { return g_set.panelPass.length() > 0; }
+
+// S1: with no Web & API password, the routes that change what the device runs,
+// where it connects or who can log in are refused outright -- before any side
+// effect -- and the panel shows a banner until a password is set there. The
+// policy itself is logic/web_policy.cpp so it can be tested on the host.
+static const char kNoPassMsg[] =
+    "Refused: no Web & API password is set, so this console cannot change "
+    "firmware, Wi-Fi, network, MQTT or the password. Set a password on the "
+    "panel (Settings > Web & API password), then retry.";
+
+// S13: every guarded response -- 401 and 403 included, since they are sent
+// from in here -- carries the framing, sniffing and referrer headers.
+static void sendSecurityHeaders() {
+  for (size_t i = 0; i < kWebSecurityHeaderCount; i++)
+    server.sendHeader(kWebSecurityHeaders[i].name, kWebSecurityHeaders[i].value);
+}
+
+static bool guard(WebRoute r) {
+  sendSecurityHeaders();
+  if (!authed()) return false;
+  if (webRoutePolicy(r, passwordSet()) == WEB_ALLOW) return true;
+  Serial.printf("[web] refused without a password: %s\n", server.uri().c_str());
+  server.send(403, "text/plain", kNoPassMsg);
   return false;
 }
 
@@ -140,15 +219,9 @@ static String htmlEscape(const String& s) {
 
 // "mqtt://user:pass@host:port" -> "mqtt://host:port" (never leak credentials).
 static String mqttUriRedacted(const String& uri) {
-  int sep = uri.indexOf("://");
-  if (sep < 0) return uri;
-  int at = uri.lastIndexOf('@');
-  if (at <= sep) return uri;
-  return uri.substring(0, sep + 3) + uri.substring(at + 1);
-}
-
-static bool argBool(const String& v) {
-  return v == "1" || v == "true" || v == "on";
+  char out[AR_URL_MAX + 1];
+  mqttUriRedact(uri.c_str(), out, sizeof(out));
+  return String(out);
 }
 
 static bool rangeStepValid(int km) {
@@ -205,7 +278,7 @@ static void webReboot(const String& msg) {
 // ============================================================
 //  Root page — v6 look (dark #0b0f15, cyan buttons) + v7 sections
 // ============================================================
-static void htmlAppendHead(String& h) {
+static void htmlAppendHead(String& h, const char* nonce) {
   // System font stacks only — the device may have no internet, so web fonts
   // are not an option. Palette mirrors the panel tokens (theme.h).
   h += F("<!doctype html><html lang=en><head><meta charset=utf-8>" AR_FAVICON
@@ -215,7 +288,10 @@ static void htmlAppendHead(String& h) {
          // likeliest moment anyone opens this is standing in front of the
          // panel with a phone, wondering why it says CLOUD.
          "<meta name=viewport content='width=device-width,initial-scale=1'>"
-         "<title>AirRadar</title><style>"
+         "<title>AirRadar</title><style nonce=");
+  h += nonce;
+  h += F(">"
+         ".hid{display:none!important}"
          "*{box-sizing:border-box}"
          "body{font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;"
          "background:#05080d;color:#eef1f4;margin:0;padding:22px 20px 56px}"
@@ -358,10 +434,9 @@ static void htmlAppendLive(String& h) {
          "<th>route</th><th>alt</th><th>dist</th><th>sqk</th></tr></thead>"
          "<tbody id=tb><tr><td colspan=7 class=n>loading&hellip;</td></tr></tbody></table></div></div>"
          "<div class=b><p class=t>Panel mirror</p>"
-         "<img class=mir id=mir alt='live panel' style=display:none>"
+         "<img class='mir hid' id=mir alt='live panel'>"
          "<p class=n id=mirh>Not loaded. The panel is only mirrored on demand.</p>"
-         "<button type=button onclick=\"var m=$('mir');m.style.display='block';"
-         "$('mirh').style.display='none';m.src='/screen.bmp?t='+Date.now()\">Refresh</button>"
+         "<button type=button id=mirb>Refresh</button>"
          "<p class=n>Manual only &mdash; 1.1&nbsp;MB and it blocks the panel for ~2&nbsp;s.</p>"
          "</div></div>");
 }
@@ -401,8 +476,8 @@ static void htmlAppendSettings(String& h) {
 static void htmlAppendNetwork(String& h, const String& pIp, const String& pGw,
                               const String& pMk, const String& pDn) {
   h += F("<div class=b><p class=t>Network</p>"
-         "<form method=post action=/net onsubmit='return confirm(\"Apply network settings? "
-         "The device reboots if the DHCP/static mode changes.\")'>"
+         "<form method=post action=/net data-confirm='Apply network settings? "
+         "The device reboots if the DHCP/static mode changes.'>"
          "<label>Mode</label><select name=mode><option value=dhcp");
   if (!g_set.netStatic) h += F(" selected");
   h += F(">DHCP</option><option value=static");
@@ -416,8 +491,8 @@ static void htmlAppendNetwork(String& h, const String& pIp, const String& pGw,
   h += F("'><label>DNS (blank = gateway)</label><input name=ndns value='");
   h += htmlEscape(pDn);
   h += F("'><button type=submit>Save network</button></form>"
-         "<form method=post action=/wifi onsubmit='return confirm(\"Reboot and join this "
-         "network? If the password is wrong you must re-enter it on the panel.\")'>"
+         "<form method=post action=/wifi data-confirm='Reboot and join this "
+         "network? If the password is wrong you must re-enter it on the panel.'>"
          "<label>Wi-Fi SSID</label><input name=ssid value='");
   h += htmlEscape(g_set.wifiSsid);
   h += F("'><label>Wi-Fi password (blank = keep current)</label>"
@@ -434,9 +509,7 @@ static void htmlAppendIntegrations(String& h) {
          "<label>MQTT URI (blank = keep, - = clear)</label><input name=mqtturi placeholder='");
   if (g_set.mqttUri.length()) h += htmlEscape(mqttUriRedacted(g_set.mqttUri));
   else h += F("mqtt://user:pass@host:1883");
-  h += F("'><label>Time zone</label><select name=tzsel id=tzsel "
-         "onchange=\"document.getElementById('tzc').style.display="
-         "this.value=='custom'?'block':'none'\">");
+  h += F("'><label>Time zone</label><select name=tzsel id=tzsel>");
   const int tzi = tzIndexOf(g_set.tz.c_str());
   for (int i = 0; i < kTimezoneCount; i++) {
     h += F("<option value=");
@@ -449,26 +522,26 @@ static void htmlAppendIntegrations(String& h) {
   h += F("<option value=custom");
   if (tzi < 0) h += F(" selected");
   h += F(">Custom POSIX TZ&hellip;</option></select>"
-         "<div id=tzc style='display:");
-  h += (tzi < 0) ? F("block") : F("none");
-  h += F("'><label>Custom POSIX TZ</label><input name=tz value='");
+         "<div id=tzc");
+  if (tzi >= 0) h += F(" class=hid");
+  h += F("><label>Custom POSIX TZ</label><input name=tz value='");
   h += htmlEscape(g_set.tz);
   h += F("'></div>"
          "<label>Web &amp; API password &mdash; username \"admin\" "
-         "(blank = keep, - = clear)</label>"
+         "(" AR_STR(AR_PPASS_MIN) "-" AR_STR(AR_PPASS_MAX) " characters; blank = keep, - = clear)</label>"
          "<input type=password name=ppass autocomplete=off>"
          "<button type=submit>Save</button></form>"
          "<form method=post action=/update enctype='multipart/form-data' "
-         "onsubmit='return confirm(\"Flash this firmware and reboot?\")'>"
-         "<label>Firmware &mdash; running " AR_VERSION "</label>"
+         "data-confirm='Flash this firmware and reboot?'>"
+         "<label>Firmware &mdash; running " AR_VERSION " (signed release .bin only)</label>"
          "<input type=file name=fw accept='.bin'>"
          "<button class=w type=submit>Upload &amp; flash</button></form></div></div>");
 }
 
-static void htmlAppendFooter(String& h) {
+static void htmlAppendFooter(String& h, const char* nonce) {
   h += F("<div class='g'><div class='b dz'><p class=t>&#9888; Danger zone</p>"
-         "<form method=post action=/forget onsubmit='return confirm(\"Forget Wi-Fi? The device "
-         "reboots and can then only be re-provisioned at the physical touchscreen.\")'>"
+         "<form method=post action=/forget data-confirm='Forget Wi-Fi? The device "
+         "reboots and can then only be re-provisioned at the physical touchscreen.'>"
          "<span class=n>Clears the stored network. The device reboots and can only be "
          "re-provisioned at the panel.</span><br>"
          "<button class=d>Forget Wi-Fi</button></form></div></div>"
@@ -482,12 +555,19 @@ static void htmlAppendFooter(String& h) {
   // pool. Hidden tabs stop polling entirely.
   // Constants the table needs, emitted from firmware truth rather than
   // restated in JS: the flight-level transition and the unit conversion.
-  h += F("<script>var FLT=" AR_STR(AR_FL_TRANSITION_FT) ",DK=");
+  // S13: the script runs only because it carries this response's nonce, and
+  // the markup has no inline handlers or style attributes left -- the CSP
+  // blocks those along with anything injected. Wiring lives in here instead.
+  h += F("<script nonce=");
+  h += nonce;
+  h += F(">var FLT=" AR_STR(AR_FL_TRANSITION_FT) ",DK=");
   h += unitsImperial() ? F("0.621371") : F("1");
   h += F(",DU='");
   h += unitsDistLabel();
   h += F("';");
   h += F("var $=function(i){return document.getElementById(i)};"
+         "function E(s){return String(s==null?'':s).replace(/[&<>\"']/g,"
+         "function(c){return '&#'+c.charCodeAt(0)+';'})}"
          "function P(t){var m={};t.split('\\n').forEach(function(l){"
          "if(l&&l[0]!='#'){var i=l.indexOf(' ');if(i>0)m[l.slice(0,i)]=+l.slice(i+1)}});return m}"
          "function U(s){var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),"
@@ -522,19 +602,28 @@ static void htmlAppendFooter(String& h) {
          // FL_TRANSITION_FT, and a hard-coded ' km' regardless of the units
          // setting, so an imperial owner read miles on the panel and
          // kilometres in the browser.
+         // A2 (review S3). Every value below came from the feeder, adsbdb or
+         // the route cache, and the table is built as HTML -- so an operator
+         // name of <svg onload=...> ran script in the owner's authenticated
+         // console, one fetch from /update. E() escapes all five HTML
+         // metacharacters for text AND for the quoted attributes, and is
+         // applied to every field, numbers included: the JSON is the
+         // device's, but its strings are not. (The class attribute was also
+         // unquoted, so emergency rows lost their click handler.)
          "else for(var i=0;i<f.length;i++){var a=f[i];"
          "var em=/^(7500|7600|7700)$/.test(a.squawk||'');"
-         "b+='<tr'+(em?' class=em rw':' class=rw')+' data-h=\"'+a.hex+'\"><td>'+"
-         "((a.flight||'').trim()||a.hex)+"
-         "'</td><td>'+(a.type||'')+'</td><td class=op title=\"'+(a.op||'')+'\">'+"
-         "(a.op||'')+'</td><td>'+((a.origin&&a.dest)?a.origin+'&rarr;'+a.dest:"
-         "'<span class=n>&mdash;</span>')+'</td><td>'+(a.alt_ft>=FLT?'FL'+Math.round(a.alt_ft/100):"
-         "(a.alt_ft>=0?a.alt_ft+' ft':'&mdash;'))+'</td><td>'+D(a.dist_km)+"
-         "'</td><td>'+(em?'<b>! '+a.squawk+'</b>':(a.squawk||'&mdash;'))+'</td></tr>'}"
+         "b+='<tr class=\"'+(em?'em rw':'rw')+'\" data-h=\"'+E(a.hex)+'\"><td>'+"
+         "E((a.flight||'').trim()||a.hex)+"
+         "'</td><td>'+E(a.type)+'</td><td class=op title=\"'+E(a.op)+'\">'+"
+         "E(a.op)+'</td><td>'+((a.origin&&a.dest)?E(a.origin)+'&rarr;'+E(a.dest):"
+         "'<span class=n>&mdash;</span>')+'</td><td>'+(a.alt_ft>=FLT?'FL'+E(Math.round(a.alt_ft/100)):"
+         "(a.alt_ft>=0?E(a.alt_ft)+' ft':'&mdash;'))+'</td><td>'+E(D(a.dist_km))+"
+         "'</td><td>'+(em?'<b>! '+E(a.squawk)+'</b>':(E(a.squawk)||'&mdash;'))+'</td></tr>'}"
          "$('tb').innerHTML=b;"
          "var rs=document.querySelectorAll('#tb tr.rw');"
          "for(var j=0;j<rs.length;j++){rs[j].onclick=function(){"
-         "fetch('/api/select?hex='+this.getAttribute('data-h'),{method:'POST'})}}"
+         "fetch('/api/select?hex='+encodeURIComponent(this.getAttribute('data-h')),"
+         "{method:'POST'})}}"
          "}).catch(function(){})}"
          // Pair every label with the control it labels. Done in script rather
          // than by hand-writing for=/id= on nineteen pairs: it is fewer bytes
@@ -545,6 +634,14 @@ static void htmlAppendFooter(String& h) {
          "if(nx&&(nx.tagName=='INPUT'||nx.tagName=='SELECT')){"
          "if(!nx.id)nx.id='f'+(++lk);lb[q].htmlFor=nx.id;}}"
          "$('host').textContent=location.host;"
+         "var mb=$('mirb');if(mb)mb.onclick=function(){var m=$('mir');"
+         "m.classList.remove('hid');$('mirh').classList.add('hid');"
+         "m.src='/screen.bmp?t='+Date.now()};"
+         "var cf=document.querySelectorAll('form[data-confirm]');"
+         "for(var w=0;w<cf.length;w++)cf[w].addEventListener('submit',function(e){"
+         "if(!confirm(this.getAttribute('data-confirm')))e.preventDefault()});"
+         "var ts=$('tzsel');if(ts)ts.onchange=function(){"
+         "$('tzc').classList.toggle('hid',this.value!='custom')};"
          "var t1,t2;function GO(){M();T();t1=setInterval(M,10000);t2=setInterval(T,15000)}"
          "function STOP(){clearInterval(t1);clearInterval(t2)}"
          "document.addEventListener('visibilitychange',function(){"
@@ -553,7 +650,7 @@ static void htmlAppendFooter(String& h) {
 }
 
 static void handleRoot() {
-  if (!authed()) return;
+  if (!guard(WR_ROOT)) return;
   String pIp = g_set.netIp, pGw = g_set.netGw, pMk = g_set.netMask, pDn = g_set.netDns;
   if (!g_set.netStatic && WiFi.status() == WL_CONNECTED) {
     pIp = WiFi.localIP().toString();
@@ -561,15 +658,25 @@ static void handleRoot() {
     pMk = WiFi.subnetMask().toString();
     pDn = WiFi.dnsIP().toString();
   }
+  // S13: a fresh nonce per response, from the hardware RNG.
+  uint8_t rnd[WEB_NONCE_BYTES];
+  esp_fill_random(rnd, sizeof(rnd));
+  char nonce[WEB_NONCE_LEN + 1], csp[320];
+  if (!webNonceHex(rnd, sizeof(rnd), nonce, sizeof(nonce)) ||
+      !webConsoleCsp(nonce, csp, sizeof(csp))) {
+    server.send(500, "text/plain", "could not build the page's security policy");
+    return;
+  }
+  server.sendHeader("Content-Security-Policy", csp);
   String h;
   h.reserve(kRootPageReserve);
-  htmlAppendHead(h);
+  htmlAppendHead(h, nonce);
   htmlAppendStatus(h);
   htmlAppendLive(h);
   htmlAppendSettings(h);
   htmlAppendNetwork(h, pIp, pGw, pMk, pDn);
   htmlAppendIntegrations(h);
-  htmlAppendFooter(h);
+  htmlAppendFooter(h, nonce);
   server.send(200, "text/html", h);
 }
 
@@ -581,44 +688,22 @@ static void handleRoot() {
 // 0.0 passes a -90..90 range check -- so "12,34" with a comma silently moved
 // home to 0N 0E in the Gulf of Guinea, wiped the tracks, refetched the map and
 // redirected with no error and no confirmation. Reject rather than ignore, and
-// check the STRING before trusting the conversion.
-static bool numericArg(const char* name, double& out) {
-  String v = server.arg(name);
-  v.trim();
-  if (!v.length()) return false;
-  // The WHOLE string, not just its first character. Checking only the head
-  // let "12,34" through: toDouble() parses 12, stops at the comma and returns
-  // a perfectly in-range 12.0, so the guard passed and the radar moved
-  // without a word. That is the same partial-validation mistake the
-  // original bug was, one character further along.
-  size_t i = 0;
-  if (v[i] == '-' || v[i] == '+') i++;
-  int digits = 0, dots = 0;
-  for (; i < v.length(); i++) {
-    const char c = v[i];
-    if (c >= '0' && c <= '9') { digits++; continue; }
-    if (c == '.' && dots == 0) { dots++; continue; }
-    return false;                       // anything else at all
-  }
-  if (!digits) return false;
-  out = v.toDouble();
-  return true;
-}
-
+// check the STRING before trusting the conversion. The check itself lives in
+// logic/validate.cpp so /api/config cannot drift from it again (review C5).
 static void handleSave() {
-  if (!authed()) return;
+  if (!guard(WR_SAVE)) return;
   double lat = g_set.homeLat, lon = g_set.homeLon;
   bool locCh = false;
 
   if (server.hasArg("lat")) {
-    if (!numericArg("lat", lat) || lat < -90 || lat > 90) {
+    if (!parseLat(server.arg("lat").c_str(), &lat)) {
       server.send(400, "text/plain", "Latitude must be a number between -90 and 90");
       return;
     }
     locCh |= (lat != g_set.homeLat);
   }
   if (server.hasArg("lon")) {
-    if (!numericArg("lon", lon) || lon < -180 || lon > 180) {
+    if (!parseLon(server.arg("lon").c_str(), &lon)) {
       server.send(400, "text/plain", "Longitude must be a number between -180 and 180");
       return;
     }
@@ -627,10 +712,11 @@ static void handleSave() {
   if (server.hasArg("feed")) {
     String v = server.arg("feed");
     v.trim();
-    if (!v.startsWith("http://") && !v.startsWith("https://")) {
+    if (!httpUrlValid(v.c_str())) {
       // Silently discarding this was worse than rejecting it: the field
       // reverted on reload and the owner concluded Save was broken.
-      server.send(400, "text/plain", "Feeder URL must start with http:// or https://");
+      server.send(400, "text/plain",
+                  "Feeder URL must start with http:// or https:// (max " AR_STR(AR_URL_MAX) " chars)");
       return;
     }
     if (v != g_set.feedUrl) { g_set.feedUrl = v; g_prefs.putString("feed", v); locCh = true; }
@@ -658,11 +744,16 @@ static void handleSave() {
 }
 
 static void handleWifi() {
-  if (!authed()) return;
+  if (!guard(WR_WIFI)) return;
   String s = server.arg("ssid");
   s.trim();
-  if (!s.length()) {
-    server.send(400, "text/plain", "SSID required");
+  const String pw = server.arg("pass");
+  // C13: both checked before either is stored (an SSID is 1-32 bytes, a WPA
+  // passphrase at most 63), so a bad submission changes nothing.
+  if (!wifiSsidValid(s.c_str()) || !wifiPassValid(pw.c_str())) {
+    server.send(400, "text/plain",
+                "SSID must be 1-" AR_STR(AR_SSID_MAX) " characters and the password at most "
+                AR_STR(AR_WIFI_PASS_MAX) " - nothing was changed.");
     return;
   }
   g_set.wifiSsid = s;
@@ -672,7 +763,6 @@ static void handleWifi() {
   // secret must never be echoed into HTML), so writing it unconditionally meant
   // "fix a typo in the SSID and save" erased the password and rebooted into a
   // device that could only be re-provisioned at the physical touchscreen.
-  String pw = server.arg("pass");
   if (pw.length()) {
     g_set.wifiPass = pw;
     g_prefs.putString("pass", g_set.wifiPass);
@@ -682,7 +772,7 @@ static void handleWifi() {
 }
 
 static void handleNet() {
-  if (!authed()) return;
+  if (!guard(WR_NET)) return;
   if (server.arg("mode") != "static") {
     bool was = g_set.netStatic;
     g_set.netStatic = false;
@@ -697,11 +787,14 @@ static void handleNet() {
   String vip = server.arg("nip"), vgw = server.arg("ngw");
   String vmk = server.arg("nmask"), vdn = server.arg("ndns");
   vip.trim(); vgw.trim(); vmk.trim(); vdn.trim();
-  IPAddress ip, gw, mk, dn;
-  bool ok = ip.fromString(vip) && gw.fromString(vgw) && mk.fromString(vmk);
-  if (ok && vdn.length()) ok = dn.fromString(vdn);
-  if (!ok) {
-    server.send(400, "text/plain", "Invalid address - go back and check the fields.");
+  // C13: the whole policy, not just "it parses" -- 0.0.0.0 parsed, was
+  // stored, and rebooted the panel off the network.
+  const StaticIpResult ipr =
+      staticIpFormCheck(vip.c_str(), vgw.c_str(), vmk.c_str(), vdn.c_str());
+  if (ipr != STATIC_IP_OK) {
+    server.send(400, "text/plain",
+                String(F("Invalid network settings - nothing was changed: ")) +
+                    staticIpResultText(ipr));
     return;
   }
   g_set.netStatic = true;
@@ -715,7 +808,7 @@ static void handleNet() {
 }
 
 static void handleForget() {
-  if (!authed()) return;
+  if (!guard(WR_FORGET)) return;
   server.send(200, "text/plain", "Forgetting WiFi, rebooting...");
   g_prefs.remove("ssid");
   g_prefs.remove("pass");
@@ -724,11 +817,21 @@ static void handleForget() {
 }
 
 static void handleIntegrations() {
-  if (!authed()) return;
+  if (!guard(WR_INTEGRATIONS)) return;
   String uri = server.arg("mqtturi");
   uri.trim();
-  if (uri.length() && uri != "-" && !uri.startsWith("mqtt://")) {
-    server.send(400, "text/plain", "MQTT URI must start with mqtt://");
+  const MqttUriAction mqAct = mqttUriDecide(g_set.mqttUri.c_str(), uri.c_str());
+  if (mqAct == MQTT_URI_INVALID) {
+    server.send(400, "text/plain", "MQTT URI must start with mqtt:// (max " AR_STR(AR_URL_MAX) " chars)");
+    return;
+  }
+  // S12: validated with everything else, before anything is applied.
+  const String pp = server.arg("ppass");
+  const PanelPassAction ppAct = panelPassDecideWeb(pp.c_str());
+  if (ppAct == PPASS_INVALID) {
+    server.send(400, "text/plain",
+                "Password must be " AR_STR(AR_PPASS_MIN) "-" AR_STR(AR_PPASS_MAX)
+                " printable characters - nothing was changed.");
     return;
   }
   String tz = server.arg("tz");
@@ -738,20 +841,21 @@ static void handleIntegrations() {
     return;
   }
   g_set.mqttEn = server.hasArg("mqtten");
-  if (uri == "-") g_set.mqttUri = "";          // "-" clears
-  else if (uri.length()) g_set.mqttUri = uri;  // blank keeps (never echoed back)
+  // Blank and the redacted echo keep, "-" clears (never echoed back).
+  if (mqAct == MQTT_URI_CLEAR) g_set.mqttUri = "";
+  else if (mqAct == MQTT_URI_SET) g_set.mqttUri = uri;
   // The dropdown wins unless it says "custom", in which case the free-text
   // field does. Neither may clear the zone: an empty submission keeps what is
   // stored, the same guard the Wi-Fi password field needs (rule 14).
   if (server.hasArg("tzsel") && server.arg("tzsel") != "custom") {
-    const int i = server.arg("tzsel").toInt();
-    if (i >= 0 && i < kTimezoneCount) g_set.tz = kTimezones[i].posix;
+    long i = -1;
+    if (parseStrictInt(server.arg("tzsel").c_str(), &i) && i >= 0 && i < kTimezoneCount)
+      g_set.tz = kTimezones[i].posix;
   } else if (tz.length()) {
     g_set.tz = tz;
   }
-  String pp = server.arg("ppass");
-  if (pp == "-") g_set.panelPass = "";         // "-" clears
-  else if (pp.length()) g_set.panelPass = pp;  // blank keeps
+  if (ppAct == PPASS_CLEAR) g_set.panelPass = "";        // "-" clears
+  else if (ppAct == PPASS_SET) g_set.panelPass = pp;     // blank keeps
   settingsSaveNetworkExtras();
   mqttRestart();
   configTzTime(g_set.tz.c_str(), kNtpServer1, kNtpServer2);
@@ -781,7 +885,7 @@ static void jsonFillFlight(JsonObject o, const Track& t) {
 }
 
 static void handleApiState() {
-  if (!authed()) return;
+  if (!guard(WR_API_STATE)) return;
   DynamicJsonDocument doc(kStateDocBytes);
   doc["version"] = AR_VERSION;
   doc["uptime_s"] = (uint32_t)(millis() / 1000UL);
@@ -830,7 +934,7 @@ static void handleApiState() {
 }
 
 static void handleApiConfigGet() {
-  if (!authed()) return;
+  if (!guard(WR_API_CONFIG_GET)) return;
   DynamicJsonDocument doc(kCfgDocBytes);
   doc["version"] = AR_VERSION;
   doc["ssid"] = g_set.wifiSsid;                  // pass intentionally omitted
@@ -868,40 +972,53 @@ static void handleApiConfigGet() {
 }
 
 // Validate every present arg BEFORE applying anything (no partial updates).
+// Every field goes through logic/validate.cpp, the same whole-string checks
+// /save uses: toDouble() and toInt() accepted "12,34" as 12 and "abc" as 0,
+// which moved the radar to 0,0 or silently switched a filter off (review C5).
+static const char* const kCfgBoolArgs[] = {"lbl", "wxen", "units", "clk24", "issen",
+                                           "logoen", "mapen", "mqtten"};
+
+static bool argInt(const char* name, long* out) {
+  return parseStrictInt(server.arg(name).c_str(), out);
+}
+
 static bool apiCfgValidate(String& err) {
-  if (server.hasArg("lat")) {
-    double v = server.arg("lat").toDouble();
-    if (isnan(v) || v < -90 || v > 90) { err = "lat out of range"; return false; }
+  double d;
+  long n;
+  if (server.hasArg("lat") && !parseLat(server.arg("lat").c_str(), &d)) {
+    err = "lat must be a number between -90 and 90"; return false;
   }
-  if (server.hasArg("lon")) {
-    double v = server.arg("lon").toDouble();
-    if (isnan(v) || v < -180 || v > 180) { err = "lon out of range"; return false; }
+  if (server.hasArg("lon") && !parseLon(server.arg("lon").c_str(), &d)) {
+    err = "lon must be a number between -180 and 180"; return false;
   }
   if (server.hasArg("feed")) {
     String v = server.arg("feed"); v.trim();
-    if (!v.startsWith("http://") && !v.startsWith("https://")) {
-      err = "feed must start with http(s)://"; return false;
+    if (!httpUrlValid(v.c_str())) {
+      err = "feed must be an http(s):// URL of at most " AR_STR(AR_URL_MAX) " chars"; return false;
     }
   }
-  if (server.hasArg("rng") && !rangeStepValid(server.arg("rng").toInt())) {
+  if (server.hasArg("rng") && (!argInt("rng", &n) || !rangeStepValid((int)n))) {
     err = "rng not a valid step"; return false;
   }
   if (server.hasArg("tz")) {
     String v = server.arg("tz"); v.trim();
     if (!v.length() || v.length() >= kTzMaxLen) { err = "tz invalid"; return false; }
   }
-  if (server.hasArg("mqtturi")) {
-    String v = server.arg("mqtturi"); v.trim();
-    if (v.length() && !v.startsWith("mqtt://")) {
-      err = "mqtturi must start with mqtt://"; return false;
+  if (server.hasArg("mqtturi") &&
+      mqttUriDecide(g_set.mqttUri.c_str(), server.arg("mqtturi").c_str()) == MQTT_URI_INVALID) {
+    err = "mqtturi must be mqtt://... of at most " AR_STR(AR_URL_MAX) " chars"; return false;
+  }
+  for (const char* k : kCfgBoolArgs) {
+    if (server.hasArg(k) && parseStrictBool(server.arg(k).c_str()) < 0) {
+      err = String(k) + " must be 1/0, true/false or on/off"; return false;
     }
   }
-  if (server.hasArg("fcls")) {
-    int v = server.arg("fcls").toInt();
-    if (v < 1 || v > AR_FILT_CLS_ALL) { err = "fcls out of range"; return false; }
+  if (server.hasArg("fcls") && (!argInt("fcls", &n) || n < 1 || n > AR_FILT_CLS_ALL)) {
+    err = "fcls out of range"; return false;
   }
-  int lo = server.hasArg("faltlo") ? server.arg("faltlo").toInt() : g_set.filtAltLo;
-  int hi = server.hasArg("falthi") ? server.arg("falthi").toInt() : g_set.filtAltHi;
+  long lo = g_set.filtAltLo, hi = g_set.filtAltHi;
+  if (server.hasArg("faltlo") && !argInt("faltlo", &lo)) { err = "faltlo not a number"; return false; }
+  if (server.hasArg("falthi") && !argInt("falthi", &hi)) { err = "falthi not a number"; return false; }
   if (lo < 0 || lo > kAltFilterMaxFt || hi < 0 || hi > kAltFilterMaxFt) {
     err = "alt filter out of range"; return false;
   }
@@ -912,40 +1029,49 @@ static bool apiCfgValidate(String& err) {
   return true;
 }
 
+// Only ever called after apiCfgValidate() passed, so every parse succeeds.
+static bool argBoolV(const char* name) { return parseStrictBool(server.arg(name).c_str()) == 1; }
+static long argIntV(const char* name) { long v = 0; argInt(name, &v); return v; }
+
 // Apply pre-validated args, persist via settingsSave* and fire side-effect kicks.
 static void apiCfgApply() {
   bool loc = false, disp = false, filt = false, extras = false;
   bool feedCh = false, mqttCh = false, tzCh = false;
-  if (server.hasArg("lat")) { g_set.homeLat = server.arg("lat").toDouble(); loc = true; }
-  if (server.hasArg("lon")) { g_set.homeLon = server.arg("lon").toDouble(); loc = true; }
-  if (server.hasArg("rng")) { g_set.rangeKm = server.arg("rng").toInt(); loc = true; }
+  if (server.hasArg("lat")) { parseLat(server.arg("lat").c_str(), &g_set.homeLat); loc = true; }
+  if (server.hasArg("lon")) { parseLon(server.arg("lon").c_str(), &g_set.homeLon); loc = true; }
+  if (server.hasArg("rng")) { g_set.rangeKm = (int)argIntV("rng"); loc = true; }
   if (server.hasArg("feed")) {
     String v = server.arg("feed"); v.trim();
     g_set.feedUrl = v;
     g_prefs.putString("feed", g_set.feedUrl);
     feedCh = true;
   }
-  if (server.hasArg("lbl"))    { g_set.showLabels = argBool(server.arg("lbl"));  disp = true; }
-  if (server.hasArg("wxen"))   { g_set.wxEn   = argBool(server.arg("wxen"));   disp = true; }
+  if (server.hasArg("lbl"))    { g_set.showLabels = argBoolV("lbl");  disp = true; }
+  if (server.hasArg("wxen"))   { g_set.wxEn   = argBoolV("wxen");   disp = true; }
   // Display unit only — wx.temp_c in /api/state stays Celsius regardless.
-  if (server.hasArg("units"))  { g_set.units  = argBool(server.arg("units")) ? AR_UNITS_IMPERIAL
-                                                                            : AR_UNITS_METRIC; disp = true; }
-  if (server.hasArg("clk24"))  { g_set.clock24 = argBool(server.arg("clk24")); disp = true; }
-  if (server.hasArg("issen"))  { g_set.issEn  = argBool(server.arg("issen"));  disp = true; }
-  if (server.hasArg("logoen")) { g_set.logoEn = argBool(server.arg("logoen")); disp = true; }
-  if (server.hasArg("mapen"))  { g_set.mapEn  = argBool(server.arg("mapen"));  disp = true; }
+  if (server.hasArg("units"))  { g_set.units  = argBoolV("units") ? AR_UNITS_IMPERIAL
+                                                                  : AR_UNITS_METRIC; disp = true; }
+  if (server.hasArg("clk24"))  { g_set.clock24 = argBoolV("clk24"); disp = true; }
+  if (server.hasArg("issen"))  { g_set.issEn  = argBoolV("issen");  disp = true; }
+  if (server.hasArg("logoen")) { g_set.logoEn = argBoolV("logoen"); disp = true; }
+  if (server.hasArg("mapen"))  { g_set.mapEn  = argBoolV("mapen");  disp = true; }
   if (server.hasArg("tz")) {
     String v = server.arg("tz"); v.trim();
     g_set.tz = v; extras = true; tzCh = true;
   }
-  if (server.hasArg("mqtten")) { g_set.mqttEn = argBool(server.arg("mqtten")); extras = true; mqttCh = true; }
+  if (server.hasArg("mqtten")) { g_set.mqttEn = argBoolV("mqtten"); extras = true; mqttCh = true; }
   if (server.hasArg("mqtturi")) {
+    // Rule 14 through the API door: blank and the redacted echo GET served
+    // both KEEP the stored URI, so a read-modify-write client no longer
+    // erases the broker credentials. "-" clears, as on the form.
     String v = server.arg("mqtturi"); v.trim();
-    g_set.mqttUri = v; extras = true; mqttCh = true;
+    const MqttUriAction act = mqttUriDecide(g_set.mqttUri.c_str(), v.c_str());
+    if (act == MQTT_URI_CLEAR) { g_set.mqttUri = ""; extras = true; mqttCh = true; }
+    else if (act == MQTT_URI_SET) { g_set.mqttUri = v; extras = true; mqttCh = true; }
   }
-  if (server.hasArg("fcls"))   { g_set.filtCls = (uint8_t)server.arg("fcls").toInt(); filt = true; }
-  if (server.hasArg("faltlo")) { g_set.filtAltLo = server.arg("faltlo").toInt(); filt = true; }
-  if (server.hasArg("falthi")) { g_set.filtAltHi = server.arg("falthi").toInt(); filt = true; }
+  if (server.hasArg("fcls"))   { g_set.filtCls = (uint8_t)argIntV("fcls"); filt = true; }
+  if (server.hasArg("faltlo")) { g_set.filtAltLo = (int)argIntV("faltlo"); filt = true; }
+  if (server.hasArg("falthi")) { g_set.filtAltHi = (int)argIntV("falthi"); filt = true; }
   if (server.hasArg("watch"))  { g_set.watchlist = server.arg("watch"); filt = true; }
   if (loc)    settingsSaveLocation();
   if (disp)   settingsSaveDisplay();
@@ -959,7 +1085,18 @@ static void apiCfgApply() {
 }
 
 static void handleApiConfigPost() {
-  if (!authed()) return;
+  if (!guard(WR_API_CONFIG_POST)) return;
+  // Field by field: the route stays open for the settings /save already
+  // exposes, but nothing that moves the device or its login (S1).
+  for (int i = 0; i < server.args(); i++) {
+    const String k = server.argName(i);
+    if (webFieldPolicy(k.c_str(), passwordSet()) != WEB_ALLOW) {
+      server.send(403, "application/json",
+                  String(F("{\"ok\":false,\"err\":\"")) + k +
+                  F(" needs a Web & API password; set one on the panel\"}"));
+      return;
+    }
+  }
   String err;
   if (!apiCfgValidate(err)) {
     Serial.printf("[web] /api/config rejected: %s\n", err.c_str());
@@ -996,7 +1133,7 @@ static void buildBmpHeader(uint8_t* h, uint32_t imgBytes) {
 }
 
 static void handleScreenBmp() {
-  if (!authed()) return;
+  if (!guard(WR_SCREEN)) return;
   const uint32_t imgBytes = (uint32_t)kBmpRowBytes * SCR_H;
   uint8_t hdr[kBmpHeaderBytes];
   buildBmpHeader(hdr, imgBytes);
@@ -1021,24 +1158,36 @@ static void handleScreenBmp() {
       rowbuf[x * 3 + 1] = (uint8_t)((g6 << 2) | (g6 >> 4));
       rowbuf[x * 3 + 2] = (uint8_t)((r5 << 3) | (r5 >> 2));
     }
-    c.write(rowbuf, kBmpRowBytes);
+    // A client that stops reading must not hold loop() for 480 rows of the
+    // socket's write timeout (review C14): a short write ends the stream.
+    if (c.write(rowbuf, kBmpRowBytes) != (size_t)kBmpRowBytes) {
+      Serial.println("[web] screen.bmp client stalled - aborting");
+      return;
+    }
   }
 }
 
 // ============================================================
 //  /metrics — Prometheus text exposition
 // ============================================================
-// GET /api/probe?url=http://x/y — the device fetches the URL itself and
+// POST /api/probe with url=http://x/y — the device fetches the URL itself and
 // reports what IT saw. Settles "is it my firewall or the firmware?" forever.
 // Plain-HTTP only (LAN diagnostics); blocking (~4s max) is fine for a manual
 // support call. Auth-guarded like everything else.
+//
+// POST only (review S5): as a GET it could be fired by an <img> tag on any
+// page, with no Origin for authed() to check, turning the panel into a blind
+// SSRF and port-scan oracle for networks the attacker cannot reach. With
+// curl (it prompts for the password):
+//   curl -u admin --data-urlencode url=http://feeder:8080/data/aircraft.json
+//        http://airradar.local/api/probe
 // D3 (part). The console showed a live traffic table and clicking a row did
 // nothing, while the device already tracks g_selHex. This is the one thing a
 // mouse can do that tapping a 26 px glyph never will, and it is ten lines.
 // Runs in loop context (WebServer::handleClient is called from webLoop), so
 // touching g_selHex and the UI directly is within the threading contract.
 static void handleApiSelect() {
-  if (!authed()) return;
+  if (!guard(WR_API_SELECT)) return;
   String hex = server.arg("hex");
   hex.trim();
   hex.toLowerCase();
@@ -1059,8 +1208,14 @@ static void handleApiSelect() {
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
+static void handleApiProbeGet() {
+  if (!guard(WR_API_PROBE)) return;
+  server.sendHeader("Allow", "POST");
+  server.send(405, "text/plain", "POST url=http://... to /api/probe");
+}
+
 static void handleApiProbe() {
-  if (!authed()) return;
+  if (!guard(WR_API_PROBE)) return;
   String url = server.arg("url");
   url.trim();
   if (!url.startsWith("http://")) {
@@ -1088,7 +1243,7 @@ static void handleApiProbe() {
 }
 
 static void handleMetrics() {
-  if (!authed()) return;
+  if (!guard(WR_METRICS)) return;
   String s;
   s.reserve(896);
   char l[96];
@@ -1182,34 +1337,64 @@ static void handleMetrics() {
 }
 
 // ============================================================
-//  /update — OTA firmware upload (Update.h, app slot)
+//  /update — signed OTA firmware upload (svc/ota.cpp, app slot)
 // ============================================================
+// Which request began the update. handleUpdateDone must only reboot for an
+// image committed in ITS OWN request: an empty-body POST used to reboot
+// unconditionally (Update.hasError() is false when nothing ever began), and a
+// stale "committed" left by an earlier request whose multipart tail failed to
+// parse must not be picked up by the next one.
+static bool      s_otaBegan = false, s_otaCommitted = false;
+static IPAddress s_otaPeer;
+static uint16_t  s_otaPeerPort = 0;
+
+static bool otaSameRequest() {
+  WiFiClient& c = server.client();
+  return c.remoteIP() == s_otaPeer && c.remotePort() == s_otaPeerPort;
+}
+
 static void handleUpdateUpload() {
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
-    if (!authed()) return;
+    s_otaBegan = s_otaCommitted = false;
+    s_otaPeer = server.client().remoteIP();
+    s_otaPeerPort = server.client().remotePort();
+    // The refusal is sent from INSIDE the multipart parse, then the socket is
+    // closed so the parser stops reading: otherwise an unauthorised client
+    // still streams megabytes through loop() before anyone says no.
+    if (!guard(WR_UPDATE)) { server.client().stop(); return; }
     Serial.printf("[web] OTA start: %s\n", up.filename.c_str());
-    if (!Update.begin(UPDATE_SIZE_UNKNOWN))
-      Serial.printf("[web] OTA begin failed: %s\n", Update.errorString());
+    if (!otaUploadBegin()) return;
+    s_otaBegan = true;
+  } else if (!s_otaBegan || !otaSameRequest()) {
+    return;                       // nothing began in this request: write nothing
   } else if (up.status == UPLOAD_FILE_WRITE) {
-    if (Update.write(up.buf, up.currentSize) != up.currentSize)
-      Serial.printf("[web] OTA write failed: %s\n", Update.errorString());
+    otaUploadWrite(up.buf, up.currentSize);     // a failure is latched; End reports it
   } else if (up.status == UPLOAD_FILE_END) {
-    if (Update.end(true))
+    s_otaCommitted = otaUploadEnd();            // verifies the signature, then commits
+    if (s_otaCommitted)
       Serial.printf("[web] OTA done: %u bytes\n", (unsigned)up.totalSize);
-    else
-      Serial.printf("[web] OTA end failed: %s\n", Update.errorString());
   } else if (up.status == UPLOAD_FILE_ABORTED) {
-    Update.abort();
+    otaUploadAbort();
+    s_otaBegan = false;
     Serial.println("[web] OTA aborted by client");
   }
 }
 
 static void handleUpdateDone() {
-  if (!authed()) return;
-  if (Update.hasError()) {
-    server.send(500, "text/plain",
-                String(F("Update failed: ")) + Update.errorString());
+  if (!guard(WR_UPDATE)) return;
+  const bool mine = otaSameRequest();
+  const bool reboot = mine && webUpdateShouldReboot(s_otaBegan, s_otaCommitted);
+  const bool began = mine && s_otaBegan;
+  s_otaBegan = s_otaCommitted = false;
+  if (!reboot) {
+    if (!began) {
+      server.send(400, "text/plain", "No firmware received - nothing was changed.");
+    } else {
+      server.send(500, "text/plain",
+                  String(F("Update failed, still running " AR_VERSION ": ")) +
+                  otaUploadError());
+    }
     return;
   }
   server.send(200, "text/plain", "OK, rebooting");
@@ -1221,10 +1406,12 @@ static void handleUpdateDone() {
 //  Lifecycle
 // ============================================================
 
+#ifdef AR_DIAG
 // Leak hunt: GET /api/heapwalk?a=1 takes the baseline, ?b=1 takes the second
-// snapshot, and no argument returns the diff with block contents.
+// snapshot, and no argument returns the diff with block contents. Diagnostic
+// builds only: the contents can include freshly saved secrets (review S6).
 static void handleHeapWalk() {
-  if (!authed()) return;
+  if (!guard(WR_HEAPWALK)) return;
   if (server.hasArg("a")) {
     bool ok = heapWalkSnapshotA();
     server.send(200, "text/plain", ok ? "snapshot A taken\n" : "alloc failed\n");
@@ -1237,21 +1424,39 @@ static void handleHeapWalk() {
   }
   server.send(200, "text/plain", heapWalkDiff());
 }
+#endif  // AR_DIAG
 
 
 // Glitch hunt: which loop stage runs long, and what was in flight at the time.
 static void handleStalls() {
-  if (!authed()) return;
+  if (!guard(WR_STALLS)) return;
   server.send(200, "text/plain", stallReport());
 }
 
 static void handleNotFound() {
-  if (!authed()) return;
+  if (!guard(WR_NOT_FOUND)) return;
   server.send(404, "text/plain", "Not found");
+}
+
+// Decided on the peeked head of POST /update, before the multipart parser
+// reads a byte of the body: without it an unauthenticated client could still
+// stream megabytes through loop() before the upload callback said no.
+static int uploadPreAuth(uint32_t ip, const char* auth, size_t len) {
+  if (!passwordSet()) return 403;                       // S1 policy
+  const uint32_t now = millis();
+  if (authThrottleBlocked(&s_authThrottle, ip, now, kAuthLimits, nullptr)) return 429;
+  if (basicAuthMatches(auth, len, "admin", g_set.panelPass.c_str())) {
+    authThrottleSuccess(&s_authThrottle, ip);
+    return 0;
+  }
+  if (len) authThrottleFail(&s_authThrottle, ip, now, kAuthLimits);
+  return 401;
 }
 
 void webBegin() {
   if (s_serverUp) return;
+  authThrottleInit(&s_authThrottle);
+  server.setUploadAuth(uploadPreAuth);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);
   server.on("/wifi", HTTP_POST, handleWifi);
@@ -1263,23 +1468,28 @@ void webBegin() {
   server.on("/api/config", HTTP_POST, handleApiConfigPost);
   server.on("/screen.bmp", HTTP_GET, handleScreenBmp);
   server.on("/metrics", HTTP_GET, handleMetrics);
+#ifdef AR_DIAG
   server.on("/api/heapwalk", HTTP_GET, handleHeapWalk);
+#endif
   server.on("/api/stalls", HTTP_GET, handleStalls);
-  server.on("/api/probe", HTTP_GET, handleApiProbe);
+  server.on("/api/probe", HTTP_POST, handleApiProbe);
+  server.on("/api/probe", HTTP_GET, handleApiProbeGet);
   server.on("/api/select", HTTP_POST, handleApiSelect);
   server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
   server.onNotFound(handleNotFound);
   // WebServer only retains headers we explicitly collect (for the CSRF guard).
-  static const char* kHdrs[] = {"Origin", "Host"};
-  server.collectHeaders(kHdrs, 2);
+  static const char* kHdrs[] = {"Origin", "Host", "Sec-Fetch-Site", "Sec-Fetch-Mode",
+                                "Sec-Fetch-Dest"};
+  server.collectHeaders(kHdrs, sizeof(kHdrs) / sizeof(kHdrs[0]));
   if (MDNS.begin(AR_MDNS_NAME)) MDNS.addService("http", "tcp", 80);
   else Serial.println("[web] mDNS start failed");
   server.begin();
   s_serverUp = true;
   Serial.printf("[web] up at http://%s/ (http://%s.local/)\n",
                 WiFi.localIP().toString().c_str(), AR_MDNS_NAME);
-  if (!g_set.panelPass.length())
-    Serial.println("[web] WARNING: no panel password set - web config + OTA unprotected");
+  if (!passwordSet())
+    Serial.println("[web] no Web & API password: firmware, Wi-Fi, network and MQTT "
+                   "changes are refused until one is set on the panel");
 }
 
 void webLoop() {

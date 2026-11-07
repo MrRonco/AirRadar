@@ -249,3 +249,48 @@
 //  Behaviour switches
 // ============================================================
 #define AR_USE_INTER_FONTS 1    // 0 = fall back to built-in Montserrat everywhere
+
+// --- security review 2026-11 (wp-web) ---
+// Input caps. An SSID is at most 32 octets and a WPA2 passphrase at most 63
+// (802.11); anything longer was stored, the reboot could not join, and the
+// panel needed the touchscreen to recover (review C13/S10).
+#define AR_SSID_MAX          32
+#define AR_WIFI_PASS_MAX     63
+// Web & API password: long enough not to be guessed in the throttle window,
+// short enough for Basic auth's HTTP_MAX_BASIC_AUTH_LEN (256 base64 chars).
+#define AR_PPASS_MIN          8
+#define AR_PPASS_MAX         64
+// Feeder URL and MQTT URI. The feeder job snapshots into a 160-byte buffer
+// (net/feeder.cpp FEED_URL_MAX), so a longer URL was silently truncated.
+#define AR_URL_MAX          159
+// Panel banner shown while no Web & API password is set: above the disc
+// (whose top is SCOPE_CY - SCOPE_R = 28) and between the card columns.
+#define PW_BANNER_Y           4
+#define PW_BANNER_H          20
+#define PW_BANNER_PAD        10
+// Diagnostic endpoints that dump raw memory (/api/heapwalk). OFF in every
+// release: the dump can contain freshly saved secrets (review S6). Define it
+// here, or as -DAR_DIAG in a local build_opt.h, only on a bench unit.
+// #define AR_DIAG 1
+// Request gate in front of WebServer (svc/web_gate.cpp, review S4). A request
+// is parsed only once it has fully arrived; these bound what "fully" may be.
+// The head must fit one TCP segment (lwIP peeks one), and head + body must fit
+// the 5760-byte receive window, or FIONREAD could never show it complete.
+#define AR_WEB_LINE_MAX         1024    // request line
+#define AR_WEB_HEAD_MAX         1436    // = CONFIG_LWIP_TCP_MSS
+#define AR_WEB_HEADERS_MAX        32
+#define AR_WEB_BODY_MAX         4096    // form and API bodies (brief: <= 8 KB)
+#define AR_WEB_UPLOAD_MAX  (3145728 + 8192)   // app slot + multipart framing
+#define AR_WEB_REQ_DEADLINE_MS  2000    // accept -> complete request
+// OTA rollback (svc/ota.cpp, review S7a): a new image is marked valid after
+// one loop pass with Wi-Fi up this long, or after the timeout without Wi-Fi.
+// A reset before that boots the previous image.
+#define AR_OTA_CONFIRM_SETTLE_MS   (15UL * 1000UL)
+#define AR_OTA_CONFIRM_TIMEOUT_MS  (120UL * 1000UL)
+// Failed-login back-off (logic/auth_throttle.cpp, review S12), per client
+// address: free failures, then a lockout doubling per failure up to the cap.
+// Only attempts that carry credentials count. The touchscreen is never locked.
+#define AR_AUTH_FREE_FAILS          5
+#define AR_AUTH_LOCK_MS        (30UL * 1000UL)
+#define AR_AUTH_LOCK_MAX_MS    (15UL * 60UL * 1000UL)
+#define AR_AUTH_FORGET_MS      (15UL * 60UL * 1000UL)

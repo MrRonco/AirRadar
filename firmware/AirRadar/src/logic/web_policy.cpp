@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Franco Raso
+// web_policy.cpp — see web_policy.h.
+#include "web_policy.h"
+#include <strings.h>
+
+WebDecision webRoutePolicy(WebRoute r, bool passwordSet) {
+  if (passwordSet) return WEB_ALLOW;
+  switch (r) {
+    case WR_UPDATE:         // what it runs
+    case WR_FORGET:         // where it connects
+    case WR_WIFI:
+    case WR_NET:
+    case WR_INTEGRATIONS:   // broker, and the password itself
+    // Not in the original list, refused for the same reason: /api/probe makes
+    // the DEVICE fetch an arbitrary URL, which reaches networks the caller
+    // may not (review S5), and /api/heapwalk dumps raw heap (S6).
+    case WR_API_PROBE:
+    case WR_HEAPWALK:
+      return WEB_DENY_NO_PASSWORD;
+    default:
+      return WEB_ALLOW;
+  }
+}
+
+// Fields that change where the device connects or who can log in. The rest of
+// /api/config is the same surface /save already exposes.
+static const char* const kGuardedFields[] = {
+    "ppass", "ssid", "pass", "nstat", "nip", "ngw", "nmask", "ndns", "mqtturi", "mqtten",
+};
+
+WebDecision webFieldPolicy(const char* field, bool passwordSet) {
+  if (passwordSet || !field) return WEB_ALLOW;
+  for (const char* g : kGuardedFields)
+    if (!strcasecmp(field, g)) return WEB_DENY_NO_PASSWORD;
+  return WEB_ALLOW;
+}
+
+bool webUpdateShouldReboot(bool began, bool committed) {
+  return began && committed;
+}
+
+static bool eqi(const char* a, const char* b) { return a && !strcasecmp(a, b); }
+
+bool webFetchAllowed(const char* site, const char* mode, const char* dest, bool isGet) {
+  if (!site || !*site) return true;             // not a browser, or a very old one
+  if (eqi(site, "same-origin") || eqi(site, "none")) return true;
+  if (eqi(site, "cross-site") || eqi(site, "same-site"))
+    return isGet && eqi(mode, "navigate") && eqi(dest, "document");
+  return false;                                 // a value no browser sends
+}

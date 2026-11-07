@@ -27,6 +27,7 @@
 #include "src/ui/ui.h"
 #include "src/svc/web.h"
 #include "src/svc/mqtt.h"
+#include "src/svc/ota.h"
 
 static uint32_t s_lastUiTick   = 0;
 static uint32_t s_lastPosTick  = 0;
@@ -69,6 +70,7 @@ void setup() {
   Serial.begin(115200);
   delay(50);
   Serial.printf("\nAirRadar %s booting\n", AR_VERSION);
+  otaBootCheck();                             // new OTA image? rollback stays armed
   if (!psramFound())
     Serial.println("[boot] WARNING: no PSRAM - set Tools>PSRAM to OPI PSRAM");
 
@@ -76,6 +78,9 @@ void setup() {
   settingsLoad();
 
   if (!halDisplayInit()) {
+    // A freshly installed image that cannot drive the panel goes back to the
+    // one that could, rather than sitting here for good (review S7a).
+    otaRollbackNow("display init failed");
     // Panel likely dead without PSRAM; keep serial alive for diagnosis.
     while (true) { Serial.println("[boot] display init failed"); delay(2000); }
   }
@@ -246,5 +251,6 @@ void loop() {
     }
   }
 
+  otaLoop(now);                               // confirm a new image once it has proved itself
   delay(2);                                   // yield; LVGL cadence is timer-driven
 }

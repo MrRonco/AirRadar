@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Franco Raso
+// web_gate.cpp — see web_gate.h. Loop context only, like the WebServer it wraps.
+#include "web_gate.h"
+#include <lwip/sockets.h>
+#include <esp_heap_caps.h>
+#include "../config.h"
+
+static const ReqGateLimits kLimits = {
+    AR_WEB_LINE_MAX, AR_WEB_HEAD_MAX, AR_WEB_HEADERS_MAX, AR_WEB_BODY_MAX,
+    AR_WEB_UPLOAD_MAX, AR_WEB_REQ_DEADLINE_MS, "/update"};
+
+static const char* reasonOf(int status) {
+  switch (status) {
+    case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 403: return "Forbidden";
+    case 408: return "Request Timeout";
+    case 413: return "Content Too Large";
+    case 414: return "URI Too Long";
+    case 429: return "Too Many Requests";
+    case 431: return "Request Header Fields Too Large";
+    case 501: return "Not Implemented";
+    default:  return "Error";
+  }
+}
+
+void GatedWebServer::handleClient() {
+  // While the stock server is busy with a request (or lingering on one it
+  // answered), it owns the pass; the slots wait their turn.
+  if (_currentStatus != HC_NONE) {
+    WebServer::handleClient();
+    return;
+  }
+  const bool accepted = acceptInto();
+  for (int i = 0; i < kSlots; i++) {
+    if (_slots[i].used && inspect(_slots[i])) {
+      WebServer::handleClient();               // parses from the buffer, never waits
+      return;
+    }
+  }
+  if (!accepted && _nullDelay) delay(1);       // the stock server's idle pacing
+}
+
+// One new connection per pass, into a free slot. A full house leaves the rest
+// in the listen backlog until a slot's deadline frees it.
+bool GatedWebServer::acceptInto() {
+  for (int i = 0; i < kSlots; i++) {
+    if (_slots[i].used) continue;
+    NetworkClient c = _server.accept();
+    if (!c) return false;
+    _slots[i].c = c;
+    _slots[i].t0 = millis();
+    _slots[i].used = true;
+    return true;
+  }
+  return false;
+}
+
+bool GatedWebServer::inspect(Slot& s) {
+  if (!_peek) {
+    // PSRAM: one lookup per pass over a buffer this size is noise against the
+    // panel DMA, and internal SRAM is what mbedTLS needs (rule 9, rule 11).
+    _peek = (char*)heap_caps_malloc(AR_WEB_HEAD_MAX, MALLOC_CAP_SPIRAM);
+    if (!_peek) { drop(s); return false; }
+  }
+  const int fd = s.c.fd();
+  if (fd < 0) { drop(s); return false; }
+  int n = lwip_recv(fd, _peek, AR_WEB_HEAD_MAX, MSG_PEEK | MSG_DONTWAIT);
+  if (n == 0) { drop(s); return false; }      // closed before sending a request
+  if (n < 0) {
+    if (errno != EAGAIN && errno != EWOULDBLOCK) { drop(s); return false; }
+    n = 0;
+  }
+  int avail = 0;
+  if (lwip_ioctl(fd, FIONREAD, &avail) < 0 || avail < n) avail = n;
+  ReqGateResult r = reqGateInspect(_peek, (size_t)n, (size_t)avail,
+                                   millis() - s.t0, kLimits);
+  if (r.verdict == RG_WAIT) return false;
+  if (r.verdict == RG_PASS && r.upload && _uploadAuth) {
+    const int st = _uploadAuth((uint32_t)s.c.remoteIP(), r.authLen ? _peek + r.authOff : "",
+                               r.authLen);
+    if (st) { r.verdict = RG_REJECT; r.status = st; }
+  }
+  if (r.verdict == RG_REJECT) { refuse(s, r.status); return false; }
+
+  _currentClient = s.c;
+  s.c = NetworkClient();
+  s.used = false;
+  _currentStatus = HC_WAIT_READ;
+  _statusChange = millis();
+  return true;
+}
+
+// A short, complete response straight onto the socket. It fits the empty send
+// buffer of a fresh connection, so the write does not wait on the client.
+void GatedWebServer::refuse(Slot& s, int status) {
+  char msg[384];
+  const char* body = reasonOf(status);
+  snprintf(msg, sizeof(msg),
+           "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+           "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n"
+           "Referrer-Policy: no-referrer\r\n%sContent-Length: %u\r\n\r\n%s\n",
+           status, body,
+           status == 401 ? "WWW-Authenticate: Basic realm=\"Login Required\"\r\n" : "",
+           (unsigned)strlen(body) + 1, body);
+  s.c.write((const uint8_t*)msg, strlen(msg));
+  Serial.printf("[web] gate refused %d after %lu ms\n", status,
+                (unsigned long)(millis() - s.t0));
+  drop(s);
+}
+
+void GatedWebServer::drop(Slot& s) {
+  s.c.stop();
+  s.c = NetworkClient();
+  s.used = false;
+}

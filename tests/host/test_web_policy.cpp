@@ -1,0 +1,83 @@
+// Host tests for logic/web_policy: what the console may do while no Web & API
+// password exists (review S1, owner decision: refuse, and show a banner).
+#include "minitest.h"
+#include "logic/web_policy.h"
+
+TEST(dangerous_routes_refused_without_password) {
+  const WebRoute deny[] = {WR_UPDATE, WR_FORGET, WR_WIFI, WR_NET, WR_INTEGRATIONS,
+                           WR_API_PROBE, WR_HEAPWALK};
+  for (WebRoute r : deny) {
+    CHECK_EQ(webRoutePolicy(r, false), WEB_DENY_NO_PASSWORD);
+    CHECK_EQ(webRoutePolicy(r, true), WEB_ALLOW);
+  }
+}
+
+TEST(read_only_and_save_routes_unchanged) {
+  const WebRoute allow[] = {WR_ROOT, WR_SAVE, WR_API_SELECT, WR_API_STATE,
+                            WR_API_CONFIG_GET, WR_API_CONFIG_POST, WR_SCREEN,
+                            WR_METRICS, WR_STALLS, WR_NOT_FOUND};
+  for (WebRoute r : allow) {
+    CHECK_EQ(webRoutePolicy(r, false), WEB_ALLOW);
+    CHECK_EQ(webRoutePolicy(r, true), WEB_ALLOW);
+  }
+}
+
+// POST /api/config is allowed as a route, then judged field by field.
+TEST(config_fields_that_move_the_device_or_its_login) {
+  const char* deny[] = {"ppass", "ssid", "pass", "nstat", "nip", "ngw", "nmask",
+                        "ndns", "mqtturi", "mqtten"};
+  for (const char* f : deny) {
+    if (webFieldPolicy(f, false) != WEB_DENY_NO_PASSWORD)
+      minitest::fail(__FILE__, __LINE__, std::string("allowed ") + f);
+    CHECK_EQ(webFieldPolicy(f, true), WEB_ALLOW);
+  }
+  const char* allow[] = {"lat", "lon", "rng", "feed", "lbl", "wxen", "units", "clk24",
+                         "issen", "logoen", "mapen", "tz", "fcls", "faltlo", "falthi",
+                         "watch"};
+  for (const char* f : allow) CHECK_EQ(webFieldPolicy(f, false), WEB_ALLOW);
+  // Case or padding must not smuggle a field past the list.
+  CHECK_EQ(webFieldPolicy("PPASS", false), WEB_DENY_NO_PASSWORD);
+  CHECK_EQ(webFieldPolicy(nullptr, false), WEB_ALLOW);
+}
+
+// The first password can only come from the touchscreen: no web path may set
+// one while none exists, or an attacker sets it and locks the owner out.
+TEST(first_password_never_from_the_web) {
+  CHECK_EQ(webRoutePolicy(WR_INTEGRATIONS, false), WEB_DENY_NO_PASSWORD);
+  CHECK_EQ(webFieldPolicy("ppass", false), WEB_DENY_NO_PASSWORD);
+}
+
+// "POST /update with an empty body also reboots" (S1): reboot only after an
+// image was actually written, verified and committed in THIS request.
+TEST(update_reboots_only_after_a_committed_image) {
+  CHECK(!webUpdateShouldReboot(false, false));   // empty body: no upload at all
+  CHECK(!webUpdateShouldReboot(true, false));    // began, failed or refused
+  CHECK(webUpdateShouldReboot(true, true));
+  CHECK(!webUpdateShouldReboot(false, true));    // cannot commit what never began
+}
+
+// S5: GET /api/probe had no Origin to check, so <img src=...> on any page made
+// the device fetch an attacker-chosen URL. Sec-Fetch-Site is set by the
+// browser and cannot be forged by page script.
+TEST(sec_fetch_site_rejects_cross_and_same_site) {
+  CHECK(!webFetchAllowed("cross-site", "no-cors", "image", true));
+  CHECK(!webFetchAllowed("same-site", "cors", "empty", false));   // a sibling LAN host
+  CHECK(!webFetchAllowed("Cross-Site", "cors", "empty", false));
+  CHECK(!webFetchAllowed("bogus", "cors", "empty", true));        // fail closed
+  CHECK(!webFetchAllowed("cross-site", "navigate", "document", false));  // form POST
+  CHECK(!webFetchAllowed("cross-site", "navigate", "iframe", true));     // framing
+  CHECK(webFetchAllowed("same-origin", "cors", "empty", false));
+  CHECK(webFetchAllowed("none", "navigate", "document", true));   // typed URL
+  CHECK(webFetchAllowed("", "", "", false));                       // curl, scripts
+  CHECK(webFetchAllowed(nullptr, nullptr, nullptr, false));
+}
+
+// Following a link to the console from another page is a top-level GET
+// navigation: it carries no credentials-bearing side effect the guard exists
+// for (every GET here is read-only, and framing is refused by header), and
+// refusing it would make the console unreachable from a bookmark page.
+TEST(cross_site_top_level_navigation_still_opens_the_console) {
+  CHECK(webFetchAllowed("cross-site", "navigate", "document", true));
+  CHECK(webFetchAllowed("same-site", "navigate", "document", true));
+  CHECK(!webFetchAllowed("cross-site", "navigate", nullptr, true));
+}
