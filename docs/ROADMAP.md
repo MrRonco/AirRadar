@@ -40,6 +40,45 @@ README images are synthetic. ESP Web Tools is vendored with a CSP and hashes.
 Release builds carry no host paths and are signed by script. A repo-policy
 check holds all of it. See [`HISTORY.md`](HISTORY.md).
 
+## Next: v7.4, the platform release
+
+The immediate roadmap after v7.3.0. Not a rewrite: the architecture holds, and
+most of CLAUDE.md's rules describe the hardware, so a rewrite would meet every
+one of them again and reset five security-review rounds to zero. What hurts is
+the platform under the code and three files that grew past the 800-line cap,
+and each item below replaces one of them behind the seam it already has. One
+item per step, gates green between steps.
+
+1. **Own the ESP-IDF configuration.** The arduino-esp32 core ships its IDF
+   libraries prebuilt, so nothing in `sdkconfig` can change, and that is why
+   the flash-write shake cannot be cured today (Known-unsolved, below). Move to
+   custom-built libraries or Arduino as an ESP-IDF component: every Arduino API
+   stays, the configuration becomes ours. The build path, its CI and release
+   implications and the panel measurement are being established in a spike
+   before this is committed to.
+2. **Display driver, if item 1 is not enough.** LovyanGFX's `Panel_RGB` feeds
+   the panel by GDMA straight from PSRAM. If the spike shows that path cannot
+   survive a flash operation, move the panel to ESP-IDF's `esp_lcd` RGB driver
+   with bounce buffers, the documented arrangement. Only `hal/` and `flush_cb`
+   change; rules 3, 9 and 10 are re-measured, not assumed.
+3. **The web console out of C++.** `svc/web.cpp` is 1,702 lines and builds the
+   console's HTML as strings. Move the HTML, CSS and JS to static files, embedded
+   gzipped in flash and served beside the JSON API; split routing, auth, API and
+   console. Then weigh `esp_http_server` against the stock `WebServer`, whose
+   behaviour the request gate and multipart parser were written to work around.
+   Every route keeps its security review findings as regression tests.
+4. **Split the two oversized UI files.** `ui_cards.cpp` (1,651 lines) and
+   `ui_settings.cpp` (1,150); `settingsBuild` and `updateOverview` are each
+   ~200 lines, `loop()` 145. Sequencing decisions move into `logic/` with tests,
+   as the v7.3.0 first-run flow did.
+5. **Retire Arduino `String` on the device side** (71 uses outside `logic/`)
+   for fixed buffers as each file is touched. It fragments the internal heap
+   that the TLS gate has to defend.
+6. **Fewer shared globals.** `core/state.h` declares 40, guarded by convention
+   (`volatile` flags, `g_dataMux`). Rules 17 and 18 both came from that
+   pattern. Narrow each task's handoff to one typed struct per task where the
+   item above touches it.
+
 ## Open from the v7.3.0 review
 
 Decisions and residues the release ships with. Each is known and written
@@ -123,8 +162,9 @@ down; none blocks the release.
 - **A flash write will always shake this panel.** Flash and PSRAM share the
   MSPI bus and `CONFIG_SPI_FLASH_AUTO_SUSPEND` is not set in the prebuilt
   arduino-esp32 libraries. Write frequency is mitigation; the cure needs a core
-  rebuild, which would cost the "one `arduino-cli compile` away" property the
-  project is built on. Same wall as standalone heap tracing.
+  rebuild, which costs the "one `arduino-cli compile` away" property the
+  project is built on. Same wall as standalone heap tracing. The owner has
+  accepted that cost: it is v7.4 item 1 (and item 2 if the driver needs it).
 - **Time zones are a curated table, not tzdata**, so a DST-rule change needs a
   firmware update.
 - **The OTA release key is a single point of failure.** If it is lost, every
