@@ -20,6 +20,13 @@ ARDUINOJSON ?= $(HOME)/Documents/Arduino/libraries/ArduinoJson/src
 # net_shim: the core's Stream/Client interface, for net/deadline_stream.h.
 CORE_INC := -I../../desktop/shim -Inet_shim -I$(ARDUINOJSON)
 TESTS    := $(filter-out $(CORE_TESTS),$(wildcard test_*.cpp))
+# The tile JPEG decoder is vendored C (third_party/tjpgd, TJpgDec as LovyanGFX
+# 1.2.25 ships it, patched). It is built by the C compiler, under the same
+# sanitizers, and linked into the logic suite: logic/tile_decode calls it.
+CC       ?= clang
+TJPGD    := $(SRC)/third_party/tjpgd/ar_tjpgd.c
+TJPGD_H  := $(SRC)/third_party/tjpgd/ar_tjpgd.h
+CCOMMON  := -std=c11 -g -Wall -Wextra -Werror -I$(SRC)
 COMMON   := -std=c++17 -g -Wall -Wextra -Werror -I$(SRC)
 SAN      := -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
 COV      := -O0 -fprofile-instr-generate -fcoverage-mapping
@@ -37,9 +44,14 @@ test: build/run_tests build/run_core
 
 # config.h too: the logic and the tests read its constants, and without it a
 # changed constant left a stale binary passing (or failing) the old value.
-build/run_tests: main.cpp minitest.h $(TESTS) $(LOGIC) $(wildcard $(SRC)/logic/*.h) $(SRC)/config.h
+build/tjpgd_san.o: $(TJPGD) $(TJPGD_H)
 	@mkdir -p build
-	$(CXX) $(COMMON) $(CRYPTO_I) $(SAN) -o $@ main.cpp $(TESTS) $(LOGIC) $(CRYPTO_L)
+	$(CC) $(CCOMMON) $(SAN) -c -o $@ $(TJPGD)
+
+build/run_tests: main.cpp minitest.h jpeg_builder.h $(TESTS) $(LOGIC) $(wildcard $(SRC)/logic/*.h) \
+                 $(SRC)/config.h build/tjpgd_san.o
+	@mkdir -p build
+	$(CXX) $(COMMON) $(CRYPTO_I) $(SAN) -o $@ main.cpp $(TESTS) $(LOGIC) build/tjpgd_san.o $(CRYPTO_L)
 
 build/run_core: main.cpp minitest.h core_shim.cpp core_shim.h $(CORE_TESTS) $(CORE_SRC) \
                 $(wildcard $(SRC)/core/*.h) $(wildcard $(SRC)/logic/*.h) ../../desktop/shim/Arduino.h \
@@ -53,9 +65,11 @@ build/run_core: main.cpp minitest.h core_shim.cpp core_shim.h $(CORE_TESTS) $(CO
 # links are reported beside them. cov_floor.sh then holds every listed file,
 # and tracksApplyPending, to 80% of lines.
 CORE_COV_FILES := $(SRC)/net/feed_stream.h $(SRC)/net/deadline_stream.h
-coverage: main.cpp minitest.h $(TESTS) $(LOGIC) core_shim.cpp $(CORE_TESTS) $(CORE_SRC) cov_floor.sh
+coverage: main.cpp minitest.h $(TESTS) $(LOGIC) core_shim.cpp $(CORE_TESTS) $(CORE_SRC) cov_floor.sh \
+          $(TJPGD) $(TJPGD_H)
 	@mkdir -p build
-	$(CXX) $(COMMON) $(CRYPTO_I) $(COV) -o build/run_cov main.cpp $(TESTS) $(LOGIC) $(CRYPTO_L)
+	$(CC) $(CCOMMON) $(COV) -c -o build/tjpgd_cov.o $(TJPGD)
+	$(CXX) $(COMMON) $(CRYPTO_I) $(COV) -o build/run_cov main.cpp $(TESTS) $(LOGIC) build/tjpgd_cov.o $(CRYPTO_L)
 	$(CXX) $(COMMON) $(CORE_INC) $(COV) -o build/core_cov main.cpp core_shim.cpp $(CORE_TESTS) $(CORE_SRC)
 	LLVM_PROFILE_FILE=build/cov.profraw ./build/run_cov >/dev/null
 	LLVM_PROFILE_FILE=build/core.profraw ./build/core_cov >/dev/null

@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Franco Raso
+// tile_decode.h — one JPEG map tile into one slot of the mosaic.
+//
+// The whole path a tile body takes on the device, in plain C++ so the host
+// tests and the fuzz loop run exactly it: logic/jpeg_check first, then the
+// vendored, patched TJpgDec (third_party/tjpgd), writing straight into the
+// caller's mosaic with every output rectangle bounds-checked. No sprite, no
+// LovyanGFX: the decoder's output callback is ours, so a decoder bug cannot
+// write outside the slot it was given.
+//
+// Output pixels are swap565 (RGB565 with the bytes swapped), which is what a
+// 16-bit LGFX_Sprite holds, so maptiles' resampler reads a JPEG tile and a
+// PNG tile identically.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include "jpeg_check.h"
+
+// The decoder's whole working memory. Worst case for anything jpeg_check
+// accepts: 512 B input buffer + 4 quantisers (4 x 256) + Huffman tables
+// (at most 1,564 B in four tables) + the 4:2:0 IDCT and MCU buffers
+// (576 + 768) = 3,992 B. A smaller pool fails cleanly with JDR_MEM1.
+static const size_t kTileJpegPoolBytes = 4096;
+
+enum TileDecodeResult : uint8_t {
+  TDEC_OK = 0,
+  TDEC_INVALID,   // jpeg_check refused the body: see *why
+  TDEC_DECODE,    // the decoder failed (bad entropy data, pool too small)
+  TDEC_BAD_ARGS,  // null buffer, slot or pool
+};
+
+// buf/len: the whole body. edge: the tile's width and height in pixels.
+// slot: the slot's top-left pixel in the mosaic; stride: mosaic width in
+// pixels. pool/poolLen: decoder memory (kTileJpegPoolBytes). maxLen: the body
+// byte cap. why: jpeg_check's verdict, may be null; jdr: the decoder's JRESULT
+// on TDEC_DECODE, may be null. On any failure the slot may hold a partial
+// image, which the caller discards with the whole mosaic.
+TileDecodeResult tileDecodeJpeg(const uint8_t* buf, size_t len, size_t maxLen, uint16_t edge,
+                                uint16_t* slot, size_t stride, void* pool, size_t poolLen,
+                                JpegCheck* why, int* jdr);
+
+const char* tileDecodeName(TileDecodeResult r);

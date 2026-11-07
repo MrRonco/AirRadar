@@ -11,6 +11,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <utility>
 #include <vector>
 
 namespace jpegb {
@@ -61,6 +62,11 @@ struct JpegSpec {
   // no marker walk can tell from a real one.
   bool    acOverflow = false;
   bool    app0 = true;
+  uint8_t qval = 1;            // every quantiser entry (1 keeps pixels arithmetic)
+  // (zig-zag index, value) AC coefficients on the first yAcBlocks Y blocks
+  // (-1 = every one); overrides texture on those blocks.
+  std::vector<std::pair<int, int>> yAc;
+  int     yAcBlocks = -1;
 };
 
 struct HuffTab { uint16_t code[256]; uint8_t len[256]; };
@@ -151,7 +157,7 @@ inline Bytes jpegBuild(const JpegSpec& s) {
   Bytes b = {0xFF, 0xD8};
   if (s.app0) seg(b, 0xE0, Bytes{'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0});
   for (uint8_t id = 0; id < (s.comps == 3 ? 2 : 1); id++) {
-    Bytes q(65, 1);
+    Bytes q(65, s.qval);
     q[0] = id;                                          // 8-bit table `id`
     seg(b, 0xDB, q);
   }
@@ -211,7 +217,8 @@ inline Bytes jpegBuild(const JpegSpec& s) {
       }
       const bool tex = s.texture && (nBlock & 1);
       block(w, dcL, acL, pY, 8 * (s.y - 128),
-            tex ? std::vector<std::pair<int, int>>{{1, 96}, {2, -64}} : none);
+            !s.yAc.empty() && (s.yAcBlocks < 0 || nBlock < s.yAcBlocks) ? s.yAc
+                           : tex ? std::vector<std::pair<int, int>>{{1, 96}, {2, -64}} : none);
     }
     if (s.comps == 3) {
       block(w, dcC, acC, pCb, 8 * (s.cb - 128), none);
