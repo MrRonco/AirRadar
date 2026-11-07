@@ -8,6 +8,7 @@
 #include <math.h>
 #include "tracks.h"
 #include "../logic/geo.h"
+#include "../logic/track_evict.h"
 
 // ---------- file-local constants ----------
 
@@ -53,6 +54,11 @@ static void mergePlane(const ApiPlane& p, Track& t, uint32_t now) {
   t.lastApiMs = now;
 }
 
+static uint32_t s_evicted = 0;   // tracksEvictedCount()
+static uint32_t s_dropped = 0;   // tracksDroppedCount()
+uint32_t tracksEvictedCount() { return s_evicted; }
+uint32_t tracksDroppedCount() { return s_dropped; }
+
 bool tracksApplyPending() {
   int  n = 0, heard = 0, inRange = 0;
   bool ok = false, local = true, ready = false;
@@ -78,24 +84,61 @@ bool tracksApplyPending() {
   if (!local) g_feedMsgRate = -1.0f;        // msg-rate readout is local-feeder only
 
   const uint32_t now = millis();
-  int dropped = 0;
+  // Two passes (C10). Pass 1 merges every plane that already has a track and
+  // marks those tracks as in this batch; pass 2 places the newcomers, evicting
+  // -- when no slot is free -- a track the batch no longer contains. The batch
+  // is the nearest AR_MAX_TRACKS, so such a track is no longer among them.
+  // v7.2.6 placed newcomers only in free slots, and a table full of coasting
+  // tracks refused a nearer aircraft for up to AR_DROP_TRACK_MS.
+  bool inBatch[AR_MAX_TRACKS] = {};
+  bool isNew[AR_MAX_TRACKS] = {};
   for (int i = 0; i < n; i++) {
     const ApiPlane& p = s_drained[i];
     if (!p.hex[0]) continue;                // identity key required
-    int slot = -1, freeSlot = -1;
+    isNew[i] = true;
     for (int t = 0; t < AR_MAX_TRACKS; t++) {
-      if (g_tracks[t].valid && !strcmp(g_tracks[t].hex, p.hex)) { slot = t; break; }
-      if (!g_tracks[t].valid && freeSlot < 0) freeSlot = t;
+      if (g_tracks[t].valid && !strcmp(g_tracks[t].hex, p.hex)) {
+        mergePlane(p, g_tracks[t], now);
+        inBatch[t] = true;
+        isNew[i] = false;
+        break;
+      }
     }
-    if (slot < 0) {
-      if (freeSlot < 0) { dropped++; continue; }        // table full
-      slot = freeSlot;
-      memset(&g_tracks[slot], 0, sizeof(Track));
-      g_tracks[slot].valid = true;
-      strlcpy(g_tracks[slot].hex, p.hex, sizeof(g_tracks[slot].hex));
-    }
-    mergePlane(p, g_tracks[slot], now);
   }
+  int dropped = 0;
+  EvictCand c[AR_MAX_TRACKS];               // built once, kept current below
+  bool candReady = false;
+  for (int i = 0; i < n; i++) {
+    if (!isNew[i]) continue;
+    const ApiPlane& p = s_drained[i];
+    Track* dup = tracksFindByHex(p.hex);    // the same hex twice in one batch
+    if (dup) { mergePlane(p, *dup, now); continue; }
+    if (!candReady) {                       // distances only when actually needed
+      for (int t = 0; t < AR_MAX_TRACKS; t++) {
+        const Track& tr = g_tracks[t];
+        c[t].valid    = tr.valid;
+        c[t].inBatch  = inBatch[t];
+        c[t].selected = tr.valid && g_selHex[0] && !strcmp(g_selHex, tr.hex);
+        c[t].ageMs    = now - tr.lastApiMs;
+        c[t].distKm   = tr.valid ? haversineKm(g_set.homeLat, g_set.homeLon, tr.lat, tr.lon)
+                                 : 0.0f;
+      }
+      candReady = true;
+    }
+    const int slot = trackEvictPick(c, AR_MAX_TRACKS);
+    if (slot < 0) { dropped++; continue; }  // cannot happen while n <= the table
+    if (c[slot].valid) {
+      s_evicted++;
+      if (c[slot].selected) g_selHex[0] = 0;   // last resort, and only if stale
+    }
+    memset(&g_tracks[slot], 0, sizeof(Track));
+    g_tracks[slot].valid = true;
+    strlcpy(g_tracks[slot].hex, p.hex, sizeof(g_tracks[slot].hex));
+    mergePlane(p, g_tracks[slot], now);
+    inBatch[slot] = true;
+    c[slot] = EvictCand{true, true, false, 0, 0.0f};
+  }
+  s_dropped += (uint32_t)dropped;
   if (dropped > 0)
     Serial.printf("[trk] table full - dropped %d of %d planes\n", dropped, n);
   g_lastGoodApply = now;

@@ -35,7 +35,8 @@ FW_CXX = $(SRC)/ui/ui_nav.cpp $(SRC)/ui/ui_cards.cpp $(SRC)/ui/ui_scope.cpp \
          $(SRC)/ui/ui_help.cpp $(SRC)/ui/ui_settings.cpp $(SRC)/ui/theme.cpp \
          $(SRC)/ui/brandcolor.cpp $(SRC)/ui/bezel.cpp $(SRC)/ui/spark.cpp \
          $(SRC)/core/state.cpp $(SRC)/core/tracks.cpp $(SRC)/core/units.cpp \
-         $(SRC)/logic/geo.cpp $(SRC)/logic/tls_policy.cpp
+         $(SRC)/logic/geo.cpp $(SRC)/logic/tls_policy.cpp \
+         $(SRC)/logic/track_evict.cpp
 FW_C   = $(wildcard $(SRC)/assets/*.c)
 LV_C   = $(shell find $(LVGL)/src -name '*.c')
 OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp
