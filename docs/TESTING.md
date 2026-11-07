@@ -29,27 +29,33 @@ it is published like everything else.
 
 ---
 
-## 1. Current state (2026-10-31, v7.2.6)
+## 1. Current state (2026-11-07, v7.3.0)
 
-This is an honest snapshot. Most of the target gates do not exist yet.
+This is an honest snapshot. v7.3.0 added the first real gates, from the
+security review (§7), but every one of them runs **by hand on the owner's
+Mac**. Nothing runs in CI yet. The v7.2.6 snapshot this replaces said "none"
+in most rows.
 
 | Area | Today | Gap |
 |---|---|---|
-| CI | **None.** There is no `.github/` directory and no workflow. | Every gate below. |
-| Unit tests | **None.** Pure logic (geometry, units, filters, parsers, validators) is spread through modules that include `Arduino.h`, `WiFi.h`, FreeRTOS or LVGL. Many of the most important functions are `static` inside `svc/web.cpp`, `net/feeder.cpp` and `svc/mqtt.cpp`. | A logic layer that compiles on a host, plus tests for it (§3). |
-| UI harness | `desktop/` compiles the real `ui_*.cpp`, `theme.cpp`, `brandcolor.cpp`, `bezel.cpp`, `spark.cpp`, `state.cpp`, `tracks.cpp` and `units.cpp` against SDL2 and thin shims. It renders 8 scenarios and the settings, legend and time-zone screens, either in a window or headless (`--shot`), and is used for layout review and README images. | Output is **not deterministic**: `millis()` is a real steady clock and `time()` is the real wall clock, so the clock card and any in-flight blip glide differ between runs. There are no baselines and no comparison. `make shots` loops over indices 0–6 and **skips scenario 8** ("pinned target left the ring"). |
-| Map preview | `firmware/tools/tintpreview.py` runs `maptiles.cpp`'s tint arithmetic over real CARTO tiles. It's a manual tool. | It isn't wired into anything, which is fine: it needs the network. |
-| Target build | It's built on the owner's Mac with `arduino-cli` and exact pins: core 3.3.10, LVGL 8.3.11, LovyanGFX 1.2.25, ArduinoJson 6.21.6 and PubSubClient 2.8.0. | No CI compile. The pins are written out in three places (`firmware/BUILD.md`, `README.md`, `THIRD-PARTY-NOTICES.md`) and nothing checks that they agree. |
-| Size | v7.2.6's app image is 1,657,552 bytes, about 53% of the 3 MB app slot (`app3M_fat9M_16MB`). | No budget, so nothing notices growth. Static internal DRAM, the resource that actually runs out (rules 9 and 11), isn't tracked at all. |
+| CI | **None.** There is no workflow; `.github/` holds only `FUNDING.yml`. | Every gate below. |
+| Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **132 tests, 0 failed checks**, 25 logic files. It links OpenSSL 3's libcrypto as the oracle for the OTA framing. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
+| Coverage | `make -C tests/host coverage` (clang source-based). Every logic file is at **≥ 93% lines** (lowest `feed_policy.cpp` 93.3%); total 99.2% lines, 88.2% branches. | The 80% threshold is in the Makefile's comment and in `CLAUDE.md`, not in a checked-in file that fails the run (§4.3). |
+| Browser tests | `tests/web/`: Playwright tests for the console (`console_csp`, `console_xss`, via `run.sh`) and the flasher (`flasher.test.mjs`, via `npm test`, Playwright pinned by lockfile). | Not in CI; no axe scan. |
+| Release checks | `tests/release/no-diag-endpoints.sh` (no `AR_DIAG` endpoint in a release ELF) and `ota-rollback-hook.sh` (the `verifyRollbackLater` override is linked); `tests/tools/test_ota_sign.sh` (the signer, with throwaway keys). | Run by hand. |
+| UI harness | `desktop/` compiles the real `ui_*.cpp`, `theme.cpp`, `brandcolor.cpp`, `bezel.cpp`, `spark.cpp`, `state.cpp`, `tracks.cpp`, `units.cpp` and four `logic/` files against SDL2 and thin shims. It renders 9 scenarios and the settings, legend, time-zone and map screens, in a window or headless (`--shot`). It runs as a configured device with a password set; `--open-console` shows the no-password banner. `make shots` now renders all 9 scenarios. | Output is **not deterministic**: `millis()` and `time()` are real clocks, so the clock card and any in-flight blip glide differ between runs. There are no baselines and no comparison. |
+| Map preview | `firmware/tools/tintpreview.py` runs `maptiles.cpp`'s tint arithmetic over real CARTO tiles. | **Blocked**: CARTO's keyless tiles are now an "API KEY REQUIRED" placeholder, so it has nothing real to show until a map source is chosen (`ROADMAP.md`). |
+| Target build | Built on the owner's Mac with `arduino-cli` and exact pins: core 3.3.10, LVGL 8.3.11, LovyanGFX 1.2.25, ArduinoJson 6.21.6 and PubSubClient 2.8.0. Warnings are compared by hand with the baseline: the same 2 in `src/` as v7.2.6. | No CI compile. The pins are written out in three places and nothing checks that they agree. |
+| Size | The v7.3.0 integration build is 1,687,727 bytes, about 54% of the 3 MB app slot (v7.2.6: 1,657,552). Globals 83,128 B. | No budget, so nothing notices growth. Static internal DRAM, the resource that actually runs out (rules 9 and 11), isn't tracked. |
 | Static analysis | None. | cppcheck and clang-tidy with a baseline. |
-| Hardware verification | This is thorough but manual. It reads `GET /screen.bmp`, `/metrics`, `/api/stalls` and `/api/heapwalk` on the owner's panel. Soaks have been measured, for example the 21-hour heap soak in v7.2. | It isn't recorded per release in a fixed form. |
-| Reviews | Two independent **design** audits ran: v7.2.4 had 40 findings and v7.2.5 had 31. | No independent **security** review. The security fixes so far (rules 14, 15, 30) were reactive: each was found after it caused a problem. |
-| Releases | The binaries are built locally, committed to `flasher/` on `main`, and also attached to the GitHub release. For v7.2.6 the release assets and the committed files have identical SHA-256. | Since v7.3.0, `tools/release-build.sh` builds with host paths mapped out, signs the OTA image, runs the rule-28 component check and writes SHA-256 files; it still runs on the owner's Mac, not in CI, so there is no provenance. Release assets don't include the licence notices, which the BSD-2 clause in LovyanGFX requires for binary distribution. |
-| Web flasher | It's served by GitHub Pages from the **root of `main`**, so merging to `main` publishes the installer immediately. Since v7.3.0, ESP Web Tools 10.4.0 is vendored with a `SHA256SUMS`, the page has a `<meta>` CSP, the images have published SHA-256 files, and `tests/web/` checks the page headless. | The test is not yet wired into CI, and there is no axe scan yet. ESP Web Tools does not verify the image hashes itself. |
-| Credentials | Nothing is compiled in. Wi-Fi, the Web & API password and the MQTT URI (which can carry a user and password) are entered at runtime and stored in NVS. `config.h` ships neutral defaults (0,0, `UTC0`, `adsb.local`). No secrets file exists. | NVS isn't encrypted, so anyone with USB access can read the credentials. The Web & API password is optional and defaults to empty (see §7.2). |
-| Repo hygiene | No private IPv4 addresses or precise coordinate pairs were found in tracked text. The internal review document and the mockups are gitignored on purpose. | The six generated `font_*.c` files embed an **absolute host path, including a home directory**, in their `Opts:` comment. Nothing checks for any of this. |
-| Licences | `LICENSES/` holds a text for each bundled component. Fonts carry `SPDX-License-Identifier: OFL-1.1`. | `THIRD-PARTY-NOTICES.md` says the font files live under `src/ui/`; they're in `src/assets/`. `firmware/lv_conf.h`, `firmware/tools/genassets.py` and `flasher/index.html` have no SPDX header. Nothing checks any of this. |
-| Secret scan | None. | gitleaks over the full history, then on every push. |
+| Hardware verification | Thorough but manual. It reads `GET /screen.bmp`, `/metrics` and `/api/stalls` on the owner's panel (`/api/heapwalk` now needs an `AR_DIAG` bench build). Each v7.3.0 work package listed HIL items with expected pass values for the RC soak. | Not yet recorded per release in `docs/hil/`. |
+| Reviews | Two independent **design** audits (v7.2.4: 40 findings; v7.2.5: 31) and, for v7.3.0, the first independent **security** review: three passes (security, code, leak). | The re-check pass of the fixes, by the same reviewers, is the remaining step of §7.1. |
+| Releases | Since v7.3.0, `tools/release-build.sh` builds with host paths mapped out, signs the OTA image through `tools/ota-sign.sh` (`$AR_OTA_KEY`), runs the rule-28 component check and writes SHA-256 files. The binaries are committed to `flasher/` and attached to the GitHub release. | It runs on the owner's Mac, not in CI, so there is no provenance. Release assets don't include the licence notices, which the BSD-2 clause in LovyanGFX requires for binary distribution. |
+| Web flasher | Served by GitHub Pages from the **root of `main`**, so merging to `main` publishes the installer. Since v7.3.0, ESP Web Tools 10.4.0 is vendored with a `SHA256SUMS`, the page has a `<meta>` CSP, the images have published SHA-256 files, and `tests/web/` checks the page headless. | Not in CI, no axe scan. ESP Web Tools does not verify the image hashes itself. |
+| Credentials | Nothing is compiled in. Wi-Fi, the Web & API password and the MQTT URI are entered at runtime and stored in NVS. `config.h` ships neutral defaults (0,0, `UTC0`, `adsb.local`). Since v7.3.0, the console refuses credential and network changes until a password is set on the touchscreen. The OTA signing key lives outside the repo; only its public half is committed. | NVS isn't encrypted, so anyone with USB access can read the credentials (§5.1). |
+| Repo hygiene | `tools/policy-check.sh` enforces it (§4.11), including an out-of-repo identifier list. Every `docs/img/` image is a harness render at the demo location. The font headers no longer carry a host path. | Older history still holds real captures and personal values; a rewrite is planned (`ROADMAP.md`). |
+| Licences | `LICENSES/` holds a text for each bundled component, now including the vendored flasher bundle's. Fonts carry `SPDX-License-Identifier: OFL-1.1`; `flasher/index.html` has an SPDX header. | `THIRD-PARTY-NOTICES.md` still says the font files live under `src/ui/`; they're in `src/assets/`. `firmware/lv_conf.h` and `firmware/tools/genassets.py` have no SPDX header. Nothing checks any of this. |
+| Secret scan | gitleaks was run by hand over each v7.3.0 work package's commits. The one hit, a placeholder password in a curl example in a comment, was a false positive and is not in the integrated branch's history. | No full-history run recorded and nothing on push. |
 
 ---
 
@@ -146,6 +152,12 @@ Candidates, in rough priority order (security and data integrity first):
 
 ### 3.2 Runner: doctest, built by a host Makefile
 
+**What v7.3.0 actually built:** `tests/host/Makefile` with a small
+single-header runner, `tests/host/minitest.h` (`TEST(name)` and `CHECK(...)`),
+rather than doctest. It needed no vendored dependency and was enough for 132
+tests. Moving to doctest stays open; it buys nothing until the libFuzzer
+targets (§4.8) want to share objects with it.
+
 **Recommendation: [doctest](https://github.com/doctest/doctest)** (MIT,
 single header, vendored with its licence), built by a `tests/host/Makefile`
 that reuses `desktop/shim/` and takes ArduinoJson from the same Arduino
@@ -185,6 +197,27 @@ test, it becomes one, so the lesson can't be lost.
 | 28: the merged image uses `--flash-mode keep` | Image test: byte 2 of the merged image is `0x02`, and each component is byte-identical to the build output (§4.9). |
 | 30: validate the whole string | `numericArg` with `12,34`, `1e5`, `--1`, `.`, `1.2.3`, whitespace, an empty string, and very long input. |
 | Time-zone and font subsets | Every `kTimezones[].name` is inside `font_body18`'s ranges, and every `font_*.c` covers the codepoint range `CLAUDE.md` documents for it (parse its `Opts:` line). |
+
+**Paid so far (v7.3.0):** rule 30 (`test_validate.cpp`, including the
+`12,34` table) and rule 14 for the MQTT URI and the Web & API password
+(`test_validate.cpp`). The `Sec-Fetch-Site` part of the web guard is tested
+(`test_web_policy.cpp`), but rule 15's Host and Origin comparison still lives
+in `svc/web.cpp` and is owed. Rule 28's image check runs inside
+`tools/release-build.sh` rather than as a separate test. The rest of the table
+is still owed.
+
+Rules 31-38 arrived with their tests:
+
+| Rule | Test |
+|---|---|
+| 31: confirm OTA only after it has run | `test_ota_confirm.cpp`; `tests/release/ota-rollback-hook.sh` checks the override is linked |
+| 32: signed-image framing | `test_ota_frame.cpp` (OpenSSL oracle: valid at many chunk sizes, wrong key, unsigned, truncated, tampered); `tests/tools/test_ota_sign.sh` |
+| 33: no inline handlers under the CSP | `tests/web/console_csp.test.cjs` |
+| 34: the request gate | `test_req_gate.cpp` (including a Content-Length that wraps 32 bits) |
+| 35: provider placeholder | `test_tile_guard.cpp` |
+| 36: streamed feed, no cloud on a bad body | `test_feed_stream.cpp` (0 to 2,000 aircraft), `test_feed.cpp` |
+| 37: a cache file proves what it holds | `test_cache_rec.cpp`, `test_logos.cpp`, `test_routes.cpp` |
+| 38: format only an erased partition | `test_fs_plan.cpp` |
 
 ---
 
@@ -480,7 +513,9 @@ items below that it does not yet cover are still to do.
   CDN name in the flasher's own files; a CSP meta tag with `default-src
   'none'` and no inline or eval'd script; the vendored bundle matches its
   `SHA256SUMS`; each `flasher/*.bin.sha256` matches its image.
-- **Share links:** no Amazon short-link or referral parameter in Markdown.
+- **Share links:** dropped. The README's Amazon link is the owner's disclosed
+  Associates link, kept on purpose, so a rule against it would only ever be
+  allowlisted. The leak review's L8 was closed as not a finding.
 
 ### 4.12 Licences and notices
 
@@ -520,24 +555,31 @@ items below that it does not yet cover are still to do.
 
 ### 4.14 Gate summary
 
-| Gate | Tool | Runs on | Phase |
-|---|---|---|---|
-| Lint | actionlint, shellcheck, ruff | PR, push | 1 |
-| Secret scan | gitleaks | PR, push (full history once) | 1 |
-| Repo policy, docs sync, version consistency | `tools/policy-check.sh --require-private` | PR, push | 1 |
-| Licences and notices | `tools/policy-check.sh` (to extend) | PR, push | 1 |
-| Target compile and warnings baseline | arduino-cli | PR, push | 1 |
-| Size budgets | `xtensa-esp32s3-elf-size` | PR, push | 1 |
-| Merged-image and manifest test | script | PR, push, release | 1 |
-| Harness build and headless smoke | make, SDL2 | PR, push | 1 |
-| Unit tests (64- and 32-bit), ASan + UBSan | doctest | PR, push | 2 |
-| Coverage ≥ 80% per logic file | llvm-cov | PR, push | 2 |
-| Visual baselines, repaint budgets | harness in a pinned container | PR, push | 3 |
-| Static analysis with a baseline | cppcheck, clang-tidy | PR, push | 4 |
-| Flasher: Playwright, axe, CSP | Playwright | PR, push | 4 |
-| Fuzzing | libFuzzer | PR (60 s), nightly | 5 |
-| Release: checksums, cosign, provenance, SBOM | release workflow | tag | 5 |
-| Advisory watch | scheduled job | weekly | 5 |
+"Exists" means the check is written and passes at v7.3.0. It does **not**
+mean it blocks anything: with no CI, every check below is still run by hand,
+and the result is stated in the merge message.
+
+| Gate | Tool | Runs on | Phase | Status at v7.3.0 |
+|---|---|---|---|---|
+| Lint | actionlint, shellcheck, ruff | PR, push | 1 | Not started |
+| Secret scan | gitleaks | PR, push (full history once) | 1 | By hand, per work package |
+| Repo policy, docs sync, version consistency | `tools/policy-check.sh --require-private` | PR, push | 1 | **Exists** for identifiers, host paths, private IPs, flasher CDN/CSP/vendor/hashes, image metadata, leaked blobs, neutral defaults and internal docs. Docs sync and version consistency not yet |
+| Licences and notices | `tools/policy-check.sh` (to extend) | PR, push | 1 | Not started |
+| Target compile and warnings baseline | arduino-cli | PR, push | 1 | By hand; the warnings baseline is compared by eye |
+| Size budgets | `xtensa-esp32s3-elf-size` | PR, push | 1 | Not started |
+| Merged-image and manifest test | script | PR, push, release | 1 | **Exists** inside `tools/release-build.sh` (components byte-identical, byte 2 = DIO, NVS all `0xFF`, hashes); no manifest check |
+| Release ELF checks | `tests/release/*.sh` | release | 1 | **Exists**: no `AR_DIAG` endpoint, rollback hook linked |
+| Harness build and headless smoke | make, SDL2 | PR, push | 1 | By hand (`make shots`, all 9 scenarios) |
+| Unit tests (64- and 32-bit), ASan + UBSan | `tests/host` (`minitest.h`) | PR, push | 2 | **Exists**, 64-bit only: 132 tests, 0 failed |
+| Coverage ≥ 80% per logic file | llvm-cov | PR, push | 2 | **Exists** as a report (lowest file 93.3%); the threshold is not enforced by the run |
+| OTA signer | `tests/tools/test_ota_sign.sh` | PR, push, release | 2 | **Exists** |
+| Visual baselines, repaint budgets | harness in a pinned container | PR, push | 3 | Not started |
+| Static analysis with a baseline | cppcheck, clang-tidy | PR, push | 4 | Not started |
+| Console: CSP and XSS | Playwright (`tests/web/run.sh`) | PR, push | 4 | **Exists** |
+| Flasher: Playwright, axe, CSP | Playwright (`npm test`) | PR, push | 4 | **Exists** without axe |
+| Fuzzing | libFuzzer | PR (60 s), nightly | 5 | Not started |
+| Release: checksums, cosign, provenance, SBOM | release workflow | tag | 5 | SHA-256 files and the OTA signature only, from the owner's Mac |
+| Advisory watch | scheduled job | weekly | 5 | Not started |
 
 ---
 
@@ -591,18 +633,20 @@ identity and file names in step with the release workflow.
   wants their own panel hardened against physical credential readout. That
   is the real gain: NVS currently holds the Wi-Fi password, MQTT credentials
   and the Web & API password in plain form.
-- **OTA authenticity is the more relevant control.** Today `/update`
-  accepts any image that passes ESP-IDF's format and digest checks, so the
-  only gate is the Web & API password, which is optional. Two options are
-  worth a decision by the owner:
-  1. Make setting a password part of first boot.
-  2. Verify a detached signature in the firmware before `Update.end()`,
-     using an embedded public key and the mbedTLS already in the image.
+- **OTA authenticity is the more relevant control. Decided and shipped in
+  v7.3.0**, both halves:
+  1. With no Web & API password, `/update` (and every route that changes
+     what the device runs or where it connects) answers 403, and the first
+     password can only be set on the touchscreen.
+  2. Every `/update` image must carry an RSA-PSS-SHA256 signature from the
+     release key, verified by the core's `UpdaterRSAVerifier` before
+     `Update.end()` (`CLAUDE.md` rule 32). Rollback works too (rule 31).
 
-  Option 2 needs a long-lived signing key held by CI. cosign keyless
-  signatures can't be checked by the device. It also needs a story for
-  self-builders, such as a compile-time key or an explicit "accept
-  unsigned" setting.
+  What remains open from the original note: the key is held on the owner's
+  Mac (`$AR_OTA_KEY`), not by CI, and cosign keyless signatures still can't be
+  checked by the device. Self-builders flash over USB or build with their own
+  key (`tools/ota-keygen.sh`); there is no "accept unsigned" setting, on
+  purpose. A lost key means USB-only updates for every v7.3.0+ device.
 
 ---
 
@@ -626,16 +670,25 @@ install is tested on a **spare or deliberately erased board**.
 | 3 | GT911 address over 5 power cycles | Touch works every time (rule 4) |
 | 4 | Display: no black screen, correct colours | PSRAM is OPI (rule 1). The colour order is right. |
 | 5 | Touch targets: gear, `?`, both range chevrons, legend dismiss | Each does exactly one thing. The chevrons step in their own direction (the v7.2.6 bug). |
-| 6 | OTA from the previous release to the RC on the configured panel | Settings survive. The new version shows in `/metrics`. |
-| 7 | OTA with a truncated or corrupt image | Rejected; still boots the old version |
-| 8 | With a Web & API password set: unauthenticated `/update`, `POST /api/config` and `/api/heapwalk` | 401 |
+| 6 | OTA from the previous release to the RC on the configured panel | Settings survive. The new version shows in `/metrics`. Since v7.3.0, a few seconds after Wi-Fi is up, serial shows "image confirmed". |
+| 7 | OTA with a truncated, corrupt, unsigned or wrong-key image | 500 with the reason ("image is not signed", "signature does not match the release key"); no reboot; still running the old version |
+| 8 | With a Web & API password set: unauthenticated `/update` and `POST /api/config` | 401. `/api/heapwalk` is not in a release build at all. |
 | 9 | A request with a foreign `Host` | 403 (rule 15) |
 | 10 | 30-minute watch, plus `/api/stalls` | No whole-screen shake. No long stalls with zero flushed pixels beyond the previous release's rate (rule 23). |
 | 11 | Heap soak (2 h minimum; **24 h** if the change touches tasks, TLS, JSON documents or flash writes) | `heap_min` and `heap_largest` stay above `AR_TLS_HEAP_FLOOR`/`AR_TLS_BLOCK_FLOOR`; no unexpected shed fetches; no reboot |
 | 12 | Map cache across a reboot, and after an `AR_MAP_RECIPE` bump | Cached map reused; recipe change refetches (rule 24) |
 | 13 | MQTT to Home Assistant | Discovery entities appear; the emergency binary sensor exists |
 | 14 | Night mode | Blanks in the window; a tap wakes it for 30 s |
-| 15 | Feeder failover | Local, then the alternate path, then CLOUD, shown correctly |
+| 15 | Feeder failover | Local, then the alternate path, then CLOUD, shown correctly. A feeder that answers 200 with a body it cannot parse does **not** go to CLOUD; `airradar_feed_parse_failures` rises instead. |
+| 16 | No password set: `POST` to `/forget`, `/wifi`, `/net`, `/integrations`, `/update`, and `ppass` in `/api/config` | 403 each, no reboot, settings intact. The panel shows WEB CONSOLE OPEN; setting a password on the panel removes it without a reboot. |
+| 17 | Rollback: a signed test image that resets in `setup()` after the display comes up | Boots the previous image within 2 resets |
+| 18 | Six wrong passwords from one address | 401 ×5, then 429 with `Retry-After: 30`; the panel's own settings stay usable |
+| 19 | Four connections each sending one header byte a second | `/api/stalls` web stage stays under 100 ms; each connection gets 408 at about 2 s |
+| 20 | Map with today's keyless CARTO | `airradar_map_status{reason="provider_placeholder"}`, no `/mp/r*` written (FATFS free bytes unchanged), at most one fetch per backoff step |
+
+Items 16–20 are a summary. The full v7.3.0 HIL list, with every expected
+value, is in the work-package reports and belongs in `docs/hil/v7.3.0.md`
+when the RC is soaked.
 
 A **replay feeder** would make several of these repeatable: a small host
 tool that serves the harness scenarios as `aircraft.json`, including an
@@ -698,8 +751,12 @@ and they get review plus an HIL pass:
   build that boot-looped the panel before OTA came up);
 - anything that changes how the merged image is built.
 
-**Where the first security review should start.** These are observations,
-not verdicts, because finding the verdict is the reviewer's job:
+**Where the first security review should start.** *Done for v7.3.0: it
+started here. The first two are fixed (refuse until a password exists; the
+upload's credentials are checked in the request gate before the body is
+read). NVS stays in plain form (§5.1). Kept below as the record of what it
+was handed.* These are observations, not verdicts, because finding the
+verdict is the reviewer's job:
 
 - The Web & API password defaults to empty, and with it empty `authed()`
   admits any LAN client that passes the Host check. That includes `/update`
@@ -788,8 +845,11 @@ never by hand:
    - heap above the floors;
    - no new `/api/stalls` signature.
 4. If a check fails, OTA the previous release's `airradar-ota.bin` back.
-   Before relying on the bootloader's automatic app rollback, confirm the
-   prebuilt core enables it.
+   The prebuilt bootloader does enable app rollback, but the core confirmed
+   every image before `setup()` until v7.3.0 overrode that (`CLAUDE.md` rule
+   31). From v7.3.0, an image that resets before it is confirmed returns to
+   the previous one by itself. One that boots and misbehaves still needs the
+   manual OTA back, and only a signed image is accepted.
 
 The owner is told in advance what the deploy will trigger. For example, the
 Home Assistant MQTT entities go unavailable during the reboot.
@@ -864,6 +924,38 @@ its gates blocking on `main`.
 | **4** | Flasher and analysis: vendor ESP Web Tools, add the CSP; Playwright smoke, axe, phone widths and the CSP-violation test; cppcheck and clang-tidy with baselines. | 2–3 | Gates blocking; the flasher makes no third-party requests |
 | **5** | Fuzzing and releases: libFuzzer targets and a synthetic corpus, PR and nightly runs; the release workflow (CI build, `SHA256SUMS`, cosign, provenance, SBOM, notices archive, draft release); `docs/VERIFY.md` and its sync test; the advisory watch; Renovate. | 3–4 | The first CI-built, signed release, verified by following `VERIFY.md` |
 | **6** | Ongoing: the HIL record per release; the first full independent security review of the existing code (§7.2); the replay feeder; a host render of the web console for Playwright and axe, and an XSS test with hostile setting values. | per release | — |
+
+**Where v7.3.0 left this plan.**
+
+- **Phase 0:** done, with all three decisions made:
+  - OTA: refuse until a password exists, and signing (§5.1);
+  - ESP Web Tools: vendored;
+  - Pages: still from the branch root.
+- **Phase 1:** partly done. `tools/policy-check.sh` exists, the font paths
+  are fixed and `make shots` renders every scenario. The workflow, lint,
+  pins file, compile gate, size budgets and licence checks do not exist yet.
+- **Phase 2:** largely done for new code. 25 `logic/` files, 132 host tests
+  under ASan + UBSan, and every file at 93% lines or more. Not done yet: the
+  32-bit build, an enforced threshold, and the §3.1 extractions that are
+  still `static` in `web.cpp` and `feeder.cpp`.
+- **Phase 4:** the flasher half is done. ESP Web Tools is vendored, the page
+  has a CSP, and there are Playwright tests for the flasher and the
+  console. axe and static analysis are not.
+- **Phase 6:** the first full independent security review has happened (§7).
+  Its re-check pass and the HIL record are the next steps.
+
+The review also left open items that a test cannot settle yet. They are
+listed in [`ROADMAP.md`](ROADMAP.md) under "Open from the v7.3.0 review". Some
+of them affect testing:
+
+- The WebServer slow-client residue and HTTPClient's header phase can only be
+  shown on hardware (item 19 above, and the drip-server item in the v7.3.0
+  HIL list), not on the host.
+- A 404-route expiry, if one is built, needs a host test of the record format
+  first.
+- The history rewrite is verified by its own procedure: the tree of `main`
+  must be unchanged, a fresh leak sweep must come back clean, and every
+  stripped blob must be gone. It is not verified by this gate set.
 
 Total to the end of phase 5: about **two and a half to four weeks** of
 focused work. Phases 1 and 2 give most of the protection; phase 1 alone
