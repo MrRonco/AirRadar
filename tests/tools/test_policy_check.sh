@@ -128,6 +128,18 @@ for SH in $BASHES; do
     bad "$tag L11 a wrong entry count passed"
   AR_PRIVATE_IDENTIFIERS="$T/ids.txt" AR_PRIVATE_IDENTIFIERS_COUNT=2 gate "$SH" "$F" --require-private
   [ $rc -eq 0 ] && ok "$tag L11 the right entry count passes" || bad "$tag L11 the right entry count failed"
+
+  # -- outside a git checkout every git grep fails: that must not read as clean
+  F="$T/export-$RANDOM"; mkfixture "$F"; rm -rf "$F/.git"
+  echo "feeder at $PRIV_IP" >> "$F/README.md"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  if [ $rc -ne 0 ] && grep -q "FAIL \[git\]" "$T/out" && ! grep -q "policy-check: clean" "$T/out"; then
+    ok "$tag an export that is not a git checkout fails"
+  else
+    bad "$tag an export that is not a git checkout (rc $rc): $(tail -1 "$T/out")"
+  fi
+  leaks && bad "$tag the export case printed a matched value"
+  grep -qF "$F" "$T/out" && bad "$tag the export case printed the tree's path"
 done
 
 [ $fails -eq 0 ] && echo "policy-check tests: all passed" || echo "policy-check tests: $fails failed"

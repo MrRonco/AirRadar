@@ -45,6 +45,14 @@ set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$REPO" || exit 2
+# Nearly every check reads tracked files through git. Outside a checkout (a
+# `git archive` export, a tarball) each one would find nothing and the gate
+# would report "clean" over a tree it never looked at (leak review r2).
+if [ "$(git rev-parse --show-toplevel 2>/dev/null)" != "$(pwd -P)" ]; then
+  echo "FAIL [git] this tree is not the top of a git checkout: nothing could be checked"
+  echo "policy-check: 1 failure(s)"
+  exit 1
+fi
 
 REQUIRE_PRIVATE=0
 for a in "$@"; do
