@@ -27,6 +27,7 @@ struct FakePort : MapPort {
   std::vector<MapJob> jobs;
   std::vector<Write> writes;       // completed writes only
   std::set<int> files;             // ranges on flash (complete files)
+  std::set<int> legacyFiles;       // R2-C1: v7.2.x files, no trailer
   // model
   bool inFlight = false, stitched = false, failed = false;
   uint32_t doneAt = 0;
@@ -64,12 +65,13 @@ struct FakePort : MapPort {
   }
   bool tlsGateOpen() override { return gateOpen && !inFlight; }
   bool cacheHas(int km) override { cacheHasCalls++; return files.count(km) != 0; }
-  bool cacheLoadFront(int km) override {
-    if (!files.count(km)) return false;
+  MapLoad cacheLoadFront(int km) override {
+    const bool legacy = legacyFiles.count(km) != 0;
+    if (!files.count(km) && !legacy) return MAPL_MISS;
     if (writing && wrSrc == MAP_BUF_FRONT) frontTouchedWhileWriting = true;
     loads++;
     frontKm = km;
-    return true;
+    return legacy ? MAPL_LEGACY : MAPL_OK;
   }
   void cacheValidateKey() override {}
   bool cacheQueueWrite(int km, MapBuf src) override {
@@ -87,6 +89,7 @@ struct FakePort : MapPort {
     if (writeFails) return MAPW_DONE_FAIL;
     writes.push_back({wrKm, wrSrc == MAP_BUF_FRONT ? frontKm : backKm});
     files.insert(wrKm);
+    legacyFiles.erase(wrKm);       // overwritten in place, now with a trailer
     return MAPW_DONE_OK;
   }
   void swapBuffers() override {
@@ -120,7 +123,7 @@ void bootWithCurrentCached(MapSched& s, FakePort& p, const MapEnv& e) {
   mapSchedInit(s);
   p.files.insert(e.rangeKm);
   p.frontKm = e.rangeKm;
-  mapSchedBootLoaded(s, e.rangeKm, e.homeLat, e.homeLon);
+  mapSchedBootLoaded(s, e.rangeKm, e.homeLat, e.homeLon, false);
 }
 
 }  // namespace
@@ -345,4 +348,81 @@ TEST(map_prefetch_does_not_poll_flash_when_all_cached) {
   std::printf("    all cached, 10 s: %d cacheHas calls\n", p.cacheHasCalls);
   CHECK(p.cacheHasCalls <= kMapRangeSteps);
   CHECK_EQ(p.spawns, 0);
+}
+
+// ---- R2-C1: a kept v7.2.x map is shown, then replaced in place ----
+
+static int displayFetches(const FakePort& p, int km) {
+  int n = 0;
+  for (const MapJob& j : p.jobs) n += (!j.cacheOnly && j.rangeKm == km);
+  return n;
+}
+
+// The upgrade the owner chose: all four v7.2.6 files kept. The shown one gets
+// a verified fetch of its own (a prefetch skips the shown range, so nothing
+// else would ever replace it), and the other three are prefetched because a
+// legacy file never counts as cached.
+TEST(map_legacy_boot_shown_then_replaced_in_place) {
+  MapSched s;
+  FakePort p;
+  const MapEnv e = env(100);
+  mapSchedInit(s);
+  p.legacyFiles = {50, 100, 150, 250};
+  p.frontKm = 100;
+  mapSchedBootLoaded(s, 100, e.homeLat, e.homeLon, true);
+  p.cdnUp = true;
+  run(s, p, e, 5 * 60000);
+  CHECK_EQ(displayFetches(p, 100), 1);
+  CHECK(p.legacyFiles.empty());
+  CHECK_EQ((int)p.files.size(), 4);
+  for (const Write& w : p.writes) CHECK_EQ(w.fileKm, w.pixelsKm);
+  CHECK_EQ(p.frontKm, 100);
+  CHECK(s.haveImage);
+  CHECK_EQ(p.loads, 0);          // the shown file is never re-read from flash
+}
+
+// ... and while the provider still serves nothing usable, the kept map stays
+// on screen, untouched: no flash re-read per retry (each would be a 768 KB
+// read and a full map repaint, rule 8), no write, and retries on the backoff.
+TEST(map_legacy_survives_provider_outage) {
+  MapSched s;
+  FakePort p;
+  const MapEnv e = env(100);
+  mapSchedInit(s);
+  p.legacyFiles = {100};
+  p.frontKm = 100;
+  mapSchedBootLoaded(s, 100, e.homeLat, e.homeLon, true);
+  run(s, p, e, 10 * 60000);
+  std::printf("    R2-C1 outage: %d spawns, %d display, %d loads in 10 min\n", p.spawns,
+              displayFetches(p, 100), p.loads);
+  CHECK(displayFetches(p, 100) >= 1);
+  CHECK(p.spawns <= 6);
+  CHECK_EQ(p.loads, 0);
+  CHECK_EQ(s.generation, 1u);
+  CHECK(p.writes.empty());
+  CHECK_EQ(p.frontKm, 100);
+  CHECK(s.haveImage);
+}
+
+// A range change onto a kept file shows it at once, with no network -- and it
+// is then verified like the boot one.
+TEST(map_legacy_range_change_shown_offline_then_verified) {
+  MapSched s;
+  FakePort p;
+  MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  p.legacyFiles = {50};
+  e.rangeKm = 50;
+  e.wifiUp = false;
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 2000);
+  CHECK_EQ(p.frontKm, 50);
+  CHECK_EQ(s.appliedRange, 50);
+  CHECK_EQ(p.spawns, 0);
+  e.wifiUp = true;
+  p.cdnUp = true;
+  run(s, p, e, 5 * 60000);
+  CHECK_EQ(displayFetches(p, 50), 1);
+  CHECK(p.legacyFiles.empty());
+  CHECK(p.files.count(50) == 1);
 }

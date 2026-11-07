@@ -17,3 +17,8 @@ enum TlsDecision : uint8_t { TLS_GRANT, TLS_DENY_BUSY, TLS_DENY_YIELD, TLS_DENY_
 // busy: the slot is held. yieldWanted: an essential caller is waiting.
 // heapOk: internal heap is above the floor (ignored for essential callers).
 TlsDecision tlsDecide(bool busy, bool yieldWanted, bool essential, bool heapOk);
+
+// R2-C5: the feed's cloud pass found the slot busy. Make the holder yield
+// now, or skip this poll? deferredInARow: polls already skipped for a busy
+// slot since the last one that ran.
+bool tlsFeedShouldPreempt(uint8_t deferredInARow);

@@ -3,7 +3,7 @@
 // feeder.cpp — aircraft data acquisition (local feeder first, cloud fallback)
 //
 // Ported from the proven v6 fetch architecture (fetchAircraftData/fetchParse/
-// fillFilter/fetchStats/startFetch). Runs as a short-lived task on core 0:
+// feedFillFilter/fetchStats/startFetch). Runs as a short-lived task on core 0:
 //   * local feeder: plain HTTP, fast connect timeout, alternate
 //     /tar1090/data/ <-> /data/ path retry, seen_pos staleness skip
 //   * fallback: airplanes.live point query (radius from range, NM-capped)
@@ -29,6 +29,7 @@
 #include "../logic/text_valid.h"
 #include "../logic/feed_policy.h"
 #include "../logic/validate.h"
+#include "../logic/tls_policy.h"
 #include "feed_stream.h"
 #include "deadline_stream.h"
 
@@ -162,16 +163,6 @@ static bool buildAltUrl(const char* url, char* out, size_t outSz) {
 // ============================================================
 //  Parsing (shared by local + cloud) — v6 fetchParse semantics
 // ============================================================
-static void fillFilter(JsonObject f) {
-  f["hex"] = true; f["flight"] = true; f["lat"] = true; f["lon"] = true;
-  f["alt_baro"] = true; f["alt_geom"] = true; f["gs"] = true; f["track"] = true;
-  f["t"] = true; f["category"] = true; f["baro_rate"] = true; f["geom_rate"] = true;
-  f["squawk"] = true; f["r"] = true; f["seen_pos"] = true;
-  // v7 enrichment (aircraft DB fields; absent on some feeds — parsed defensively)
-  f["desc"] = true; f["ownOp"] = true; f["year"] = true; f["dbFlags"] = true;
-  f["nav_altitude_mcp"] = true;
-}
-
 static void parsePlane(JsonObject ac, ApiPlane& p) {
   memset(&p, 0, sizeof(ApiPlane));
   strlcpy(p.hex,      ac["hex"]      | "", sizeof(p.hex));
@@ -250,11 +241,13 @@ static volatile uint8_t  s_lastParseErr = FPE_OK;    // feederLastParseError()
 // what is kept is still only the nearest AR_MAX_TRACKS in range.
 static FeedParseErr fetchParse(StreamByteReader& in, bool local, const FeederJob& job) {
   StaticJsonDocument<FILTER_DOC_BYTES> filter;
-  fillFilter(filter.to<JsonObject>());      // one element, either dialect
+  feedFillFilter(filter.to<JsonObject>());  // one element, either dialect
   ElemJsonDocument elem(FEED_ELEM_DOC_BYTES);
-  if (elem.capacity() == 0) return FPE_ELEMENT_TOO_BIG;
+  // Our allocations, not the body: named as such (R2-C4), so a fragmented
+  // heap is not reported as a feeder sending oversized aircraft.
+  if (elem.capacity() == 0) return FPE_NO_MEMORY;
   ApiPlane* tmp = parseBuf();
-  if (!tmp) return FPE_ELEMENT_TOO_BIG;
+  if (!tmp) return FPE_NO_MEMORY;
 
   // The table holds AR_MAX_TRACKS. It used to keep the FIRST that many in
   // range, in the feeder's JSON order -- and readsb/tar1090 do not sort by
@@ -351,7 +344,9 @@ static void drainLocal(Stream& st, int clen, size_t consumed) {
 
 // One local URL. The outcome decides what happens next (logic/feed_policy):
 // only a feeder that could not be reached, or refused, sends us to the cloud.
-static FeedOutcome tryLocalUrl(const FeederJob& job, const char* url) {
+// perr: why a 200's body was unusable (FPE_OK otherwise).
+static FeedOutcome tryLocalUrl(const FeederJob& job, const char* url, FeedParseErr& perr) {
+  perr = FPE_OK;
   WiFiClient& net = lanSocket(url);
   HTTPClient http;
   http.setConnectTimeout(HTTP_LAN_CONNECT_MS);
@@ -368,7 +363,6 @@ static FeedOutcome tryLocalUrl(const FeederJob& job, const char* url) {
   }
   http.addHeader("Connection", "keep-alive");   // HTTP/1.0 needs this spelled out
   const int code = http.GET();
-  FeedParseErr perr = FPE_OK;
   if (code == 200) {
     // C8: the body ends at a deadline, not when the server decides to stop.
     DeadlineStream st(http.getStream(), AR_FEED_LOCAL_BODY_MS, HTTP_LAN_TIMEOUT_MS,
@@ -381,20 +375,26 @@ static FeedOutcome tryLocalUrl(const FeederJob& job, const char* url) {
       Serial.printf("[feeder] local body cut off: %s\n", budgetStopName(st.stopReason()));
   }
   http.end();                                   // reuse=true -> socket stays open
-  const FeedOutcome o = feedOutcomeFromCode(code, perr == FPE_OK);
-  if (o == FEED_BAD_BODY) noteParseFail(perr);
+  const FeedOutcome o = feedOutcomeFromCode(code, perr);
+  if (o == FEED_BAD_BODY || o == FEED_NOT_A_FEED) noteParseFail(perr);
   if (o != FEED_OK) Serial.printf("[feeder] local %s -> HTTP %d\n", shown, code);
   return o;
 }
 
-// FEED_OK, or why not. FEED_BAD_BODY means the feeder answered and the cloud
-// must not be asked (C7: it would send the home position to a third party).
-static FeedOutcome tryLocal(const FeederJob& job) {
+// FEED_OK, or why not, for the local pass as a whole. FEED_BAD_BODY and
+// FEED_NOT_A_FEED mean the feeder answered and the cloud must not be asked
+// (C7: it would send the home position to a third party). perr: the body
+// fault behind that answer, for the panel.
+static FeedOutcome tryLocal(const FeederJob& job, FeedParseErr& perr) {
   char alt[FEED_URL_MAX];
   const bool haveAlt = buildAltUrl(job.feedUrl, alt, sizeof(alt));
-  const FeedOutcome o = tryLocalUrl(job, job.feedUrl);
+  const FeedOutcome o = tryLocalUrl(job, job.feedUrl, perr);
   if (feedAfterLocal(o, haveAlt, false) != FEEDN_TRY_ALT) return o;
-  return tryLocalUrl(job, alt);
+  FeedParseErr altErr = FPE_OK;
+  const FeedOutcome a = tryLocalUrl(job, alt, altErr);
+  const FeedOutcome both = feedCombineAlt(o, a);   // R2-C4: a 200 stays local
+  if (both == a) perr = altErr;
+  return both;
 }
 
 // The feed is the one essential TLS user. If the slot is busy -- in practice
@@ -414,11 +414,27 @@ static bool tlsAcquireEssentialWait(uint32_t maxMs) {
   return got;
 }
 
+// Cloud polls skipped in a row because the slot was held (R2-C5). Feeder
+// task only, and only one feeder task exists at a time.
+static uint8_t s_cloudDeferred = 0;
+
 static bool tryCloud(const FeederJob& job) {
-  if (!tlsAcquireEssentialWait(AR_TLS_ESSENTIAL_WAIT_MS)) {   // essential: floor-exempt
-    Serial.println("[feeder] TLS busy - cloud pass skipped");
-    return false;                           // next poll retries in 8s
+  // R2-C5: a held slot is, in practice, the map mid-mosaic, and making it
+  // yield costs it a torn-down session and a new handshake. Skip one poll
+  // first (tracks stay fresh, see AR_TLS_FEED_DEFER_POLLS); only the next
+  // one preempts.
+  if (!tlsTryAcquire(true)) {
+    if (!tlsFeedShouldPreempt(s_cloudDeferred)) {
+      s_cloudDeferred++;
+      Serial.println("[feeder] TLS held - cloud pass deferred one poll");
+      return false;
+    }
+    if (!tlsAcquireEssentialWait(AR_TLS_ESSENTIAL_WAIT_MS)) {   // essential: floor-exempt
+      Serial.println("[feeder] TLS busy - cloud pass skipped");
+      return false;                         // next poll retries in 8s
+    }
   }
+  s_cloudDeferred = 0;
   int radiusNm = (int)ceilf(job.rangeKm / AR_KM_PER_NM);
   if (radiusNm > AR_CLOUD_RADIUS_NM_CAP) radiusNm = AR_CLOUD_RADIUS_NM_CAP;
   char url[CLOUD_URL_MAX];
@@ -508,7 +524,12 @@ static void fetchStats(const FeederJob& job) {
 static void fetchAircraft(const FeederJob& job) {
   if (WiFi.status() != WL_CONNECTED) { postPendingFail(); return; }
 
-  const FeedOutcome local = tryLocal(job);  // 1) local feeder — LAN, plain HTTP
+  FeedParseErr perr = FPE_OK;
+  const FeedOutcome local = tryLocal(job, perr);  // 1) local feeder — LAN, plain HTTP
+  // R2-C4: what the Overview's status row names while the feeder answers
+  // with something unusable. Cleared by any pass that was not that.
+  g_feedUnusable = (local == FEED_BAD_BODY || local == FEED_NOT_A_FEED) ? (uint8_t)perr
+                                                                         : (uint8_t)FPE_OK;
   if (local == FEED_OK) {
     if (millis() - s_lastStatsStart >= AR_POLL_STATS_MS) {
       s_lastStatsStart = millis();

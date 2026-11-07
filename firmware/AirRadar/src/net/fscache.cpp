@@ -6,6 +6,8 @@
 #include <esp_partition.h>
 #include "fscache.h"
 #include "../logic/fs_plan.h"
+#include "../logic/flash_gate.h"
+#include "../config.h"
 
 // Bytes inspected at each end. The head is where the FAT boot sector sits on
 // a fresh volume; the tail holds wear levelling's state and config sectors.
@@ -13,8 +15,9 @@
 static const size_t kProbeBytes = 4096;
 static const int    kTailSectors = 3;
 
-static bool s_decided = false;
-static bool s_ok = false;
+static bool    s_decided = false;
+static bool    s_ok = false;
+static FsState s_state = FS_STATE_UNDECIDED;   // fsCacheState()
 
 static bool rangeErased(const esp_partition_t* p, size_t offset, size_t len, uint8_t* buf) {
   for (size_t done = 0; done < len; done += kProbeBytes) {
@@ -40,7 +43,8 @@ bool fsCacheMount() {
       free(buf);
     }
   }
-  switch (fsMountPlan(p != nullptr, head, tail)) {
+  const FsPlan plan = fsMountPlan(p != nullptr, head, tail);
+  switch (plan) {
     case FS_PLAN_NONE:
       Serial.println("[fs] no FAT partition - caches off");
       s_ok = false;
@@ -57,5 +61,13 @@ bool fsCacheMount() {
       if (!s_ok) Serial.println("[fs] cache mount failed - caches off this boot, nothing wiped");
       break;
   }
+  s_state = fsStateAfter(plan, s_ok);
   return s_ok;
 }
+
+const char* fsCacheState() { return fsStateName(s_state); }
+bool fsCacheOk() { return fsStateUsable(s_state); }
+
+static FlashGate s_gate = {0, false};
+void fsFlashNote(uint32_t nowMs) { flashGateNote(s_gate, nowMs); }
+bool fsFlashQuiet(uint32_t nowMs) { return flashGateQuiet(s_gate, nowMs, AR_FS_WRITE_GUARD_MS); }

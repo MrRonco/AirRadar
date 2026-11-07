@@ -15,6 +15,7 @@
 #include "brandcolor.h"
 #include "../core/tracks.h"
 #include "../net/logos.h"
+#include "../logic/feed_policy.h"
 
 // ============================================================
 //  Layout constants (content coords)
@@ -1049,7 +1050,12 @@ static void updateOverview(uint32_t nowMs) {
     setHiddenCached(s_ovNearCpa, true);
   }
 
-  if (g_feedIsLocal && g_feedMsgRate >= 0.0f)
+  // R2-C4: the feeder answers, but with nothing usable. Without this the
+  // scope just went STALE, and the only diagnosis was /metrics.
+  const FeedParseErr unusable = (FeedParseErr)g_feedUnusable;
+  // The rate is the feeder's own stats endpoint, so it can read healthy while
+  // its aircraft feed is unusable -- and the row needs the width.
+  if (g_feedIsLocal && g_feedMsgRate >= 0.0f && unusable == FPE_OK)
     snprintf(b, sizeof(b), "%d/s", (int)(g_feedMsgRate + 0.5f));
   else
     snprintf(b, sizeof(b), "");
@@ -1063,6 +1069,11 @@ static void updateOverview(uint32_t nowMs) {
   if (!g_wifiUp) {
     snprintf(b, sizeof(b), "OFFLINE");
     sc = C_RED;
+  } else if (unusable != FPE_OK) {
+    // "FEED · NO ARRAY" is 15 characters, the row's whole width after the
+    // dot (AR_FEED_PANEL_TOKEN_MAX). Amber like STALE: data is not arriving.
+    snprintf(b, sizeof(b), "FEED · %s", feedPanelToken(unusable));
+    sc = C_AMBER;
   } else if (!g_lastGoodApply ||
              (int32_t)(nowMs - g_lastGoodApply) > (int32_t)AR_STALE_FEED_MS) {
     snprintf(b, sizeof(b), "STALE");

@@ -3,6 +3,7 @@
 // all 15 tiles).
 #include "minitest.h"
 #include "logic/fetch_budget.h"
+#include "config.h"
 #include "logic/tls_policy.h"
 
 // The reviewer's drip: one byte every 3 s against a 4 s per-read timeout
@@ -101,4 +102,75 @@ TEST(tls_essential_gets_slot_between_tiles) {
          (unsigned)feedAt);
   CHECK(feedGot);
   CHECK(feedAt >= 1000 && feedAt - 1000 <= 800 + 10);
+}
+
+// ---- R2-C5: the hand-over costs the map a handshake per yield ----
+namespace {
+struct HandoverRun {
+  int mapRehandshakes = 0;      // client.stop() + a new TLS session for the map
+  int feedFetches = 0;
+  uint32_t maxGapMs = 0;        // longest wait between two good feed fetches
+  uint32_t mosaicsDoneAt = 0;
+};
+
+// Cloud-only unit, first boot: four mosaics back to back (the shown range and
+// three prefetches), 15 tiles of 1.5 s each, a cloud poll every 8 s that takes
+// 1.5 s itself. Real tlsDecide(); the feed's choice is tlsFeedShouldPreempt().
+HandoverRun simulateFirstBoot() {
+  HandoverRun r;
+  const uint32_t kTileMs = 1500, kFeedMs = 1500, kPollMs = 8000;
+  bool busy = false, yieldWanted = false;
+  bool mapHolds = false, mapWantsBack = false, feedHolds = false, feedWaiting = false;
+  int mosaic = 0, tile = 0;
+  uint32_t tileDoneAt = 0, feedDoneAt = 0, nextPoll = 0, lastGood = 0;
+  uint8_t deferred = 0;
+  for (uint32_t now = 0; now < 10u * 60u * 1000u && mosaic < 4; now += 10) {
+    // map task
+    if (!mapHolds && tlsDecide(busy, yieldWanted, false, true) == TLS_GRANT) {
+      busy = mapHolds = true;
+      if (mapWantsBack) { r.mapRehandshakes++; mapWantsBack = false; }
+      tileDoneAt = now + kTileMs;
+    } else if (mapHolds && now >= tileDoneAt) {
+      if (++tile == 15) { tile = 0; mosaic++; busy = mapHolds = false; continue; }
+      if (yieldWanted) { busy = mapHolds = false; mapWantsBack = true; }  // yield here
+      else tileDoneAt = now + kTileMs;
+    }
+    // feed task
+    if (feedHolds && now >= feedDoneAt) {
+      busy = feedHolds = false;
+      r.feedFetches++;
+      if (lastGood && now - lastGood > r.maxGapMs) r.maxGapMs = now - lastGood;
+      lastGood = now;
+    }
+    if (!feedHolds && (feedWaiting || now >= nextPoll)) {
+      if (!feedWaiting) nextPoll = now + kPollMs;
+      if (tlsDecide(busy, yieldWanted, true, true) == TLS_GRANT) {
+        busy = feedHolds = true; feedWaiting = yieldWanted = false; deferred = 0;
+        feedDoneAt = now + kFeedMs;
+      } else if (feedWaiting || tlsFeedShouldPreempt(deferred)) {
+        feedWaiting = yieldWanted = true;
+      } else {
+        deferred++;                  // skip this poll; the next one preempts
+      }
+    }
+    r.mosaicsDoneAt = now;
+  }
+  return r;
+}
+}  // namespace
+
+// v7.3.0-rc1 preempted on every poll: each one cost the map a teardown and a
+// fresh ~35 KB handshake (rule 11's fragmentation engine). Skipping one poll
+// first halves that, and a skipped poll leaves tracks fresh: two cloud polls
+// are 16 s, inside AR_STALE_TRACK_MS.
+TEST(tls_feed_defers_one_poll_before_preempting) {
+  const HandoverRun r = simulateFirstBoot();
+  std::printf("    R2-C5 first boot: %d map re-handshakes, %d feed fetches, max gap %u ms,"
+              " mosaics done at %u ms\n", r.mapRehandshakes, r.feedFetches,
+              (unsigned)r.maxGapMs, (unsigned)r.mosaicsDoneAt);
+  CHECK(r.mapRehandshakes <= 6);
+  CHECK(r.maxGapMs < (uint32_t)AR_STALE_TRACK_MS);
+  CHECK(!tlsFeedShouldPreempt(0));
+  CHECK(tlsFeedShouldPreempt(AR_TLS_FEED_DEFER_POLLS));
+  CHECK(tlsFeedShouldPreempt(255));
 }

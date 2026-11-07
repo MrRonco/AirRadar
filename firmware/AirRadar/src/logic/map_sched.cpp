@@ -25,8 +25,9 @@ void mapSchedInit(MapSched& s) {
   backoffInit(s.autoBackoff, AR_MAP_RETRY_MS, AR_MAP_BACKOFF_CAP_MS);
 }
 
-void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon) {
+void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon, bool legacy) {
   s.haveImage = true;
+  s.frontLegacy = legacy;
   s.generation++;
   s.appliedRange = km;
   s.appliedLat = lat;
@@ -54,6 +55,12 @@ static void noteHome(MapSched& s, const MapEnv& env) {
 
 static int stepIndex(int km) {
   static const int steps[] = AR_RANGE_STEPS;
+  // kMapRangeSteps is a literal so the header stays plain; these keep it
+  // honest (R2-C8). A fifth range would otherwise index past steps[] and past
+  // the uint8_t knownCached bitmask without a word from the compiler.
+  static_assert(sizeof(steps) / sizeof(steps[0]) == (size_t)kMapRangeSteps,
+                "kMapRangeSteps must equal the number of AR_RANGE_STEPS entries");
+  static_assert(kMapRangeSteps <= 8, "knownCached is a uint8_t bitmask");
   for (int i = 0; i < kMapRangeSteps; i++)
     if (steps[i] == km) return i;
   return -1;
@@ -71,8 +78,9 @@ static bool queueWrite(MapSched& s, MapPort& port, int km, MapBuf src) {
   return true;
 }
 
-static void showFromCache(MapSched& s, const MapEnv& env) {
+static void showFromCache(MapSched& s, const MapEnv& env, MapLoad how) {
   s.haveImage = true;
+  s.frontLegacy = (how == MAPL_LEGACY);
   s.generation++;
   s.appliedRange = env.rangeKm;
   s.appliedLat = env.homeLat;
@@ -101,6 +109,7 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
     } else {
       port.swapBuffers();
       s.haveImage = true;
+      s.frontLegacy = false;               // verified pixels replace kept ones
       s.generation++;
       s.appliedRange = s.job.rangeKm;
       s.appliedLat = s.job.lat;
@@ -119,13 +128,21 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
     const bool mismatch = !s.haveImage || s.appliedRange != env.rangeKm || !sameHome;
     if (mismatch) {
       s.lastHealMs = nowMs;
-      if (sameHome && !s.writeBusy && port.cacheLoadFront(env.rangeKm)) {
-        showFromCache(s, env);
+      const MapLoad got = (sameHome && !s.writeBusy) ? port.cacheLoadFront(env.rangeKm)
+                                                     : MAPL_MISS;
+      if (got != MAPL_MISS) {
+        showFromCache(s, env, got);
       } else if (backoffReady(s.autoBackoff, nowMs)) {
         // C1: v7.2.6 re-armed a fetch here every 15 s however often the last
         // one had failed -- ~40 TLS tasks in 10 min with the CDN down.
         s.refreshWanted = true;
       }
+    } else if (s.frontLegacy && !s.retryArmed && backoffReady(s.autoBackoff, nowMs)) {
+      // R2-C1: the right map is on screen but nothing proves it. A prefetch
+      // never fetches the shown range, so without this the kept file would
+      // be shown for good. Same backoff as every automatic fetch.
+      s.lastHealMs = nowMs;
+      s.refreshWanted = true;
     }
   }
 
@@ -175,13 +192,20 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
   // 2c) Refresh: flash FIRST. A cached range needs no tiles, no TLS and no
   //     Wi-Fi, so the range button changes the map instantly even with the
   //     gate shut.
-  if (s.refreshWanted && !port.taskInFlight() && !port.taskStitched() && !s.writeBusy &&
-      env.mapEn && env.fsOk) {
+  //     R2-C1: except when that file is the kept one already on screen --
+  //     re-reading it would be 768 KB of flash and a full map repaint per
+  //     retry (rule 8) for the same pixels; what is wanted is the network.
+  const bool showingKept = s.frontLegacy && s.haveImage && s.appliedRange == env.rangeKm &&
+                           fabs(s.appliedLat - env.homeLat) <= kHomeEps &&
+                           fabs(s.appliedLon - env.homeLon) <= kHomeEps;
+  if (s.refreshWanted && !showingKept && !port.taskInFlight() && !port.taskStitched() &&
+      !s.writeBusy && env.mapEn && env.fsOk) {
     port.cacheValidateKey();
-    if (port.cacheLoadFront(env.rangeKm)) {
+    const MapLoad got = port.cacheLoadFront(env.rangeKm);
+    if (got != MAPL_MISS) {
       s.refreshWanted = false;
       s.retryArmed = false;
-      showFromCache(s, env);
+      showFromCache(s, env, got);
       return;
     }
   }

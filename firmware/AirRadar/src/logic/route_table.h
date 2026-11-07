@@ -47,10 +47,16 @@ bool routeStore(RouteTable& t, const char* key, const char* org, const char* dst
 bool routeFlushDue(const RouteTable& t, uint32_t nowMs, uint32_t flushMs);
 void routeMarkFlushed(RouteTable& t);
 
-// After reading n raw records from flash into t.recs: force every field to be
-// NUL-terminated, drop records that fail validation, compact, and set t.n.
+// After reading n raw records from flash into t.recs: drop records with a
+// field that is not NUL-terminated within its width or that fails validation,
+// compact, and set t.n.
 // Returns the number kept.
 int  routeLoadSanitize(RouteTable& t, int nRead);
+
+// R2-C8: the flush could not be written (open failed, short write). The table
+// stays dirty and is due again retryMs from now, instead of being marked
+// clean and waiting for an unrelated store to dirty it again.
+void routeFlushFailed(RouteTable& t, uint32_t nowMs, uint32_t flushMs, uint32_t retryMs);
 
 // S9: adsbdb's answer held to the cache's alphabets before it is stored or
 // shown: an airport that is not "" or [A-Z0-9]{3,4} becomes "" (unknown), and

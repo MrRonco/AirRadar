@@ -41,6 +41,7 @@ volatile bool g_routeResFinal = false;
 volatile bool g_routeResReady = false;
 
 volatile bool g_fetchInProgress = false;
+volatile uint8_t g_feedUnusable = 0;      // FPE_OK
 volatile bool g_routeFetching = false;
 Screen g_screen = SCR_MAIN;
 bool   g_wifiUp = false;

@@ -157,7 +157,10 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    cost more than one 9 KB write — this was tried and reverted; the map chunks
    only because its write is 750 KB, where size genuinely dominates), and the
    only lever at small sizes is **frequency**. Route cache is now 15 min, logo
-   saves one per 45 s. Both are mitigation, not cure.
+   saves one per 45 s, and since v7.3.0 neither runs within
+   `AR_FS_WRITE_GUARD_MS` (5 s) of any other flash write — `fsFlashQuiet()`
+   in `net/fscache`; the map's chunks never wait but are noted. All of it is
+   mitigation, not cure.
 23. **Shake vs flicker is the triage.** A *whole-screen shake* is the RGB panel's
    DMA starved of PSRAM bandwidth — look for MSPI contention: flash writes, or
    rule 2's modem sleep. A *local flicker or tear* is an oversized LVGL repaint —
@@ -171,8 +174,11 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    ramp would have left every device that already had a cache showing the old
    map **forever** — the fetch never runs, so there is nothing to notice, no
    error, and no way to tell from the panel that the new code is even running.
-   The key now carries `AR_MAP_RECIPE`; bump it whenever the style, the tint or
-   the resample changes. The same trap exists for `/lg/` and `/rt/tbl`.
+   Bump `AR_MAP_RECIPE` whenever the style, the tint or the resample changes.
+   Since v7.3 the recipe is checked per file, in the trailer (rule 37);
+   `/mp/key` decides only the place, so a recipe bump refetches each range
+   and overwrites it in place rather than wiping. The same trap exists for
+   `/lg/` and `/rt/tbl`.
 25. **(v7.2.4) Whoever decides WHETHER a label appears must decide WHERE.** The
    declutter pass chose which callsigns to draw; `blipLabelSide` independently
    chose which side each one hung on, knowing only about the disc edge and the
@@ -289,10 +295,12 @@ failures nobody would have seen until the day they mattered.
    device permanently. `logic/tile_guard.cpp` refuses a mosaic when a tile's
    ETag starts with `"wm-` or when every tile has the same CRC, and a refused
    mosaic is never resampled or written; `/metrics` reports
-   `airradar_map_status{reason="provider_placeholder"}`. Same lesson as
-   RainViewer's "Zoom Level Not Supported" tile in v7.2.3: a decodable image
-   proves nothing about what it shows. The identical-tile test assumes a
-   mosaic is never all one tile, which a receiver at sea would break.
+   `airradar_map_status{reason="provider_placeholder"}` for the ETag and
+   `identical_tiles` for the CRC rule, which is a suspicion rather than the
+   provider's mark. Same lesson as RainViewer's "Zoom Level Not Supported"
+   tile in v7.2.3: a decodable image proves nothing about what it shows. A
+   mosaic of identical tiles that are each one flat colour is open water (a
+   receiver at sea), not a placeholder, and is accepted (R2-C3).
 36. **(v7.3) A parser's buffer does not bound the body, and a parse failure is
    not an outage.** The feed was deserialised whole into a 64 KB document; at
    about 540 B per fully populated aircraft on the device, it overflowed
@@ -303,7 +311,13 @@ failures nobody would have seen until the day they mattered.
    `logic/feed_policy.cpp` allows the cloud only when the feeder could not be
    reached or answered something other than 200. A body that arrived and could
    not be used is a local fault: it is counted on `/metrics`
-   (`airradar_feed_parse_failures`) and never leaves the LAN.
+   (`airradar_feed_parse_failures`), named on the Overview status row
+   (`FEED · NO ARRAY`, `CUT OFF`, `BAD JSON`, `TOO BIG`, `NO RAM`) and never
+   leaves the LAN. One exception to "no second try": a 200 with no aircraft
+   array at all is most likely the wrong one of `/data/` and `/tar1090/data/`,
+   so the sibling path is tried — and the pass as a whole still counts as
+   answered, so the sibling's 404 cannot send it to the cloud
+   (`feedCombineAlt`, R2-C4).
 37. **(v7.3) A cache file must prove what it holds, in the same write that
    stores it.** Rule 24 put the recipe in the key, but nothing checked the
    *file*: a stale `s_cacheOnlyRange` could write a 150 km map into `/mp/r50`
@@ -313,8 +327,12 @@ failures nobody would have seen until the day they mattered.
    the same pass as the pixels, so they cost no extra write (rule 22). A file
    that fails its check is **ignored, not deleted**: a delete is a flash write,
    and the refetch overwrites it in place anyway. `/rt/tbl` is re-validated
-   record by record at load instead. Note that `AR_MAP_RECIPE` 4 rejects every
-   v7.2.6 map, so every upgraded device refetches once.
+   record by record at load instead. A v7.2.x map has no trailer; while
+   `/mp/key` still names the same home and a pre-trailer recipe, it is **kept
+   and shown** for its own range until a verified fetch overwrites it
+   (`mapCacheClassify`, R2-C1). Rc1 wiped them instead, which on a placeholder
+   provider left the panel with no map at all, and the wipe added no safety the
+   trailer did not already give.
 38. **(v7.3) Format the cache partition only when it is erased, and decide
    before the first mount.** `FFat.begin(true)` formats on `FR_NO_FILESYSTEM` or
    `FR_INT_ERR`, and a virgin partition, a damaged boot sector and a transient
@@ -409,8 +427,9 @@ README lists the sources; these are the details that matter in the code.
 - **Base map** — 5×3 CARTO `dark_nolabels` stitch → blue-tint → coverage-lens
   dim → **bearing bezel** → 800×480 RGB565. The transient 1.9 MB mosaic is
   freed immediately after resampling. Cached to FATFS `/mp/r<km>` keyed by
-  `/mp/key`, which carries {lat, lon, `AR_MAP_RECIPE`} — see rule 24 — and each
-  file ends in its own trailer (rule 37). Every tile passes `logic/png_check.cpp`
+  `/mp/key`, which records where the cache was built (only a new place wipes
+  it), and each file ends in its own trailer carrying `AR_MAP_RECIPE` (rules 24
+  and 37). Every tile passes `logic/png_check.cpp`
   before LovyanGFX decodes it (its stride arithmetic wraps on a crafted IHDR),
   and the mosaic passes the placeholder test (rule 35). Every automatic fetch
   shares one backoff, 30 s doubling to 1 h (`logic/map_sched.cpp`); only a range
@@ -432,8 +451,9 @@ README lists the sources; these are the details that matter in the code.
   `/lg` is capped at `AR_LOGO_FS_MAX` (512); when full, one 45 s gap evicts and
   the next saves, so it is still one FATFS operation per gap (rule 22).
 - **Route cache** — 192 entries mirrored to FATFS `/rt/tbl`, flushed 15 min
-  after the first unflushed change (rule 22). A record that today's validation
-  would not write is dropped at load and fetched again.
+  after the first unflushed change (rule 22). A flush that fails stays dirty
+  and is retried after `AR_ROUTE_FLUSH_RETRY_MS`. A record that today's
+  validation would not write is dropped at load and fetched again.
 - **Cache partition** — mounted once per boot by `net/fscache.cpp` for all three
   caches; formatted only when the raw partition is erased (rule 38).
 - **TLS discipline (non-negotiable):** one secure connection at a time via
@@ -443,7 +463,11 @@ README lists the sources; these are the details that matter in the code.
   stitch, so the feed's cloud pass now raises "yield wanted" while it waits
   (`logic/tls_policy.cpp`): optional callers cannot take the slot, and the map
   task hands it over between tiles and takes it back or abandons the mosaic.
-  Any new long holder must yield between units of work the same way.
+  Each hand-over costs the map a new handshake, so the feed first skips
+  `AR_TLS_FEED_DEFER_POLLS` (1) poll and only the next one preempts; two cloud
+  polls (16 s) still sit inside the 20 s fresh window, and a `static_assert`
+  keeps it that way (R2-C5). Any new long holder must yield between units of
+  work the same way.
 
 ## NVS schema (Preferences namespace `"radar"`)
 

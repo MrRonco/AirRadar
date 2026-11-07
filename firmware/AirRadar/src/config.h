@@ -11,8 +11,9 @@
 // ============================================================
 #define AR_VERSION       "7.3.0"
 // Contact URL included on purpose: several keyless APIs (Planespotters for
-// one) reject a bare product token with 403.
-#define AR_USER_AGENT    "ESP32-AirRadar/7.2 (+https://" AR_REPO_URL ")"
+// one) reject a bare product token with 403. The version is AR_VERSION, never
+// a literal: rc1 told every upstream it was 7.2 (R2-C6).
+#define AR_USER_AGENT    "ESP32-AirRadar/" AR_VERSION " (+https://" AR_REPO_URL ")"
 #define AR_REPO_URL      "github.com/MrRonco/AirRadar"
 #define AR_AUTHOR_LINE   "A hobby ADS-B radar by Franco Raso"
 #define AR_MDNS_NAME     "airradar"
@@ -351,6 +352,14 @@
 // as they were; these bound the whole transfer, so a drip-feeding upstream
 // can hold a task, its in-progress flag and the TLS slot for this long and no
 // longer. Byte caps bound bodies whose content is skipped by a filter.
+// One shared quiet period across the FATFS writers (logic/flash_gate, R2-C8).
+// Each write blocks the MSPI bus for 150-330 ms (rule 22); the optional
+// writers (route flush, logo save/evict) wait until no flash operation has
+// happened for this long, so two stalls never land back to back.
+#define AR_FS_WRITE_GUARD_MS    5000
+// A route flush that could not be written is retried after this, not marked
+// clean (rc1 then lost every route until an unrelated store re-dirtied it).
+#define AR_ROUTE_FLUSH_RETRY_MS (5UL * 60UL * 1000UL)
 #define AR_FEED_LOCAL_BODY_MS   8000
 #define AR_FEED_CLOUD_BODY_MS   15000
 #define AR_FEED_BODY_MAX_BYTES  (4UL * 1024UL * 1024UL)
@@ -365,3 +374,14 @@
 // After yielding between tiles, the map task waits this long to get the slot
 // back before it abandons the mosaic (a failure: the B2 backoff applies).
 #define AR_MAP_TLS_REACQUIRE_MS  30000
+// R2-C4: a feed that answers 200 with a body we cannot use is named on the
+// panel, in the Overview status row: "FEED · <token>". The row has 121 px
+// after the live dot; font_micro13 advances 7.8 px, so 15 characters fit and
+// "FEED · " takes 7. Shared with WP-A2 (web) only through this constant.
+#define AR_FEED_PANEL_TOKEN_MAX  8
+// R2-C5: a cloud poll that finds the TLS slot held (in practice by the map,
+// mid-mosaic) skips this many polls before it makes the holder yield. Every
+// yield costs the map a torn-down session and a new handshake. One skipped
+// poll is 16 s between fixes, inside AR_STALE_TRACK_MS (20 s): tracks stay
+// solid. Asserted in logic/tls_policy.cpp.
+#define AR_TLS_FEED_DEFER_POLLS  1

@@ -39,7 +39,7 @@ in most rows.
 | Area | Today | Gap |
 |---|---|---|
 | CI | **None.** There is no workflow; `.github/` holds only `FUNDING.yml`. | Every gate below. |
-| Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **132 tests, 0 failed checks**, 25 logic files. It links OpenSSL 3's libcrypto as the oracle for the OTA framing. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
+| Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **132 tests, 0 failed checks**, 25 logic files. It links OpenSSL 3's libcrypto as the oracle for the OTA framing. A second binary, `run_core`, links real firmware modules the logic suite cannot reach (`core/tracks.cpp` with `desktop/shim/`, and `net/feed_stream.h` with ArduinoJson 6.21.6 from the Arduino library folder), because the round-2 review's mutants survived exactly there. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
 | Coverage | `make -C tests/host coverage` (clang source-based). Every logic file is at **≥ 93% lines** (lowest `feed_policy.cpp` 93.3%); total 99.2% lines, 88.2% branches. | The 80% threshold is in the Makefile's comment and in `CLAUDE.md`, not in a checked-in file that fails the run (§4.3). |
 | Browser tests | `tests/web/`: Playwright tests for the console (`console_csp`, `console_xss`, via `run.sh`) and the flasher (`flasher.test.mjs`, via `npm test`, Playwright pinned by lockfile). | Not in CI; no axe scan. |
 | Release checks | `tests/release/no-diag-endpoints.sh` (no `AR_DIAG` endpoint in a release ELF) and `ota-rollback-hook.sh` (the `verifyRollbackLater` override is linked); `tests/tools/test_ota_sign.sh` (the signer, with throwaway keys); `tests/tools/test_release_out.sh` (`release-build.sh --out` refuses anything but its own output). | Run by hand. |
@@ -192,7 +192,7 @@ test, it becomes one, so the lesson can't be lost.
 | 18 and 29: counters and comparable counts | Every metric published on `/metrics` must be written somewhere (a policy check over `web.cpp` and the metric sources), and the `OF n` disclosure test compares the same population. |
 | 20: `LV_INV_BUF_SIZE` overflow | Harness: the crowded scenario must never produce a full-screen flush after the first frame (§4.7). |
 | 8 and 19: change-cache every write; z-order invalidates the parent | Harness: a static scenario must flush **zero** pixels on later ticks (§4.7). |
-| 24: the cache key covers the recipe | Changing `AR_MAP_RECIPE` must change the key, and so must a style or tint constant (assert they all feed the key). |
+| 24: the cache covers the recipe | Changing `AR_MAP_RECIPE` must fail every file's trailer, and so must a style or tint constant (assert they all feed it). The key decides only the place (`test_cache_rec.cpp`). |
 | 26: the content box subtracts the border | A harness assertion: `lv_obj_get_content_width()` of each card equals `CONTENT_W` in `ui_cards.cpp`. Comparing the constant with its own formula would prove nothing (rule 27); comparing it with what LVGL actually lays out does. |
 | 28: the merged image uses `--flash-mode keep` | Image test: byte 2 of the merged image is `0x02`, and each component is byte-identical to the build output (§4.9). |
 | 30: validate the whole string | `numericArg` with `12,34`, `1e5`, `--1`, `.`, `1.2.3`, whitespace, an empty string, and very long input. |
@@ -215,7 +215,7 @@ Rules 31-38 arrived with their tests:
 | 33: no inline handlers under the CSP | `tests/web/console_csp.test.cjs` |
 | 34: the request gate | `test_req_gate.cpp` (including a Content-Length that wraps 32 bits) |
 | 35: provider placeholder | `test_tile_guard.cpp` |
-| 36: streamed feed, no cloud on a bad body | `test_feed_stream.cpp` (0 to 2,000 aircraft), `test_feed.cpp` |
+| 36: streamed feed, no cloud on a bad body | `test_feed_stream_json.cpp` (the real parser and filter: 0 to 2,000 aircraft, every truncation, no over-read), `test_feed_stream.cpp`, `test_feed.cpp` |
 | 37: a cache file proves what it holds | `test_cache_rec.cpp`, `test_logos.cpp`, `test_routes.cpp` |
 | 38: format only an erased partition | `test_fs_plan.cpp` |
 
@@ -684,10 +684,10 @@ install is tested on a **spare or deliberately erased board**.
 | 9 | A request with a foreign `Host` | 403 (rule 15) |
 | 10 | 30-minute watch, plus `/api/stalls` | No whole-screen shake. No long stalls with zero flushed pixels beyond the previous release's rate (rule 23). |
 | 11 | Heap soak (2 h minimum; **24 h** if the change touches tasks, TLS, JSON documents or flash writes) | `heap_min` and `heap_largest` stay above `AR_TLS_HEAP_FLOOR`/`AR_TLS_BLOCK_FLOOR`; no unexpected shed fetches; no reboot |
-| 12 | Map cache across a reboot, and after an `AR_MAP_RECIPE` bump | Cached map reused; recipe change refetches (rule 24) |
+| 12 | Map cache across a reboot, and after an `AR_MAP_RECIPE` bump | Cached map reused; recipe change refetches each range in place, no wipe (rule 24) |
 | 13 | MQTT to Home Assistant | Discovery entities appear; the emergency binary sensor exists |
 | 14 | Night mode | Blanks in the window; a tap wakes it for 30 s |
-| 15 | Feeder failover | Local, then the alternate path, then CLOUD, shown correctly. A feeder that answers 200 with a body it cannot parse does **not** go to CLOUD; `airradar_feed_parse_failures` rises instead. |
+| 15 | Feeder failover | Local, then the alternate path, then CLOUD, shown correctly. A feeder that answers 200 with a body it cannot parse does **not** go to CLOUD; `airradar_feed_parse_failures` rises and the Overview reads `FEED · <reason>` instead. A 200 that is not a feed at all (`NO ARRAY`) tries the alternate path first, still never CLOUD. |
 | 16 | No password set: `POST` to `/forget`, `/wifi`, `/net`, `/integrations`, `/update`, and `ppass` in `/api/config` | 403 each, no reboot, settings intact. The panel shows WEB CONSOLE OPEN; setting a password on the panel removes it without a reboot. |
 | 17 | Rollback: a signed test image that resets in `setup()` after the display comes up | Boots the previous image within 2 resets |
 | 18 | Six wrong passwords from one address | 401 ×5, then 429 with `Retry-After: 30`; the panel's own settings stay usable |

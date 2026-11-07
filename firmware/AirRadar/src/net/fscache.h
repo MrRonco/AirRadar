@@ -8,7 +8,22 @@
 // decides (logic/fs_plan.h) and every later call returns the same answer.
 // Loop context (boot).
 #pragma once
+#include <stdint.h>
 
 // True if the cache filesystem is usable. On false the caller runs without
 // its persistent tier; nothing is formatted unless the partition was erased.
 bool fsCacheMount();
+
+// For /metrics (R2-C7, WP-A wires them): airradar_fs_ok and the reason.
+// "unmountable" means data is on the partition, the mount failed and -- by
+// design (C13) -- nothing was formatted: logos, routes and maps run RAM-only
+// until the owner erases the partition. Loop context, after boot.
+bool        fsCacheOk();
+const char* fsCacheState();   // ok, formatted, no_partition, unmountable,
+                              // format_failed, undecided
+
+// Shared flash-operation gate (logic/flash_gate, R2-C8). Every FATFS write
+// notes itself; an optional writer asks fsFlashQuiet() first and simply tries
+// again on a later loop pass. Loop context only -- every writer already is.
+void fsFlashNote(uint32_t nowMs);
+bool fsFlashQuiet(uint32_t nowMs);

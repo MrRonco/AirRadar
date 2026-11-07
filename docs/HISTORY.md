@@ -509,9 +509,9 @@ on their own. CARTO's keyless tiles had become an "API KEY REQUIRED"
 placeholder: HTTP 200, a valid PNG, the same image for every tile (rule 35).
 Before this release, a device would have stitched fifteen of them and kept
 the result forever. v7.3.0 recognises the placeholder, refuses it and never
-caches it. Because the map cache's recipe changed, devices upgraded from
-v7.2.6 discard their old map as well. So today every panel draws its scope on
-a plain dark ground, and `/metrics` says why. Which provider replaces CARTO,
+caches it. A device upgraded from v7.2.6 keeps the map it already cached
+and shows it until a verified fetch can replace it. Any panel without one
+draws its scope on a plain dark ground, and `/metrics` says why. Which provider replaces CARTO,
 and whether that means a key, is still open.
 
 **Accepted, or still open.** None of these blocks the release, and each is

@@ -77,11 +77,14 @@ static const float VIGNETTE_STRENGTH = 0.55f;
 // was pure waste — and it ran on TLS, the one subsystem that stops working
 // when internal heap degrades. Cached blobs make the map survive reboots and
 // work with the TLS gate shut.
-//   /mp/key    "lat,lon,r<recipe>" the cache was built for
+//   /mp/key    "lat,lon,r<recipe>": WHERE the cache was built. Only the place
+//              decides a wipe (R2-C1); the recipe suffix now says only whether
+//              trailer-less files can be from this firmware's predecessors.
 //   /mp/r<km>  raw RGB565 (MAP_BUF_BYTES) + a trailer naming the recipe, range
 //              and place it depicts (logic/cache_rec, rule 24). /mp/key alone
 //              could not tell /mp/r50 from /mp/r150, so a wrong-scale blob
-//              written by the C2 bug was trusted forever.
+//              written by the C2 bug was trusted forever. The trailer is the
+//              authority on WHAT a file holds.
 static const char   kCacheDir[]   = "/mp";
 static const size_t kCacheChunk   = 32 * 1024;   // per loop pass — see below
 static const size_t kCacheFileBytes = MAP_BUF_BYTES + kMapTrailerBytes;
@@ -92,6 +95,10 @@ static int      s_wrRange     = 0;
 static uint8_t  s_wrTrailer[kMapTrailerBytes];   // written after the last chunk
 static File     s_wrFile;
 static double   s_keyLat = 999, s_keyLon = 999;  // coords the cache was built for
+// R2-C1: /mp/key came from v7.2.x at this very home, so a file with no trailer
+// is that firmware's map of it -- kept and shown rather than wiped. Cleared by
+// the first re-key: everything written after that has a trailer.
+static bool     s_legacyOk = false;
 
 // ---------- module state ----------
 // Buffers: front is read by LVGL (loop ctx); back is written by the fetch
@@ -125,28 +132,39 @@ static void cachePath(int km, char* out, size_t cap) {
   snprintf(out, cap, "%s/r%d", kCacheDir, km);
 }
 
-// The key must cover everything the CACHED PIXELS depend on, not just where
-// they are. Changing the tile style or the tint ramp with a lat/lon-only key
-// leaves a device that already has a cache showing the old map forever --
-// the fetch never runs, so there is nothing to notice. Bump AR_MAP_RECIPE
-// whenever the style, the tint or the resample changes.
-// 4 = per-file trailer. Bumped so every v7.2.x blob is wiped once at boot:
-// any of them may hold another range's pixels (C2), and none can prove
-// otherwise. One wipe, then the normal prefetch -- a fresh install's writes.
+// The trailer must cover everything the CACHED PIXELS depend on, not just
+// where they are (rule 24): changing the tile style or the tint ramp with a
+// place-only check leaves a device showing the old map forever -- the fetch
+// never runs, so there is nothing to notice. Bump AR_MAP_RECIPE whenever the
+// style, the tint or the resample changes; an old file then fails its own
+// trailer and is refetched and overwritten in place, with no wipe.
+// 4 = per-file trailer. rc1 also wiped every v7.2.x file at boot for it,
+// which on a placeholder provider meant no map at all; R2-C1 keeps them.
 #define AR_MAP_RECIPE 4   // 1 = dark_all @1.6  2 = nolabels @1.1  3 = +bezel
                           // 4 = + per-file trailer (C2)
+static_assert(AR_MAP_RECIPE >= kMapFirstTrailerRecipe, "files must carry a trailer");
+
 static void cacheKeyNow(char* out, size_t cap) {
-  snprintf(out, cap, "%.6f,%.6f,r%d", g_set.homeLat, g_set.homeLon,
-           AR_MAP_RECIPE);
+  mapKeyFormat(out, cap, g_set.homeLat, g_set.homeLon, AR_MAP_RECIPE);
 }
 
-// Drop every cached range. Called when the home coordinates move.
-static void cacheWipe() {
+// Drop every cached range. Four FAT updates (rule 22), so only for a reason
+// that makes every file wrong: a new home, or no key saying where they are.
+static void cacheWipe(const char* why) {
   if (!s_fsOk) return;
   static const int steps[] = AR_RANGE_STEPS;
   char path[24];
   for (int km : steps) { cachePath(km, path, sizeof(path)); FFat.remove(path); }
-  Serial.println("[map] cache wiped (location changed)");
+  fsFlashNote(millis());
+  s_legacyOk = false;
+  Serial.printf("[map] cache wiped (%s)\n", why);
+}
+
+static void cacheWriteKey() {
+  char keyNow[40]; cacheKeyNow(keyNow, sizeof(keyNow));
+  File nf = FFat.open("/mp/key", FILE_WRITE);
+  if (nf) { nf.print(keyNow); nf.close(); }
+  fsFlashNote(millis());
 }
 
 // Home moved? Every blob is now wrong. Wipe and re-key.
@@ -154,31 +172,32 @@ static void cacheValidateKey() {
   if (!s_fsOk) return;
   if (fabs(s_keyLat - g_set.homeLat) < 1e-6 &&
       fabs(s_keyLon - g_set.homeLon) < 1e-6) return;
-  cacheWipe();
+  cacheWipe("location changed");
   s_keyLat = g_set.homeLat; s_keyLon = g_set.homeLon;
-  char keyNow[40]; cacheKeyNow(keyNow, sizeof(keyNow));
-  File nf = FFat.open("/mp/key", FILE_WRITE);
-  if (nf) { nf.print(keyNow); nf.close(); }
+  cacheWriteKey();
 }
 
-// What a blob for `km` at the current home must say about itself. The latitude
+// What a blob for `km` at the current home is (logic/cache_rec). The latitude
 // is clamped exactly as the fetch job clamps it (mapClampLat), or a polar home
 // could never match its own cache.
-static bool trailerOk(File& f, int km) {
+static MapCacheUse cacheClassify(File& f, int km) {
   uint8_t t[kMapTrailerBytes];
-  return f.size() == kCacheFileBytes && f.seek(MAP_BUF_BYTES) &&
-         f.read(t, sizeof(t)) == (int)sizeof(t) &&
-         mapTrailerMatches(t, AR_MAP_RECIPE, km, mapClampLat(g_set.homeLat),
-                           g_set.homeLon);
+  const size_t size = f.size();
+  const bool haveTrailer = size == kCacheFileBytes && f.seek(MAP_BUF_BYTES) &&
+                           f.read(t, sizeof(t)) == (int)sizeof(t);
+  return mapCacheClassify(size, MAP_BUF_BYTES, haveTrailer ? t : nullptr, AR_MAP_RECIPE,
+                          km, mapClampLat(g_set.homeLat), g_set.homeLon, s_legacyOk);
 }
 
+// "Cached" for the prefetch means VERIFIED: a kept legacy file is not, so the
+// prefetch fetches that range and overwrites it in place (R2-C1).
 static bool cacheHas(int km) {
   if (!s_fsOk) return false;
   char path[24];
   cachePath(km, path, sizeof(path));
   File f = FFat.open(path, FILE_READ);
   if (!f) return false;
-  bool ok = trailerOk(f, km);
+  bool ok = cacheClassify(f, km) == MAPC_USE;
   f.close();
   return ok;
 }
@@ -187,25 +206,35 @@ static bool cacheHas(int km) {
 // cached flash reads, which go through the cache and do not stall the panel.
 // The trailer is checked BEFORE any pixel is read, so a foreign blob never
 // reaches the buffer the UI is showing.
-static bool cacheLoad(int km, uint16_t* dst) {
-  if (!s_fsOk) return false;
+static MapLoad cacheLoad(int km, uint16_t* dst) {
+  if (!s_fsOk) return MAPL_MISS;
   char path[24];
   cachePath(km, path, sizeof(path));
   File f = FFat.open(path, FILE_READ);
-  if (!f) return false;
-  if (!trailerOk(f, km)) {
+  if (!f) return MAPL_MISS;
+  const MapCacheUse use = cacheClassify(f, km);
+  if (use == MAPC_REJECT) {
     // Not removed: a delete is a flash write (rule 22), and the next fetch of
     // this range overwrites the file anyway.
     f.close();
     Serial.printf("[map] cache r%d stale or foreign - ignored\n", km);
-    return false;
+    return MAPL_MISS;
   }
   bool ok = f.seek(0) &&
             (f.read((uint8_t*)dst, MAP_BUF_BYTES) == (int)MAP_BUF_BYTES);
   f.close();
-  if (!ok) { FFat.remove(path); Serial.printf("[map] cache r%d corrupt\n", km); }
-  else     Serial.printf("[map] cache hit r%d (no network)\n", km);
-  return ok;
+  if (!ok) {
+    FFat.remove(path);
+    fsFlashNote(millis());
+    Serial.printf("[map] cache r%d corrupt\n", km);
+    return MAPL_MISS;
+  }
+  if (use == MAPC_USE_LEGACY) {
+    Serial.printf("[map] cache hit r%d (kept from v7.2, refetch pending)\n", km);
+    return MAPL_LEGACY;
+  }
+  Serial.printf("[map] cache hit r%d (no network)\n", km);
+  return MAPL_OK;
 }
 
 // Queue a chunked write. Flash WRITES disable the cache and stall the LCD DMA
@@ -218,6 +247,7 @@ static bool cacheQueueWrite(int km, const uint16_t* src, double lat, double lon)
   char path[24];
   cachePath(km, path, sizeof(path));
   s_wrFile = FFat.open(path, FILE_WRITE);
+  fsFlashNote(millis());   // the map never waits (R2-C8); the others keep clear
   if (!s_wrFile) { Serial.printf("[map] cache open failed r%d\n", km); return false; }
   s_wrSrc = src; s_wrOff = 0; s_wrRange = km;
   mapTrailerEncode(s_wrTrailer, AR_MAP_RECIPE, km, lat, lon);
@@ -229,6 +259,7 @@ static MapWrite cachePumpWrite() {
   size_t n = MAP_BUF_BYTES - s_wrOff;
   if (n > kCacheChunk) n = kCacheChunk;
   size_t w = s_wrFile.write((const uint8_t*)s_wrSrc + s_wrOff, n);
+  fsFlashNote(millis());
   s_wrOff += w;
   if (w != n || s_wrOff >= MAP_BUF_BYTES) {
     // The trailer rides in the same pass as the last chunk: same open file,
@@ -334,7 +365,10 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y,
 
 // Decode s_tileBuf into the reusable sprite, then blit into the mosaic at
 // grid slot (gx,gy). Sprite raw buffer is swap565 — handled at tint time.
-static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t pngLen, int gx, int gy) {
+// flat: every pixel one colour (open water), which the B12 identical-tile
+// rule must not mistake for a placeholder (R2-C3).
+static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t pngLen, int gx, int gy,
+                               bool& flat) {
   spr.fillScreen(0);
   if (!spr.drawPng(s_tileBuf, (uint32_t)pngLen, 0, 0)) {
     Serial.printf("[map] PNG decode failed (grid %d,%d)\n", gx, gy);
@@ -342,6 +376,7 @@ static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t pngLen, int gx, int gy) 
   }
   const uint16_t* src = (const uint16_t*)spr.getBuffer();
   if (!src) return false;
+  flat = tilePixelsFlat(src, (size_t)TILE_PX * TILE_PX);
   for (int row = 0; row < TILE_PX; row++) {
     memcpy(&s_mosaic[(size_t)(gy * TILE_PX + row) * MOSAIC_W + gx * TILE_PX],
            &src[(size_t)row * TILE_PX], (size_t)TILE_PX * 2);
@@ -405,18 +440,22 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
       int tx = (xt - GRID_W / 2 + gx) % n;   // wrap across the antimeridian
       if (tx < 0) tx += n;
       size_t len = 0;
+      bool flat = false;
       if (!yieldTlsBetweenTiles(client, tlsHeld)) {
         ok = false;
         why = MAPR_TLS_BUSY;
       } else if (!fetchTileToBuf(client, z, tx, ty, len, etag, sizeof(etag))) {
         ok = false;
-      } else if (!mosaicGuardAdd(guard, crc32Update(0, s_tileBuf, len), etag)) {
+      } else if (!decodeTileToMosaic(spr, len, gx, gy, flat)) {
+        // Decoded before the guard sees it: whether it is one flat colour is
+        // part of the verdict. pngCheck() already passed it, so a
+        // placeholder costs one decode before the ETag stops the mosaic.
+        ok = false;
+        why = MAPR_DECODE;
+      } else if (!mosaicGuardAdd(guard, crc32Update(0, s_tileBuf, len), etag, flat)) {
         // Stop at the first marked tile: the other 14 would be the same image,
         // and each is a TLS round trip.
         ok = false;
-      } else if (!decodeTileToMosaic(spr, len, gx, gy)) {
-        ok = false;
-        why = MAPR_DECODE;
       }
     }
   }
@@ -425,10 +464,16 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
   if (verdict == TILEG_PLACEHOLDER || verdict == TILEG_IDENTICAL) {
     // Never stitched, never cached (no FATFS write, rule 22), and a failure
     // like any other, so the B2 backoff spaces the retries out to an hour.
-    // The scope shows its axes, as with the map layer off.
-    Serial.printf("[map] provider placeholder (%s) - no map until it serves tiles\n",
-                  verdict == TILEG_PLACEHOLDER ? "ETag" : "identical tiles");
-    why = MAPR_PLACEHOLDER;
+    // The scope shows its axes, as with the map layer off. Two reasons, not
+    // one (R2-C3): the ETag is the provider's own mark; identical non-flat
+    // tiles are a strong suspicion, and /metrics should say which it was.
+    if (verdict == TILEG_PLACEHOLDER) {
+      Serial.println("[map] provider placeholder (ETag) - no map until it serves tiles");
+      why = MAPR_PLACEHOLDER;
+    } else {
+      Serial.println("[map] every tile identical and not open water - refused, not cached");
+      why = MAPR_IDENTICAL;
+    }
     return false;
   }
   if (ok && verdict != TILEG_OK) { why = MAPR_TILE_FETCH; return false; }
@@ -577,20 +622,26 @@ void mapBegin() {
   s_fsOk = fsCacheMount();              // C13: formats an erased partition only
   if (s_fsOk) {
     if (!FFat.exists(kCacheDir)) FFat.mkdir(kCacheDir);
-    char keyNow[40]; cacheKeyNow(keyNow, sizeof(keyNow));
     char keyOld[40] = "";
     File kf = FFat.open("/mp/key", FILE_READ);
     if (kf) { size_t n = kf.read((uint8_t*)keyOld, sizeof(keyOld) - 1);
               keyOld[n] = 0; kf.close(); }
-    if (strcmp(keyNow, keyOld) != 0) {
-      cacheWipe();
-      File nf = FFat.open("/mp/key", FILE_WRITE);
-      if (nf) { nf.print(keyNow); nf.close(); }
+    // R2-C1: an upgrade at the same home touches nothing on flash. Only a
+    // missing key or another place wipes; a recipe change is settled file by
+    // file by the trailer, as each range is refetched.
+    if (mapKeyBootPlan(keyOld, g_set.homeLat, g_set.homeLon) == MAPKEY_REKEY) {
+      MapKey k;
+      cacheWipe(mapKeyParse(keyOld, &k) ? "location changed" : "no usable key");
+      cacheWriteKey();
+    } else {
+      s_legacyOk = mapKeyAllowsLegacy(keyOld, g_set.homeLat, g_set.homeLon);
     }
     // A cache hit means the map is on screen before Wi-Fi even associates.
     s_keyLat = g_set.homeLat; s_keyLon = g_set.homeLon;
-    if (cacheLoad(g_set.rangeKm, s_front))   // else the self-heal refetches at once
-      mapSchedBootLoaded(s_sched, g_set.rangeKm, g_set.homeLat, g_set.homeLon);
+    const MapLoad got = cacheLoad(g_set.rangeKm, s_front);
+    if (got != MAPL_MISS)   // else the self-heal refetches at once
+      mapSchedBootLoaded(s_sched, g_set.rangeKm, g_set.homeLat, g_set.homeLon,
+                         got == MAPL_LEGACY);
   } else {
     Serial.println("[map] FATFS unavailable - map will re-fetch every boot");
   }
@@ -620,7 +671,7 @@ class TilePort : public MapPort {
   }
   bool tlsGateOpen() override { return ::tlsGateOpen(); }
   bool cacheHas(int km) override { return ::cacheHas(km); }
-  bool cacheLoadFront(int km) override { return cacheLoad(km, s_front); }
+  MapLoad cacheLoadFront(int km) override { return cacheLoad(km, s_front); }
   void cacheValidateKey() override { ::cacheValidateKey(); }
   // s_job is the job whose pixels are being published (one fetch at a time).
   bool cacheQueueWrite(int km, MapBuf src) override {
@@ -672,6 +723,7 @@ const char* mapStatusReason() {
     case MAPR_NO_MEMORY:   return "no_memory";
     case MAPR_TLS_BUSY:    return "tls_busy";
     case MAPR_PLACEHOLDER: return "provider_placeholder";
+    case MAPR_IDENTICAL:   return "identical_tiles";
   }
   return "?";
 }

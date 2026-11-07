@@ -28,3 +28,18 @@ enum FsPlan : uint8_t {
 
 bool   fsBytesErased(const uint8_t* buf, size_t n);   // all 0xFF (and n > 0)
 FsPlan fsMountPlan(bool partitionFound, bool headBlank, bool tailBlank);
+
+// R2-C7: what the boot decided, for /metrics. The trade-off above leaves a
+// non-blank, unmountable partition without caches for good, and its only
+// trace was one Serial line. "unmountable" is the state that needs the owner.
+enum FsState : uint8_t {
+  FS_STATE_UNDECIDED,      // fsCacheMount() not called yet
+  FS_STATE_OK,             // mounted, data kept
+  FS_STATE_FORMATTED,      // erased partition, formatted this boot
+  FS_STATE_NO_PARTITION,   // no FAT partition in the table
+  FS_STATE_UNMOUNTABLE,    // data there, mount failed, NOT formatted
+  FS_STATE_FORMAT_FAILED,  // erased partition, and the format failed
+};
+FsState     fsStateAfter(FsPlan plan, bool mounted);
+const char* fsStateName(FsState s);
+bool        fsStateUsable(FsState s);    // caches are on

@@ -242,9 +242,9 @@ New in v7.3.0, `/metrics` also says **why** something is missing:
 
 | Series | Reads |
 |---|---|
-| `airradar_map_status{reason="..."}` | `ok`, `none`, `provider_placeholder`, `tile_fetch_failed`, `tile_decode_failed`, `no_memory` or `tls_busy` — a blank map explained without a serial cable |
+| `airradar_map_status{reason="..."}` | `ok`, `none`, `provider_placeholder`, `identical_tiles`, `tile_fetch_failed`, `tile_decode_failed`, `no_memory` or `tls_busy` — a blank map explained without a serial cable |
 | `airradar_feed_parse_failures` | Feeder bodies that arrived but could not be used. Rising while `airradar_feed_local` stays 1 means "feed too large or malformed", not "feeder down" |
-| `airradar_feed_last_parse_error{reason="..."}` | `ok`, `no_aircraft_array`, `truncated`, `bad_element`, `element_too_big` or `bad_separator` |
+| `airradar_feed_last_parse_error{reason="..."}` | `ok`, `no_aircraft_array`, `truncated`, `bad_element`, `element_too_big`, `bad_separator` or `no_memory` (the device's own allocation failed). While the latest poll has such a body, the panel's Overview status row reads `FEED · <reason>` in amber instead of `STALE` |
 | `airradar_tracks_evicted` | Stale tracks displaced by a nearer new aircraft when the 40-track table is full |
 | `airradar_tracks_dropped` | New aircraft that found no slot at all. Should stay 0 |
 
@@ -478,11 +478,13 @@ please do not tighten it. Your own feeder is polled at 2 s because it is yours.
 > `airradar_map_status{reason="provider_placeholder"}`. It retries with a backoff that
 > grows to once an hour.
 >
-> **That includes devices upgraded from v7.2.6.** v7.3.0 checks every cached map file
-> against a new integrity record, and files written by earlier versions have none, so
-> they are discarded and refetched once, and the refetch currently gets the
-> placeholder. Aircraft, routes, weather and everything else work as before. No
-> replacement provider or key has been chosen yet.
+> **Devices upgraded from v7.2.6 keep their map.** Files written by earlier versions
+> have no integrity record, so v7.3.0 cannot prove which range each one shows; while
+> the home location is unchanged it shows each for its own range anyway, and replaces
+> it in place once a verified fetch succeeds. Nothing is deleted at upgrade. A new
+> install, or a device whose location changes, has no such map to keep. Aircraft,
+> routes, weather and everything else work as before. No replacement provider or key
+> has been chosen yet.
 
 ---
 
@@ -514,13 +516,14 @@ value actually changed.
 **Three FATFS caches**, because the network is the fragile part:
 
 - `/mp/r<km>` — the stitched base map, fetched once and reused indefinitely. It is on
-  screen about 5 seconds after boot, *before Wi-Fi finishes associating.* Its key
-  carries a **recipe version** alongside `{lat, lon}`: a cache key covering only the
-  inputs would leave every device that already had a map showing the old tint forever
-  after a style change, with no error and no way to tell from the panel. Since v7.3.0
-  each file also ends in a 24-byte record (recipe, range, location and a CRC) written
-  in the same pass as the pixels, so a file that does not hold what its name says is
-  ignored and refetched rather than shown.
+  screen about 5 seconds after boot, *before Wi-Fi finishes associating.* Since v7.3.0
+  each file ends in a 24-byte record (a **recipe version**, range, location and a CRC)
+  written in the same pass as the pixels. A check covering only the inputs would leave
+  every device that already had a map showing the old tint forever after a style
+  change, with no error and no way to tell from the panel; with the record, a file that
+  does not hold what its name says is ignored and refetched rather than shown. A map
+  cached by v7.2.x has no record: it is kept and shown for its own range at the same
+  home until a verified fetch overwrites it.
 - `/lg/<ICAO>` — airline logos, with a 24-slot RAM tier in front. Each file carries a
   small header and checksum, only a logo that arrived whole and decoded is ever
   written, and the folder is capped at 512 files.

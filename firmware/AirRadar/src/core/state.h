@@ -92,6 +92,11 @@ extern volatile bool g_routeResReady;
 
 // ---------- runtime flags ----------
 extern volatile bool g_fetchInProgress;    // aircraft fetch task alive
+// R2-C4: a FeedParseErr (logic/feed_policy.h) when the last local pass was
+// answered 200 with a body that could not be used, else 0 (FPE_OK). Feeder
+// task writes it, once per poll; loop reads it for the Overview status row.
+// One byte, one writer: a stale read is one poll late, never torn.
+extern volatile uint8_t g_feedUnusable;
 extern volatile bool g_routeFetching;
 extern Screen  g_screen;
 extern bool    g_wifiUp;                   // WiFi connected (loop-maintained)

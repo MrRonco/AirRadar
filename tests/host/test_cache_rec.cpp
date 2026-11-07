@@ -36,3 +36,84 @@ TEST(map_trailer_rejects_damage) {
   for (size_t k = 0; k < kMapTrailerBytes; k++) ff[k] = 0xFF;
   CHECK(!mapTrailerMatches(ff, 4, 100, 1.0, 2.0));
 }
+
+// ---- R2-C1: an upgrade keeps the maps a v7.2.x device already has ----
+namespace {
+const size_t kPx = 800u * 480u * 2u;     // MAP_BUF_BYTES
+const double kLat = 12.0, kLon = 34.0;   // synthetic, nowhere in particular
+}  // namespace
+
+// The v7.2.6 key for this home. Before R2-C1 its "r3" suffix differed from
+// the code's "r4", so the boot path wiped all four ranges (four FAT updates)
+// and rewrote the key: five flash operations, and no map.
+TEST(map_key_upgrade_from_v726_writes_nothing) {
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r3", kLat, kLon), MAPKEY_KEEP);
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r2", kLat, kLon), MAPKEY_KEEP);
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000", kLat, kLon), MAPKEY_KEEP);   // pre-7.2.4
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r4", kLat, kLon), MAPKEY_KEEP);
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r9", kLat, kLon), MAPKEY_KEEP); // a later recipe
+}
+
+// Only the place moves a key; a garbled or absent key is "unknown place".
+TEST(map_key_rekeys_on_another_place_or_garbage) {
+  CHECK_EQ(mapKeyBootPlan("12.000001,34.000000,r3", kLat, kLon), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan("12.000000,-34.000000,r3", kLat, kLon), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan("", kLat, kLon), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan(nullptr, kLat, kLon), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan("12.000000", kLat, kLon), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,", kLat, kLon), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,rX", kLat, kLon), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r3junk", kLat, kLon), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan("nan,34.000000,r3", kLat, kLon), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan("12.0x,34.000000,r3", kLat, kLon), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan("95.000000,34.000000,r3", 95.0, kLon), MAPKEY_REKEY);  // off the globe
+}
+
+TEST(map_key_format_parse_roundtrip) {
+  char buf[48];
+  mapKeyFormat(buf, sizeof(buf), -33.123456, 151.5, 4);
+  CHECK_EQ((const char*)buf, "-33.123456,151.500000,r4");
+  MapKey k;
+  CHECK(mapKeyParse(buf, &k));
+  CHECK_EQ(k.recipe, 4u);
+  CHECK(k.lat == -33.123456 && k.lon == 151.5);
+  CHECK(mapKeyParse("1.5,-2.25", &k));
+  CHECK_EQ(k.recipe, 0u);
+  CHECK(!mapKeyParse("1.5,-2.25,r", &k));
+  CHECK(!mapKeyParse("1.5,,r3", &k));
+  CHECK(!mapKeyParse(" 1.5,2,r3", &k));
+}
+
+TEST(map_key_legacy_only_from_trailerless_firmware_at_this_home) {
+  CHECK(mapKeyAllowsLegacy("12.000000,34.000000,r3", kLat, kLon));
+  CHECK(mapKeyAllowsLegacy("12.000000,34.000000", kLat, kLon));
+  // Written by v7.3+: every file it wrote has a trailer, so a bare one is junk.
+  CHECK(!mapKeyAllowsLegacy("12.000000,34.000000,r4", kLat, kLon));
+  CHECK(!mapKeyAllowsLegacy("12.100000,34.000000,r3", kLat, kLon));
+  CHECK(!mapKeyAllowsLegacy("garbage", kLat, kLon));
+  CHECK(!mapKeyAllowsLegacy(nullptr, kLat, kLon));
+}
+
+// The reviewer's cheapest failing test: a v7.2.6-shaped file with a matching
+// key is USE_LEGACY. Before R2-C1 the size test rejected it outright.
+TEST(map_cache_classify_keeps_v726_file) {
+  CHECK_EQ(mapCacheClassify(kPx, kPx, nullptr, 4, 100, kLat, kLon, true), MAPC_USE_LEGACY);
+  CHECK_EQ(mapCacheClassify(kPx, kPx, nullptr, 4, 100, kLat, kLon, false), MAPC_REJECT);
+}
+
+TEST(map_cache_classify_trailer_rules) {
+  uint8_t t[kMapTrailerBytes];
+  mapTrailerEncode(t, 4, 100, kLat, kLon);
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 100, kLat, kLon, false), MAPC_USE);
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 100, kLat, kLon, true), MAPC_USE);
+  // A trailer for another range, recipe or place is never "legacy": it proves
+  // the file is something else.
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 50, kLat, kLon, true), MAPC_REJECT);
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 5, 100, kLat, kLon, true), MAPC_REJECT);
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, nullptr, 4, 100, kLat, kLon, true),
+           MAPC_REJECT);
+  // Truncated (a crash mid-write) or oversized: neither shape.
+  CHECK_EQ(mapCacheClassify(kPx - 1, kPx, nullptr, 4, 100, kLat, kLon, true), MAPC_REJECT);
+  CHECK_EQ(mapCacheClassify(kPx + 1, kPx, nullptr, 4, 100, kLat, kLon, true), MAPC_REJECT);
+  CHECK_EQ(mapCacheClassify(0, kPx, nullptr, 4, 100, kLat, kLon, true), MAPC_REJECT);
+}
