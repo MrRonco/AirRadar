@@ -1,5 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Franco Raso
+//
+// ============================================================================
+//  REFERENCE ONLY -- DO NOT FLASH THIS SKETCH.
+//
+//  This is the legacy v6 single-file app, kept because it is the proven record
+//  of the hardware bring-up and data logic that v7 was ported from. It is not
+//  maintained and it is NOT SAFE to run on a network:
+//
+//   - Its web console has no authentication of any kind -- no password, no
+//     Host or Origin check -- so anything on the LAN, or any web page a LAN
+//     browser visits, can change its settings.
+//   - Saving any Wi-Fi setting there overwrites the stored Wi-Fi password with
+//     the (deliberately blank) form field: CLAUDE.md rule 14.
+//   - Coordinates are parsed with toDouble() and no whole-string check
+//     (rule 30), and HTTPS fetches skip certificate checks (setInsecure()).
+//
+//  The firmware is firmware/AirRadar/ (v7). Install that, from the web flasher
+//  or with firmware/BUILD.md.
+// ============================================================================
+//
 // AirRadar v6
 // Waveshare ESP32-S3-Touch-LCD-7 (800x480 RGB, GT911 touch, CH422G expander)
 //

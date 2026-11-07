@@ -476,7 +476,7 @@ firmware/AirRadar/       v7 LVGL application — ~10,600 lines of C++ across 42 
 firmware/tools/          asset and font generation
 flasher/                 ESP Web Tools one-click installer (GitHub Pages)
 docs/                    hardware notes, port log, history, roadmap
-AirRadar.ino             legacy v6 single-sketch app, kept as reference
+AirRadar.ino             legacy v6 single-sketch app: reference only, never flash it
 LICENSES/                upstream licence texts for the bundled components
 CLAUDE.md                engineering contract: the rules, threading, conventions
 ```
@@ -484,6 +484,11 @@ CLAUDE.md                engineering contract: the rules, threading, conventions
 `AirRadar.ino` at the root is **v6** — the original single-file immediate-mode app. It
 is kept because it is the proven reference for the hardware bring-up and data logic that
 v7 was ported from. New work goes in `firmware/AirRadar/`.
+
+> [!CAUTION]
+> **Do not flash the root `AirRadar.ino`.** It is documentation, not firmware: its web
+> console has no authentication and no Host or Origin check, and saving any Wi-Fi setting
+> there erases the stored Wi-Fi password. Install v7 from `firmware/AirRadar/`.
 
 ---
 
