@@ -54,8 +54,15 @@ Mouse is touch. Clicking the range chevrons, the gear and the `?` all work.
 ./airradar-ui --shot out.bmp --screen settings --scroll 170
 ./airradar-ui --shot out.bmp --screen map          # the base-map layer alone
 ./airradar-ui --shot out.bmp --map ground.rgb565   # a real ground instead
+./airradar-ui --shot out.bmp --open-console        # no Web & API password
 make shots                                         # every scenario -> shots/
 ```
+
+The harness runs as a *configured* device: its fake state has a Web & API
+password, so the main screen shows no "WEB CONSOLE OPEN" banner. That banner
+is a warning about one device's setup, and it would otherwise sit above the
+disc in every published image. `--open-console` renders the state a device
+ships in, banner included, so the banner itself can still be reviewed.
 
 `--scroll` exists because the settings columns are ~630 px of content in a
 352 px viewport: without it the harness can only ever review the top third of
@@ -150,9 +157,11 @@ the distances are enough to find the receiver.
 
 ## The README images
 
-Every image under `docs/img/` comes from here. Convert the BMPs to PNG with
-nothing but pixels in them (no text or time chunks); `tools/policy-check.sh`
-checks that.
+Every image under `docs/img/` comes from here, rendered without
+`--open-console`. Convert the BMPs to PNG with nothing but pixels in them (no
+text or time chunks); `tools/policy-check.sh` checks that. The clock and date
+are the render time: harmless on invented traffic, but it means a re-render
+differs in those pixels, so only replace an image whose content changed.
 
 ```
 ./airradar-ui --shot panel.bmp --scenario 8                          # panel.png

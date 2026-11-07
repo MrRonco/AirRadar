@@ -108,6 +108,7 @@ int main(int argc, char** argv) {
   bool imperial = false;
   int  scrollY = 0;              // 0 = leave fakemap.cpp's own default alone
   const char* mapFile = nullptr;
+  bool openConsole = false;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if (!strcmp(argv[i], "--scenario") && i + 1 < argc) s_scenario = atoi(argv[++i]);
@@ -131,6 +132,11 @@ int main(int argc, char** argv) {
     // For publishable images, where a made-up coastline would undersell what
     // the panel actually draws; keep the synthetic ground for layout work.
     else if (!strcmp(argv[i], "--map") && i + 1 < argc) mapFile = argv[++i];
+    // --open-console renders the device as it ships: no Web & API password,
+    // so the "WEB CONSOLE OPEN" banner shows above the disc. Off by default
+    // because that banner is a warning about one device's configuration, and
+    // it does not belong on every published image of the product.
+    else if (!strcmp(argv[i], "--open-console")) openConsole = true;
   }
 
   if (SDL_Init(shot ? 0 : SDL_INIT_VIDEO) != 0) {
@@ -167,6 +173,12 @@ int main(int argc, char** argv) {
   // ever moves off AR_DEMO_LAT/LON in desktop/demo_home.h.
   g_set.homeLat = AR_DEMO_LAT; g_set.homeLon = AR_DEMO_LON;
   g_set.rangeKm = 250;
+  // A configured device has a Web & API password, and with one set the panel
+  // shows no "web console open" banner. Only its presence is ever read (the
+  // banner and the settings row test the length), so the value is a
+  // placeholder that never leaves this process. Set before uiInit() so the
+  // settings row is built reading "set", not "off".
+  if (!openConsole) g_set.panelPass = "placeholder";
   g_wifiUp = true;
   themeInit();
   mapBegin();          // same order as the firmware's setup()
