@@ -28,6 +28,7 @@
 #include "../logic/feed_sanitize.h"
 #include "../logic/text_valid.h"
 #include "../logic/feed_policy.h"
+#include "../logic/tls_policy.h"
 #include "feed_stream.h"
 #include "deadline_stream.h"
 
@@ -408,11 +409,27 @@ static bool tlsAcquireEssentialWait(uint32_t maxMs) {
   return got;
 }
 
+// Cloud polls skipped in a row because the slot was held (R2-C5). Feeder
+// task only, and only one feeder task exists at a time.
+static uint8_t s_cloudDeferred = 0;
+
 static bool tryCloud(const FeederJob& job) {
-  if (!tlsAcquireEssentialWait(AR_TLS_ESSENTIAL_WAIT_MS)) {   // essential: floor-exempt
-    Serial.println("[feeder] TLS busy - cloud pass skipped");
-    return false;                           // next poll retries in 8s
+  // R2-C5: a held slot is, in practice, the map mid-mosaic, and making it
+  // yield costs it a torn-down session and a new handshake. Skip one poll
+  // first (tracks stay fresh, see AR_TLS_FEED_DEFER_POLLS); only the next
+  // one preempts.
+  if (!tlsTryAcquire(true)) {
+    if (!tlsFeedShouldPreempt(s_cloudDeferred)) {
+      s_cloudDeferred++;
+      Serial.println("[feeder] TLS held - cloud pass deferred one poll");
+      return false;
+    }
+    if (!tlsAcquireEssentialWait(AR_TLS_ESSENTIAL_WAIT_MS)) {   // essential: floor-exempt
+      Serial.println("[feeder] TLS busy - cloud pass skipped");
+      return false;                         // next poll retries in 8s
+    }
   }
+  s_cloudDeferred = 0;
   int radiusNm = (int)ceilf(job.rangeKm / AR_KM_PER_NM);
   if (radiusNm > AR_CLOUD_RADIUS_NM_CAP) radiusNm = AR_CLOUD_RADIUS_NM_CAP;
   char url[CLOUD_URL_MAX];

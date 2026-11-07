@@ -352,3 +352,9 @@
 // after the live dot; font_micro13 advances 7.8 px, so 15 characters fit and
 // "FEED · " takes 7. Shared with WP-A2 (web) only through this constant.
 #define AR_FEED_PANEL_TOKEN_MAX  8
+// R2-C5: a cloud poll that finds the TLS slot held (in practice by the map,
+// mid-mosaic) skips this many polls before it makes the holder yield. Every
+// yield costs the map a torn-down session and a new handshake. One skipped
+// poll is 16 s between fixes, inside AR_STALE_TRACK_MS (20 s): tracks stay
+// solid. Asserted in logic/tls_policy.cpp.
+#define AR_TLS_FEED_DEFER_POLLS  1

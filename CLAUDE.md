@@ -455,7 +455,11 @@ README lists the sources; these are the details that matter in the code.
   stitch, so the feed's cloud pass now raises "yield wanted" while it waits
   (`logic/tls_policy.cpp`): optional callers cannot take the slot, and the map
   task hands it over between tiles and takes it back or abandons the mosaic.
-  Any new long holder must yield between units of work the same way.
+  Each hand-over costs the map a new handshake, so the feed first skips
+  `AR_TLS_FEED_DEFER_POLLS` (1) poll and only the next one preempts; two cloud
+  polls (16 s) still sit inside the 20 s fresh window, and a `static_assert`
+  keeps it that way (R2-C5). Any new long holder must yield between units of
+  work the same way.
 
 ## NVS schema (Preferences namespace `"radar"`)
 
