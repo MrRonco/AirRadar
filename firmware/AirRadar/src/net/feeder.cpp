@@ -3,7 +3,7 @@
 // feeder.cpp — aircraft data acquisition (local feeder first, cloud fallback)
 //
 // Ported from the proven v6 fetch architecture (fetchAircraftData/fetchParse/
-// fillFilter/fetchStats/startFetch). Runs as a short-lived task on core 0:
+// feedFillFilter/fetchStats/startFetch). Runs as a short-lived task on core 0:
 //   * local feeder: plain HTTP, fast connect timeout, alternate
 //     /tar1090/data/ <-> /data/ path retry, seen_pos staleness skip
 //   * fallback: airplanes.live point query (radius from range, NM-capped)
@@ -161,16 +161,6 @@ static bool buildAltUrl(const char* url, char* out, size_t outSz) {
 // ============================================================
 //  Parsing (shared by local + cloud) — v6 fetchParse semantics
 // ============================================================
-static void fillFilter(JsonObject f) {
-  f["hex"] = true; f["flight"] = true; f["lat"] = true; f["lon"] = true;
-  f["alt_baro"] = true; f["alt_geom"] = true; f["gs"] = true; f["track"] = true;
-  f["t"] = true; f["category"] = true; f["baro_rate"] = true; f["geom_rate"] = true;
-  f["squawk"] = true; f["r"] = true; f["seen_pos"] = true;
-  // v7 enrichment (aircraft DB fields; absent on some feeds — parsed defensively)
-  f["desc"] = true; f["ownOp"] = true; f["year"] = true; f["dbFlags"] = true;
-  f["nav_altitude_mcp"] = true;
-}
-
 static void parsePlane(JsonObject ac, ApiPlane& p) {
   memset(&p, 0, sizeof(ApiPlane));
   strlcpy(p.hex,      ac["hex"]      | "", sizeof(p.hex));
@@ -249,7 +239,7 @@ static volatile uint8_t  s_lastParseErr = FPE_OK;    // feederLastParseError()
 // what is kept is still only the nearest AR_MAX_TRACKS in range.
 static FeedParseErr fetchParse(StreamByteReader& in, bool local, const FeederJob& job) {
   StaticJsonDocument<FILTER_DOC_BYTES> filter;
-  fillFilter(filter.to<JsonObject>());      // one element, either dialect
+  feedFillFilter(filter.to<JsonObject>());  // one element, either dialect
   ElemJsonDocument elem(FEED_ELEM_DOC_BYTES);
   if (elem.capacity() == 0) return FPE_ELEMENT_TOO_BIG;
   ApiPlane* tmp = parseBuf();

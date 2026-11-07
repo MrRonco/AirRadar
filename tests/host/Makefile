@@ -9,10 +9,14 @@ LOGIC    := $(wildcard $(SRC)/logic/*.cpp)
 # rather than logic/ alone -- the review's mutants survived in exactly the glue
 # the logic suite never compiled (R2-C2). Separate binary, separate include
 # path: desktop/shim must never become visible to the pure logic tests.
-CORE_TESTS := test_tracks_apply.cpp
+CORE_TESTS := test_tracks_apply.cpp test_feed_stream_json.cpp
 CORE_SRC := $(SRC)/core/tracks.cpp $(SRC)/core/state.cpp $(SRC)/core/units.cpp \
-            $(SRC)/logic/geo.cpp $(SRC)/logic/tls_policy.cpp $(SRC)/logic/track_evict.cpp
-CORE_INC := -I../../desktop/shim
+            $(SRC)/logic/geo.cpp $(SRC)/logic/tls_policy.cpp $(SRC)/logic/track_evict.cpp \
+            $(SRC)/logic/json_walk.cpp
+# ArduinoJson from the library folder the firmware itself builds with (6.21.6,
+# MIT, header-only): nothing vendored, so the tests cannot drift from the pin.
+ARDUINOJSON ?= $(HOME)/Documents/Arduino/libraries/ArduinoJson/src
+CORE_INC := -I../../desktop/shim -I$(ARDUINOJSON)
 TESTS    := $(filter-out $(CORE_TESTS),$(wildcard test_*.cpp))
 COMMON   := -std=c++17 -g -Wall -Wextra -Werror -I$(SRC)
 SAN      := -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
@@ -34,7 +38,8 @@ build/run_tests: main.cpp minitest.h $(TESTS) $(LOGIC) $(wildcard $(SRC)/logic/*
 	$(CXX) $(COMMON) $(CRYPTO_I) $(SAN) -o $@ main.cpp $(TESTS) $(LOGIC) $(CRYPTO_L)
 
 build/run_core: main.cpp minitest.h core_shim.cpp core_shim.h $(CORE_TESTS) $(CORE_SRC) \
-                $(wildcard $(SRC)/core/*.h) $(wildcard $(SRC)/logic/*.h) ../../desktop/shim/Arduino.h
+                $(wildcard $(SRC)/core/*.h) $(wildcard $(SRC)/logic/*.h) ../../desktop/shim/Arduino.h \
+                $(SRC)/net/feed_stream.h $(SRC)/logic/json_walk.cpp
 	@mkdir -p build
 	$(CXX) $(COMMON) $(CORE_INC) $(SAN) -o $@ main.cpp core_shim.cpp $(CORE_TESTS) $(CORE_SRC)
 

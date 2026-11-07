@@ -6,7 +6,7 @@
 // A header-only template over any byte reader with `int read()` (a byte, or
 // -1 for end/timeout) and `size_t readBytes(char*, size_t)` -- the interface
 // ArduinoJson accepts as a custom reader. The firmware passes a Stream
-// adapter; the scratch host check passes a string. ArduinoJson is the only
+// adapter; tests/host/test_feed_stream_json.cpp passes a string. ArduinoJson is the only
 // dependency, so this stays out of logic/ (rule 2), but no Arduino types are
 // named here.
 #pragma once
@@ -33,6 +33,19 @@ inline const char* feedParseErrName(FeedParseErr e) {
     case FPE_BAD_SEPARATOR:   return "bad_separator";
   }
   return "?";
+}
+
+// The per-element filter: the fields parsePlane() reads, nothing else. Here
+// rather than in feeder.cpp so the host test parses with the very filter the
+// device uses -- the element budget below was measured against it.
+inline void feedFillFilter(JsonObject f) {
+  f["hex"] = true; f["flight"] = true; f["lat"] = true; f["lon"] = true;
+  f["alt_baro"] = true; f["alt_geom"] = true; f["gs"] = true; f["track"] = true;
+  f["t"] = true; f["category"] = true; f["baro_rate"] = true; f["geom_rate"] = true;
+  f["squawk"] = true; f["r"] = true; f["seen_pos"] = true;
+  // v7 enrichment (aircraft DB fields; absent on some feeds — parsed defensively)
+  f["desc"] = true; f["ownOp"] = true; f["year"] = true; f["dbFlags"] = true;
+  f["nav_altitude_mcp"] = true;
 }
 
 struct FeedParseResult {

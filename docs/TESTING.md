@@ -39,7 +39,7 @@ in most rows.
 | Area | Today | Gap |
 |---|---|---|
 | CI | **None.** There is no workflow; `.github/` holds only `FUNDING.yml`. | Every gate below. |
-| Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **132 tests, 0 failed checks**, 25 logic files. It links OpenSSL 3's libcrypto as the oracle for the OTA framing. A second binary, `run_core`, links real firmware modules the logic suite cannot reach (`core/tracks.cpp` with `desktop/shim/`), because the round-2 review's mutants survived exactly there. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
+| Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **132 tests, 0 failed checks**, 25 logic files. It links OpenSSL 3's libcrypto as the oracle for the OTA framing. A second binary, `run_core`, links real firmware modules the logic suite cannot reach (`core/tracks.cpp` with `desktop/shim/`, and `net/feed_stream.h` with ArduinoJson 6.21.6 from the Arduino library folder), because the round-2 review's mutants survived exactly there. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
 | Coverage | `make -C tests/host coverage` (clang source-based). Every logic file is at **≥ 93% lines** (lowest `feed_policy.cpp` 93.3%); total 99.2% lines, 88.2% branches. | The 80% threshold is in the Makefile's comment and in `CLAUDE.md`, not in a checked-in file that fails the run (§4.3). |
 | Browser tests | `tests/web/`: Playwright tests for the console (`console_csp`, `console_xss`, via `run.sh`) and the flasher (`flasher.test.mjs`, via `npm test`, Playwright pinned by lockfile). | Not in CI; no axe scan. |
 | Release checks | `tests/release/no-diag-endpoints.sh` (no `AR_DIAG` endpoint in a release ELF) and `ota-rollback-hook.sh` (the `verifyRollbackLater` override is linked); `tests/tools/test_ota_sign.sh` (the signer, with throwaway keys). | Run by hand. |
@@ -215,7 +215,7 @@ Rules 31-38 arrived with their tests:
 | 33: no inline handlers under the CSP | `tests/web/console_csp.test.cjs` |
 | 34: the request gate | `test_req_gate.cpp` (including a Content-Length that wraps 32 bits) |
 | 35: provider placeholder | `test_tile_guard.cpp` |
-| 36: streamed feed, no cloud on a bad body | `test_feed_stream.cpp` (0 to 2,000 aircraft), `test_feed.cpp` |
+| 36: streamed feed, no cloud on a bad body | `test_feed_stream_json.cpp` (the real parser and filter: 0 to 2,000 aircraft, every truncation, no over-read), `test_feed_stream.cpp`, `test_feed.cpp` |
 | 37: a cache file proves what it holds | `test_cache_rec.cpp`, `test_logos.cpp`, `test_routes.cpp` |
 | 38: format only an erased partition | `test_fs_plan.cpp` |
 
