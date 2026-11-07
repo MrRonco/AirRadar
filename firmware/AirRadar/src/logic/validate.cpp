@@ -349,3 +349,14 @@ MqttUriAction mqttUriDecidePanel(const char* entered) {
   // simply set again.
   return mqttUriDecide(nullptr, entered);
 }
+
+FeedUrlAction feedUrlDecidePanel(const char* stored, const char* entered, char* out,
+                                 size_t cap) {
+  if (!feedUrlFromPanel(entered, out, cap)) return FEED_URL_INVALID;
+  if (stored && httpUrlHasUserinfo(stored)) {
+    char red[AR_URL_MAX + 1];
+    httpUrlRedact(stored, red, sizeof(red));
+    if (!strcmp(red, out)) return FEED_URL_KEEP;
+  }
+  return FEED_URL_SET;
+}

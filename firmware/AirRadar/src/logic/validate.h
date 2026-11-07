@@ -110,6 +110,13 @@ FeedUrlAction feedUrlDecide(const char* stored, const char* submitted);
 // Feeder: trimmed, a bare host gets "http://", then httpUrlValid. False for
 // an empty or invalid entry; `out` then holds "".
 bool feedUrlFromPanel(const char* entered, char* out, size_t cap);
+// The panel's feeder editors open on httpUrlRedact(stored) (review S-L4:
+// /screen.bmp is open while no password is set). The entry is normalised as
+// above, and when the stored URL has credentials, that redacted form coming
+// back is FEED_URL_KEEP (rule 14, the console's echo rule): saving it
+// unchanged never drops them. Otherwise SET with `out` filled, or INVALID.
+FeedUrlAction feedUrlDecidePanel(const char* stored, const char* entered, char* out,
+                                 size_t cap);
 // MQTT: the editor opens on the stored URI, so an emptied field (or "-")
 // clears; anything else must be a valid mqtt:// URI.
 MqttUriAction mqttUriDecidePanel(const char* entered);

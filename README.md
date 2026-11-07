@@ -437,8 +437,9 @@ has connected and a location is saved.
    changed later on the panel (Settings → NETWORK) or, once a password is set, in the
    console at `http://airradar.local/`.
    A feeder behind Basic auth takes `http://user:pass@<your-pi>:8080/...`. The
-   console, the API and the logs never show that `user:pass`, so to change such a
-   URL in the console, type the credentials into it again. Only the `user:pass`
+   panel's editors, the console, the API and the logs never show that `user:pass`.
+   Saving the URL as shown keeps it; to change such a URL, type the credentials
+   into it again. Only the `user:pass`
    part is hidden: a key in the query string (`?key=...`) is shown as stored.
 
 That is the whole setup. Everything else has a working default.

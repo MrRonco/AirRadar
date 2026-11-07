@@ -76,6 +76,8 @@ void uiToast(const char* msg);
 bool settingsApplyPanelPass(const char* v);   // "" turns the password OFF:
                                               //  a caller with a blank must not
 bool settingsApplyFeeder(const char* v);      // trimmed; a bare host gets http://
+void settingsFeederShown(char* out, size_t cap);   // the URL, user:pass removed
+const char* settingsFeederHint();                  // null unless one was removed
 // The Wi-Fi screen's first-run chrome, change-cached: no close button (there
 // is no step before Wi-Fi), and NEXT once a network is stored.
 void wifiScreenFirstRun(bool inFirstRun, bool canContinue);

@@ -497,6 +497,65 @@ bool checkCoords() {
   return s_bad == 0;
 }
 
+// Review S-L4. The panel's feeder editors (settings and the first run)
+// showed a stored user:pass in plain text, and /screen.bmp is open while no
+// password is set. They open on the redacted URL, and saving that unchanged
+// keeps the credentials (rule 14).
+const char* const kCredFeed =
+    "http://harness-user:harness-secret@receiver.example:8080/data/aircraft.json";
+bool editorShowsSecret() {
+  lv_obj_t* ta = findClass(scr(SCR_TEXTEDIT), &lv_textarea_class);
+  const char* t = ta ? lv_textarea_get_text(ta) : "harness-secret";
+  return strstr(t, "harness-secret") || strstr(t, "harness-user") || strchr(t, '@');
+}
+const char* editorText() {
+  lv_obj_t* ta = findClass(scr(SCR_TEXTEDIT), &lv_textarea_class);
+  static char b[192];
+  snprintf(b, sizeof(b), "%s", ta ? lv_textarea_get_text(ta) : "");
+  return b;
+}
+bool checkFeeder() {
+  erase();
+  g_set.wifiSsid = "harness-net";
+  g_set.homeLat = 12.5;
+  g_set.homeLon = -45.25;
+  g_set.feedUrl = kCredFeed;
+  uiShow(SCR_SETTINGS);
+  ticks(1);
+  clickLabel(SCR_SETTINGS, "Feeder");
+  expect(onEditor("feeder"), "the settings feeder row opens the editor");
+  expect(!editorShowsSecret(), "which shows no user:pass");
+  ticks(1);
+  {
+    lv_obj_t* h = findLabel(scr(SCR_TEXTEDIT), "Its user:pass is hidden");
+    expect(h && visible(h) && !strstr(lv_label_get_text(h), "..."),
+           "and says, on one line, that the credentials are hidden");
+  }
+  editorEnter(editorText());                       // OK on what it shows
+  expect(g_set.feedUrl == kCredFeed, "saving the redacted URL unchanged keeps the credentials");
+  clickLabel(SCR_SETTINGS, "Feeder");
+  editorEnter("receiver.example:9090/data/aircraft.json");
+  expect(g_set.feedUrl == "http://receiver.example:9090/data/aircraft.json",
+         "an edited URL is a change, credentials and all");
+
+  // the first run's feeder step: no location yet, a password already set
+  erase();
+  g_set.wifiSsid = "harness-net";
+  g_set.panelPass = "harness-web-pass";
+  g_set.feedUrl = kCredFeed;
+  uiShow(SCR_MAIN);
+  uiFirstRunBegin();
+  ticks(1);
+  coordsEnter("12.5", "-45.25");
+  expect(onEditor("feeder"), "the first run reaches its feeder step");
+  expect(!editorShowsSecret(), "which shows no user:pass either");
+  editorEnter(editorText());
+  ticks(1);
+  expect(g_screen == SCR_MAIN && g_set.feedUrl == kCredFeed,
+         "OK on the redacted URL ends the run with the credentials kept");
+  return s_bad == 0;
+}
+
 }  // namespace
 
 bool runFirstRunTo(const char* step) {
@@ -515,6 +574,7 @@ bool runCheck(const char* name) {
   if (!strcmp(name, "wifi")) ok = checkWifi();
   else if (!strcmp(name, "coords")) ok = checkCoords();
   else if (!strcmp(name, "firstrun")) ok = checkFirstRun();
+  else if (!strcmp(name, "feeder")) ok = checkFeeder();
   else { printf("  unknown check\n"); return false; }
   printf("%s %s\n", ok ? "PASS" : "FAIL", name);
   return ok;

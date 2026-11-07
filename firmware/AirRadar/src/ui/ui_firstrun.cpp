@@ -105,7 +105,8 @@ static void showPassword() {
 }
 
 static void showFeeder(const char* initial) {
-  TextEditFlow flow = {frFeedBack, frFeedSkip, FR_HINT_FEED};
+  const char* credHint = settingsFeederHint();
+  TextEditFlow flow = {frFeedBack, frFeedSkip, credHint ? credHint : FR_HINT_FEED};
   texteditOpenFlow("FEEDER URL", initial, false, frFeedSave, flow);
 }
 
@@ -118,7 +119,12 @@ static void showStep(bool rescan) {
       break;
     case FR_LOCATION: uiShow(SCR_COORDS); break;
     case FR_PASSWORD: showPassword(); break;
-    case FR_FEEDER:   showFeeder(g_set.feedUrl.c_str()); break;
+    case FR_FEEDER: {                           // never the user:pass (S-L4)
+      char red[AR_URL_MAX + 1];
+      settingsFeederShown(red, sizeof(red));
+      showFeeder(red);
+      break;
+    }
     case FR_DONE:
       s_step = FR_OFF;
       Serial.println("[firstrun] done");

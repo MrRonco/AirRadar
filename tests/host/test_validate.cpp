@@ -307,6 +307,39 @@ TEST(panel_feeder_entry_is_normalised_and_checked) {
   CHECK(!feedUrlFromPanel(nullptr, out, sizeof(out)));
 }
 
+// Review S-L4. The panel's feeder editor showed the stored URL verbatim,
+// user:pass included, and /screen.bmp is open while no password is set. It
+// now opens on the redacted form, so that form coming back is a KEEP (rule
+// 14, the same echo rule as /api/config, R2-S5): saving it unchanged must
+// never replace the stored credentials with nothing.
+TEST(panel_feeder_redacted_echo_keeps_the_credentials) {
+  const char* stored = "http://u:p@feeder.example:8080/data/aircraft.json";
+  char out[AR_URL_MAX + 1];
+  CHECK_EQ(feedUrlDecidePanel(stored, "http://feeder.example:8080/data/aircraft.json",
+                              out, sizeof(out)), FEED_URL_KEEP);
+  CHECK_EQ(feedUrlDecidePanel(stored, "  http://feeder.example:8080/data/aircraft.json ",
+                              out, sizeof(out)), FEED_URL_KEEP);
+  // the panel adds http:// to a bare host, and then it is the same echo
+  CHECK_EQ(feedUrlDecidePanel(stored, "feeder.example:8080/data/aircraft.json",
+                              out, sizeof(out)), FEED_URL_KEEP);
+  // a change is a SET, credentials typed again or not
+  CHECK_EQ(feedUrlDecidePanel(stored, "http://u:q@feeder.example:8080/data/aircraft.json",
+                              out, sizeof(out)), FEED_URL_SET);
+  CHECK(!strcmp(out, "http://u:q@feeder.example:8080/data/aircraft.json"));
+  CHECK_EQ(feedUrlDecidePanel(stored, "feeder.example:9090/data/aircraft.json",
+                              out, sizeof(out)), FEED_URL_SET);
+  CHECK(!strcmp(out, "http://feeder.example:9090/data/aircraft.json"));
+  CHECK_EQ(feedUrlDecidePanel(stored, "", out, sizeof(out)), FEED_URL_INVALID);
+  CHECK_EQ(feedUrlDecidePanel(stored, "http://", out, sizeof(out)), FEED_URL_INVALID);
+  CHECK_EQ(feedUrlDecidePanel(stored, nullptr, out, sizeof(out)), FEED_URL_INVALID);
+  // without credentials there is nothing to keep: the entry is the entry
+  const char* plain = "http://feeder.example:8080/data/aircraft.json";
+  CHECK_EQ(feedUrlDecidePanel(plain, plain, out, sizeof(out)), FEED_URL_SET);
+  CHECK(!strcmp(out, plain));
+  CHECK_EQ(feedUrlDecidePanel(nullptr, plain, out, sizeof(out)), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecidePanel("", plain, out, sizeof(out)), FEED_URL_SET);
+}
+
 // The reviewer's case: longer than the feeder job's buffer, stored, then cut.
 TEST(panel_feeder_entry_respects_the_length_cap) {
   char out[AR_URL_MAX + 1];

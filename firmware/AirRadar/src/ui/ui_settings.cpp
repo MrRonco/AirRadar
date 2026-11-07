@@ -395,12 +395,19 @@ static void saveWatchlist(const char* v) {
 bool settingsApplyFeeder(const char* v) {
   // Trim, "http://" for a bare host, then the same checks as the console
   // (review R2-S11): an over-long URL used to be stored and silently cut.
+  // The editor shows the URL without its user:pass (review S-L4), so that
+  // form coming back unchanged keeps the stored credentials (rule 14).
   char url[AR_URL_MAX + 1];
-  if (!feedUrlFromPanel(v, url, sizeof(url))) {
+  const FeedUrlAction a = feedUrlDecidePanel(g_set.feedUrl.c_str(), v, url, sizeof(url));
+  if (a == FEED_URL_INVALID) {
     String t(v);
     t.trim();
     toast(t.length() ? "Feeder URL invalid" : "Feeder URL empty");
     return false;
+  }
+  if (a == FEED_URL_KEEP) {
+    toast("Feeder unchanged");
+    return true;
   }
   const String s(url);
   g_set.feedUrl = s;
@@ -412,6 +419,16 @@ bool settingsApplyFeeder(const char* v) {
   return true;
 }
 static void saveFeeder(const char* v) { settingsApplyFeeder(v); }
+// What the feeder editors show: the URL without its user:pass (review S-L4),
+// and, when there was one, a hint that it is hidden -- the console's R3-S5.
+void settingsFeederShown(char* out, size_t cap) {
+  httpUrlRedact(g_set.feedUrl.c_str(), out, cap);
+}
+const char* settingsFeederHint() {
+  return httpUrlHasUserinfo(g_set.feedUrl.c_str())
+             ? "Its user:pass is hidden. To change the URL, type them again."
+             : nullptr;
+}
 static void saveMqttUri(const char* v) {
   const MqttUriAction a = mqttUriDecidePanel(v);   // review R2-S11
   if (a == MQTT_URI_INVALID) { toast("Must be mqtt://host[:port]"); return; }
@@ -504,7 +521,11 @@ static void editWatch(lv_event_t*) {
                saveWatchlist);
 }
 static void editFeeder(lv_event_t*) {
-  texteditOpen("FEEDER URL", g_set.feedUrl.c_str(), false, saveFeeder);
+  char red[AR_URL_MAX + 1];
+  settingsFeederShown(red, sizeof(red));
+  TextEditFlow flow = {};
+  flow.hint = settingsFeederHint();
+  texteditOpenFlow("FEEDER URL", red, false, saveFeeder, flow);
 }
 static void editPPass(lv_event_t*) {
   texteditOpen("WEB & API PASSWORD - USER \"admin\"", "", true, savePanelPass);
