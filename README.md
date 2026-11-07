@@ -194,9 +194,19 @@ the radar's range circle. `/api/state` carries the counts (`in_range`, `heard`,
 `coasting`, `in_range_total`) with `traffic_hidden: true` and a note in place of the
 `flights`, `nearest` and `selected` fields, the console's traffic table shows that
 note, and `/api/select`, which would confirm whether a given aircraft is in range,
-answers 403. `/screen.bmp`, which shows the map around home, answers 403 as well.
+answers 403. `/screen.bmp`, which shows the map around home, answers 403 as well,
+and `/api/stalls` leaves out its list of recent repaints.
 Once a password is set, whoever supplies it gets everything at full precision.
 MQTT is not affected.
+
+**What stays visible without a password,** because the console and Home Assistant
+need it: the aircraft counts (in `/api/state` and `/metrics`), the weather at home
+(temperature, wind and conditions), the radar's range, the time zone, the source
+name and the device's own diagnostics. None of these is a position, but they are not
+nothing either. The time zone names a region. A very patient client could record the
+in-range count over days and match its steps against public flight tracks, or match
+the weather against a public forecast grid, and narrow your location to roughly a
+weather-model cell. If that matters to you, set a password: then every route needs it.
 
 **Unauthenticated settings changes are spaced out.** Without a password, `/save` and
 `POST /api/config` accept a change at most every 3 s, and a change of home position
