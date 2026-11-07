@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Franco Raso
+// map_sched.cpp — see map_sched.h. Started as v7.2.6 mapLoop() verbatim;
+// every departure from it is commented with the review finding it fixes.
+#include "map_sched.h"
+#include <math.h>
+#include <string.h>
+
+static const double   kMercLatLimit = 85.0;
+static const uint32_t kRetryMs      = AR_MAP_RETRY_MS;   // gate shut / spawn failed
+static const uint32_t kHealMs       = AR_MAP_HEAL_MS;
+static const double   kHomeEps      = 0.01;
+
+void mapSchedInit(MapSched& s) {
+  memset(&s, 0, sizeof(s));
+  s.appliedRange = -1;
+  s.appliedLat = 999;
+  s.appliedLon = 999;
+  backoffInit(s.autoBackoff, AR_MAP_RETRY_MS, AR_MAP_BACKOFF_CAP_MS);
+}
+
+void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon) {
+  s.haveImage = true;
+  s.generation++;
+  s.appliedRange = km;
+  s.appliedLat = lat;
+  s.appliedLon = lon;
+}
+
+// Explicit: fetches on the next pass whatever the backoff says. Its outcome
+// still feeds the backoff, so pressing the range button cannot start a storm
+// either -- each press is one fetch.
+void mapSchedRequestRefresh(MapSched& s) {
+  s.refreshWanted = true;
+  s.retryArmed = false;
+}
+
+// A new home makes every earlier failure irrelevant (different tiles) and is
+// the "settings change" the review asked the backoff to reset on.
+static void noteHome(MapSched& s, const MapEnv& env) {
+  if (s.keyed && s.keyLat == env.homeLat && s.keyLon == env.homeLon) return;
+  s.keyed = true;
+  s.keyLat = env.homeLat;
+  s.keyLon = env.homeLon;
+  backoffReset(s.autoBackoff);
+}
+
+static void showFromCache(MapSched& s, const MapEnv& env) {
+  s.haveImage = true;
+  s.generation++;
+  s.appliedRange = env.rangeKm;
+  s.appliedLat = env.homeLat;
+  s.appliedLon = env.homeLon;
+}
+
+void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port) {
+  noteHome(s, env);
+  const MapWrite w = port.cachePump();
+  if (w == MAPW_DONE_OK || w == MAPW_DONE_FAIL) s.writeBusy = false;
+  // C1: flash said no. Every further prefetch would download 15 tiles only for
+  // the write to fail again, so stop prefetching for this boot. The shown
+  // range still fetches normally; it just is not cached.
+  if (w == MAPW_DONE_FAIL) s.prefetchOff = true;
+
+  // 1) Publish a finished stitch.
+  if (port.taskStitched() && !port.taskInFlight()) {
+    port.taskClear();
+    backoffReset(s.autoBackoff);           // the CDN answered: forget failures
+    if (s.cacheOnlyRange) {
+      if (port.cacheQueueWrite(s.cacheOnlyRange, MAP_BUF_BACK)) s.writeBusy = true;
+      else s.prefetchOff = true;           // C1: same as a failed write
+      s.cacheOnlyRange = 0;
+    } else {
+      port.swapBuffers();
+      s.haveImage = true;
+      s.generation++;
+      s.appliedRange = s.job.rangeKm;
+      s.appliedLat = s.job.lat;
+      s.appliedLon = s.job.lon;
+      if (port.cacheQueueWrite(s.appliedRange, MAP_BUF_FRONT)) s.writeBusy = true;
+    }
+  }
+
+  // 1b) Self-heal: if the shown map doesn't match the current settings (range
+  //     cycled, location moved, or an earlier fetch died), quietly re-request.
+  //     Flash first: a cached range needs no tiles, no TLS and no heap.
+  if (env.mapEn && env.wifiUp && !port.taskInFlight() && !port.taskStitched() &&
+      !s.refreshWanted && (int32_t)(nowMs - s.lastHealMs) > (int32_t)kHealMs) {
+    const bool sameHome = fabs(s.appliedLat - env.homeLat) <= kHomeEps &&
+                          fabs(s.appliedLon - env.homeLon) <= kHomeEps;
+    const bool mismatch = !s.haveImage || s.appliedRange != env.rangeKm || !sameHome;
+    if (mismatch) {
+      s.lastHealMs = nowMs;
+      if (sameHome && !s.writeBusy && port.cacheLoadFront(env.rangeKm)) {
+        showFromCache(s, env);
+      } else if (backoffReady(s.autoBackoff, nowMs)) {
+        // C1: v7.2.6 re-armed a fetch here every 15 s however often the last
+        // one had failed -- ~40 TLS tasks in 10 min with the CDN down.
+        s.refreshWanted = true;
+      }
+    }
+  }
+
+  // 2) Failure. Every failure, prefetch or not, extends the shared backoff;
+  //    a failed DISPLAY fetch is retried when it expires (the first wait is the
+  //    old fixed 30 s). A failed prefetch just waits -- nothing is missing.
+  if (port.taskFailed() && !port.taskInFlight()) {
+    port.taskClear();
+    backoffFail(s.autoBackoff, nowMs);
+    if (!s.job.cacheOnly) {
+      s.retryArmed = true;
+      s.retryAtMs = s.autoBackoff.untilMs;
+    }
+  }
+  if (s.retryArmed && (int32_t)(nowMs - s.retryAtMs) >= 0) {
+    s.retryArmed = false;
+    s.refreshWanted = true;
+  }
+
+  // 2b) Prefetch the other ranges for the cache. C1: v7.2.6 had no notion of
+  //     the previous prefetch having failed, so with the CDN down it spawned
+  //     the next one on the very next loop pass (40 TLS tasks a minute).
+  if (!s.refreshWanted && !s.retryArmed && !s.prefetchOff &&
+      backoffReady(s.autoBackoff, nowMs) &&
+      !port.taskInFlight() && !port.taskStitched() && !s.writeBusy &&
+      env.fsOk && env.mapEn && env.wifiUp && s.haveImage &&
+      s.appliedRange == env.rangeKm && port.tlsGateOpen()) {
+    static const int steps[] = AR_RANGE_STEPS;
+    for (int km : steps) {
+      if (km == env.rangeKm || port.cacheHas(km)) continue;
+      s.cacheOnlyRange = km;
+      s.job.lat = env.homeLat;
+      s.job.lon = env.homeLon;
+      s.job.rangeKm = km;
+      s.job.cacheOnly = true;
+      // A failed spawn is a heap too fragmented for a 12 KB stack. Retrying
+      // it on the next pass was a spawn-fail storm at loop rate (rule 11).
+      if (!port.spawnFetch(s.job)) {
+        s.cacheOnlyRange = 0;
+        backoffFail(s.autoBackoff, nowMs);
+      }
+      break;
+    }
+  }
+
+  // 2c) Refresh: flash FIRST. A cached range needs no tiles, no TLS and no
+  //     Wi-Fi, so the range button changes the map instantly even with the
+  //     gate shut.
+  if (s.refreshWanted && !port.taskInFlight() && !port.taskStitched() && !s.writeBusy &&
+      env.mapEn && env.fsOk) {
+    port.cacheValidateKey();
+    if (port.cacheLoadFront(env.rangeKm)) {
+      s.refreshWanted = false;
+      s.retryArmed = false;
+      showFromCache(s, env);
+      return;
+    }
+  }
+
+  // 3) Spawn at most one fetch. !taskStitched: a finished stitch owns the
+  //    back buffer until it is published.
+  if (s.refreshWanted && !port.taskInFlight() && !port.taskStitched() && env.mapEn &&
+      env.wifiUp) {
+    // Gate in loop context (rule 11): clearing the want flag and arming a
+    // quiet retry is what stops the heap being re-tested every pass.
+    if (!port.tlsGateOpen()) {
+      s.refreshWanted = false;
+      s.retryArmed = true;
+      s.retryAtMs = nowMs + kRetryMs;
+      return;
+    }
+    s.refreshWanted = false;
+    double lat = env.homeLat;
+    if (lat > kMercLatLimit) lat = kMercLatLimit;
+    if (lat < -kMercLatLimit) lat = -kMercLatLimit;
+    s.job.lat = lat;
+    s.job.lon = env.homeLon;
+    s.job.rangeKm = env.rangeKm;
+    s.job.cacheOnly = false;
+    // A delayed retry, not refreshWanted: re-wanting on the next pass turned a
+    // heap too fragmented for a 12 KB stack into a spawn-fail storm.
+    if (!port.spawnFetch(s.job)) {
+      s.retryArmed = true;
+      s.retryAtMs = nowMs + kRetryMs;
+    }
+  }
+}

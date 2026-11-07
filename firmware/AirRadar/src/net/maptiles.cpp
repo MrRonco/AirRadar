@@ -28,6 +28,7 @@
 // Pixel arithmetic only -- no LVGL, no globals -- so it is safe on core 0.
 #include "../ui/bezel.h"
 #include "../logic/png_check.h"
+#include "../logic/map_sched.h"
 
 // ---------- file-local constants ----------
 static const int      TILE_PX          = 256;                  // slippy tile edge
@@ -45,9 +46,7 @@ static const size_t   MAP_BUF_BYTES    = (size_t)MAP_W * MAP_H * 2;   // 768,000
 static const size_t   MOSAIC_BUF_BYTES = (size_t)MOSAIC_W * MOSAIC_H * 2;
 static const uint32_t HTTP_TIMEOUT_MS  = 10000;
 static const uint32_t STALL_TIMEOUT_MS = 4000;                 // mid-stream stall guard
-static const uint32_t RETRY_DELAY_MS   = 30000;
 static const double   MERC_MPP_Z0      = 156543.03;            // m/px at z0, equator
-static const double   MERC_LAT_LIMIT   = 85.0;                 // usable Mercator band
 
 // Blue tint ramp (matches the approved mock) + edge vignette.
 // HARDWARE-TUNED: x2.6 lift (calibrated on a dark z8 tile) rendered water
@@ -82,11 +81,6 @@ static const uint16_t* s_wrSrc = nullptr;        // pending chunked write
 static size_t   s_wrOff       = 0;
 static int      s_wrRange     = 0;
 static File     s_wrFile;
-static int      s_cacheOnlyRange = 0;            // >0 = fetch to cache, do not show
-// What the FRONT buffer currently depicts. Module scope because both mapBegin
-// (cache hit at boot) and mapLoop (fetch or cache load) publish it.
-static int      s_appliedRange = -1;
-static double   s_appliedLat = 999, s_appliedLon = 999;
 static double   s_keyLat = 999, s_keyLon = 999;  // coords the cache was built for
 
 // ---------- module state ----------
@@ -100,21 +94,19 @@ static uint16_t* s_mosaic  = nullptr;
 static uint8_t*  s_tileBuf = nullptr;
 
 static lv_img_dsc_t s_imgDsc;                  // describes s_front for the UI
-static bool          s_haveImage  = false;     // first stitch landed
-static uint32_t      s_generation = 0;
 
-struct MapJob { double lat; double lon; int rangeKm; };
-static MapJob s_job;                           // written in loop ctx before spawn
+// The task's job (MapJob, logic/map_sched.h). Written in loop context by the
+// port's spawnFetch() immediately before the task is created.
+static MapJob s_job;
 
 static volatile bool s_fetchInFlight = false;  // task alive
 static volatile bool s_stitchedReady = false;  // back buffer complete (set LAST)
 static volatile bool s_fetchFailed   = false;  // task reported failure
 
-// loop-context scheduling state
-static bool     s_refreshWanted = false;
-static bool     s_retryUsed     = false;       // one retry per refresh request
-static bool     s_retryArmed    = false;
-static uint32_t s_retryAtMs     = 0;
+// Every scheduling decision -- what the front buffer shows, when to fetch,
+// retry, prefetch or back off -- lives in logic/map_sched, where it is host
+// tested. This file supplies the side effects through MapPort (below).
+static MapSched s_sched;
 
 static void cachePath(int km, char* out, size_t cap) {
   snprintf(out, cap, "%s/r%d", kCacheDir, km);
@@ -183,17 +175,18 @@ static bool cacheLoad(int km, uint16_t* dst) {
 // (flash and PSRAM share the MSPI bus), so a single 750 KB blocking write would
 // visibly tear the panel for over a second. Dribbling it out kCacheChunk at a
 // time across loop passes keeps each stall imperceptible.
-static void cacheQueueWrite(int km, const uint16_t* src) {
-  if (!s_fsOk || s_wrSrc) return;
+static bool cacheQueueWrite(int km, const uint16_t* src) {
+  if (!s_fsOk || s_wrSrc) return false;
   char path[24];
   cachePath(km, path, sizeof(path));
   s_wrFile = FFat.open(path, FILE_WRITE);
-  if (!s_wrFile) { Serial.printf("[map] cache open failed r%d\n", km); return; }
+  if (!s_wrFile) { Serial.printf("[map] cache open failed r%d\n", km); return false; }
   s_wrSrc = src; s_wrOff = 0; s_wrRange = km;
+  return true;
 }
 
-static void cachePumpWrite() {
-  if (!s_wrSrc) return;
+static MapWrite cachePumpWrite() {
+  if (!s_wrSrc) return MAPW_IDLE;
   size_t n = MAP_BUF_BYTES - s_wrOff;
   if (n > kCacheChunk) n = kCacheChunk;
   size_t w = s_wrFile.write((const uint8_t*)s_wrSrc + s_wrOff, n);
@@ -204,7 +197,9 @@ static void cachePumpWrite() {
     if (!ok) { char p2[24]; cachePath(s_wrRange, p2, sizeof(p2)); FFat.remove(p2); }
     Serial.printf("[map] cache r%d %s\n", s_wrRange, ok ? "written" : "write failed");
     s_wrSrc = nullptr; s_wrOff = 0;
+    return ok ? MAPW_DONE_OK : MAPW_DONE_FAIL;
   }
+  return MAPW_BUSY;
 }
 
 // ============================================================
@@ -476,6 +471,7 @@ void mapBegin() {
   s_front = s_bufA;
   s_back  = s_bufB;
   memset(s_front, 0, MAP_BUF_BYTES);
+  mapSchedInit(s_sched);
 
   s_imgDsc.header.always_zero = 0;
   s_imgDsc.header.cf = LV_IMG_CF_TRUE_COLOR;
@@ -500,13 +496,8 @@ void mapBegin() {
     }
     // A cache hit means the map is on screen before Wi-Fi even associates.
     s_keyLat = g_set.homeLat; s_keyLon = g_set.homeLon;
-    if (cacheLoad(g_set.rangeKm, s_front)) {
-      s_haveImage    = true;
-      s_generation++;
-      s_appliedRange = g_set.rangeKm;      // else the self-heal refetches at once
-      s_appliedLat   = g_set.homeLat;
-      s_appliedLon   = g_set.homeLon;
-    }
+    if (cacheLoad(g_set.rangeKm, s_front))   // else the self-heal refetches at once
+      mapSchedBootLoaded(s_sched, g_set.rangeKm, g_set.homeLat, g_set.homeLon);
   } else {
     Serial.println("[map] FATFS unavailable - map will re-fetch every boot");
   }
@@ -515,170 +506,64 @@ void mapBegin() {
                 (unsigned)(MOSAIC_BUF_BYTES / 1024));
 }
 
-void mapLoop(uint32_t nowMs) {
-  if (!s_bufA) return;                          // boot allocation failed
-
-  // 1) Publish a finished stitch (task done: ready set, in-flight cleared).
-  static uint32_t s_lastHealMs = 0;
-  cachePumpWrite();                        // dribble any pending cache write out
-
-  if (s_stitchedReady && !s_fetchInFlight) {
-    s_stitchedReady = false;
-    if (s_cacheOnlyRange) {
-      // Prefetched for the cache only — persist it, leave the display alone.
-      cacheQueueWrite(s_cacheOnlyRange, s_back);
-      s_cacheOnlyRange = 0;
-    } else {
-      uint16_t* t = s_front;
-      s_front = s_back;
-      s_back  = t;
-      s_imgDsc.data = (const uint8_t*)s_front;
-      s_haveImage = true;
-      s_generation++;
-      s_appliedRange = s_job.rangeKm;      // one fetch at a time: s_job is stable
-      s_appliedLat   = s_job.lat;
-      s_appliedLon   = s_job.lon;
-      cacheQueueWrite(s_appliedRange, s_front);
-    }
-  }
-
-  // 1b) Self-heal: if the shown map doesn't match the current settings (range
-  // cycled, location moved, or an earlier fetch died), quietly re-request.
-  // Covers "range button shows more aircraft but the map never rescales".
-  if (g_set.mapEn && g_wifiUp && !s_fetchInFlight && !s_stitchedReady &&
-      !s_refreshWanted && (int32_t)(nowMs - s_lastHealMs) > 15000) {
-    bool mismatch = !s_haveImage ||
-                    s_appliedRange != g_set.rangeKm ||
-                    fabs(s_appliedLat - g_set.homeLat) > 0.01 ||
-                    fabs(s_appliedLon - g_set.homeLon) > 0.01;
-    if (mismatch) {
-      s_lastHealMs = nowMs;
-      // Flash first. A cached range needs no tiles, no TLS and no heap, so the
-      // map keeps working even with the TLS gate shut.
-      if (fabs(s_appliedLat - g_set.homeLat) <= 0.01 &&
-          fabs(s_appliedLon - g_set.homeLon) <= 0.01 &&
-          !s_wrSrc && cacheLoad(g_set.rangeKm, s_front)) {
-        s_haveImage    = true;
-        s_generation++;
-        s_appliedRange = g_set.rangeKm;
-        s_appliedLat   = g_set.homeLat;
-        s_appliedLon   = g_set.homeLon;
-      } else {
-        s_retryUsed     = false;           // fresh attempt gets a retry again
-        s_refreshWanted = true;
-        Serial.println("[map] self-heal refetch (range/location/image mismatch)");
-      }
-    }
-  }
-
-  // 2) Failure: one delayed retry per refresh request, then give up.
-  if (s_fetchFailed && !s_fetchInFlight) {
-    s_fetchFailed = false;
-    if (!s_retryUsed) {
-      s_retryUsed  = true;
-      s_retryArmed = true;
-      s_retryAtMs  = nowMs + RETRY_DELAY_MS;
-      Serial.printf("[map] retry in %lu s\n",
-                    (unsigned long)(RETRY_DELAY_MS / 1000));
-    } else {
-      Serial.println("[map] retry exhausted - awaiting next refresh request");
-    }
-  }
-  if (s_retryArmed && (int32_t)(nowMs - s_retryAtMs) >= 0) {
-    s_retryArmed    = false;
-    s_refreshWanted = true;
-  }
-
-  // 2b) With the shown range cached and nothing else going on, quietly fill in
-  //     the other selectable ranges so future range changes are instant and
-  //     offline. One at a time, gated exactly like any other optional fetch.
-  if (!s_refreshWanted && !s_fetchInFlight && !s_stitchedReady && !s_wrSrc &&
-      s_fsOk && g_set.mapEn && g_wifiUp && s_haveImage &&
-      s_appliedRange == g_set.rangeKm && tlsGateOpen()) {
-    static const int steps[] = AR_RANGE_STEPS;
-    for (int km : steps) {
-      if (km == g_set.rangeKm || cacheHas(km)) continue;
-      s_cacheOnlyRange = km;
-      s_job.lat = g_set.homeLat; s_job.lon = g_set.homeLon; s_job.rangeKm = km;
-      s_fetchInFlight = true;
-      if (xTaskCreatePinnedToCore(mapFetchTask, "mapfetch", AR_NET_TASK_STACK,
-                                  NULL, 1, NULL, 0) != pdPASS) {
-        s_fetchInFlight = false; s_cacheOnlyRange = 0;
-      } else {
-        Serial.printf("[map] prefetching r%d for cache\n", km);
-      }
-      break;
-    }
-  }
-
-  // 2c) Explicit refresh (range button, location edit): flash FIRST. A cached
-  //     range needs no tiles, no TLS and no Wi-Fi, so pressing the range button
-  //     changes the map instantly even with the gate shut. Without this the
-  //     refresh fell straight through to the network path below, deferred 30 s
-  //     when the gate was closed, and the map simply never changed scale.
-  if (s_refreshWanted && !s_fetchInFlight && !s_stitchedReady && !s_wrSrc &&
-      g_set.mapEn && s_fsOk) {
-    cacheValidateKey();
-    if (cacheLoad(g_set.rangeKm, s_front)) {
-      s_refreshWanted = false;
-      s_retryArmed    = false;
-      s_haveImage     = true;
-      s_generation++;
-      s_appliedRange  = g_set.rangeKm;
-      s_appliedLat    = g_set.homeLat;
-      s_appliedLon    = g_set.homeLon;
-      return;
-    }
-  }
-
-  // 3) Spawn at most one fetch; snapshot settings here (loop context only).
-  //    !s_stitchedReady: never start a new task while a finished stitch is
-  //    still waiting to be published (it owns s_back until the swap).
-  if (s_refreshWanted && !s_fetchInFlight && !s_stitchedReady &&
-      g_set.mapEn && g_wifiUp) {
-    // Gate in loop context. mapFetchTask used to spawn a 12 KB internal stack
-    // just to find the gate shut, and the 15 s self-heal re-armed it forever.
-    // Clearing the want flag first is what stops this from re-testing the heap
-    // on every single loop pass; the armed retry brings us back.
-    if (!tlsGateOpen()) {
-      s_refreshWanted = false;
-      s_retryArmed    = true;                  // quiet retry, no task, no churn
-      s_retryAtMs     = nowMs + RETRY_DELAY_MS;
-      return;
-    }
-    s_refreshWanted = false;
-    double lat = g_set.homeLat;
-    if (lat >  MERC_LAT_LIMIT) lat =  MERC_LAT_LIMIT;
-    if (lat < -MERC_LAT_LIMIT) lat = -MERC_LAT_LIMIT;
-    s_job.lat     = lat;
-    s_job.lon     = g_set.homeLon;
-    s_job.rangeKm = g_set.rangeKm;
+// ---------- MapPort: the scheduler's side effects (loop context) ----------
+class TilePort : public MapPort {
+ public:
+  bool taskInFlight() override { return s_fetchInFlight; }
+  bool taskStitched() override { return s_stitchedReady; }
+  bool taskFailed() override { return s_fetchFailed; }
+  void taskClear() override { s_stitchedReady = false; s_fetchFailed = false; }
+  bool spawnFetch(const MapJob& job) override {
+    s_job = job;                               // snapshot BEFORE the task exists
     s_fetchInFlight = true;
     if (xTaskCreatePinnedToCore(mapFetchTask, "mapfetch", AR_NET_TASK_STACK,
                                 NULL, 1, NULL, 0) != pdPASS) {
       s_fetchInFlight = false;
-      // Arm the delayed retry rather than re-setting s_refreshWanted: the
-      // latter retried on the very next loop pass, so a heap too fragmented
-      // for a 12 KB stack produced a spawn-fail storm at loop rate.
-      s_retryArmed = true;
-      s_retryAtMs  = nowMs + RETRY_DELAY_MS;
       Serial.println("[map] task spawn failed");
+      return false;
     }
+    if (job.cacheOnly) Serial.printf("[map] prefetching r%d for cache\n", job.rangeKm);
+    return true;
   }
+  bool tlsGateOpen() override { return ::tlsGateOpen(); }
+  bool cacheHas(int km) override { return ::cacheHas(km); }
+  bool cacheLoadFront(int km) override { return cacheLoad(km, s_front); }
+  void cacheValidateKey() override { ::cacheValidateKey(); }
+  bool cacheQueueWrite(int km, MapBuf src) override {
+    return ::cacheQueueWrite(km, src == MAP_BUF_FRONT ? s_front : s_back);
+  }
+  MapWrite cachePump() override { return cachePumpWrite(); }
+  void swapBuffers() override {
+    uint16_t* t = s_front;
+    s_front = s_back;
+    s_back  = t;
+    s_imgDsc.data = (const uint8_t*)s_front;
+  }
+};
+static TilePort s_port;
+
+void mapLoop(uint32_t nowMs) {
+  if (!s_bufA) return;                          // boot allocation failed
+  MapEnv env;
+  env.mapEn   = g_set.mapEn;
+  env.wifiUp  = g_wifiUp;
+  env.fsOk    = s_fsOk;
+  env.homeLat = g_set.homeLat;
+  env.homeLon = g_set.homeLon;
+  env.rangeKm = g_set.rangeKm;
+  mapSchedStep(s_sched, env, nowMs, s_port);
 }
 
 void mapRequestRefresh() {
   if (!s_bufA) return;
-  s_refreshWanted = true;                       // coalesces if a fetch is live
-  s_retryUsed     = false;
-  s_retryArmed    = false;
+  mapSchedRequestRefresh(s_sched);              // coalesces if a fetch is live
 }
 
 const lv_img_dsc_t* mapImage() {
-  if (!s_haveImage || !g_set.mapEn) return NULL;
+  if (!s_sched.haveImage || !g_set.mapEn) return NULL;
   return &s_imgDsc;
 }
 
 uint32_t mapGeneration() {
-  return s_generation;
+  return s_sched.generation;
 }

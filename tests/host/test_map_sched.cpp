@@ -1,0 +1,247 @@
+// Host tests for logic/map_sched: the base-map scheduler extracted from
+// mapLoop(). The fake port models the fetch task's lifetime, what each of the
+// two PSRAM buffers depicts, and the files on flash, so every test can ask the
+// questions the code review asked: how many TLS tasks were spawned, and does
+// file r<K> hold the pixels of range K?
+#include <map>
+#include <set>
+#include <vector>
+#include "minitest.h"
+#include "logic/map_sched.h"
+
+namespace {
+
+struct Write { int fileKm; int pixelsKm; };
+
+struct FakePort : MapPort {
+  // scripting
+  bool     cdnUp = false;          // task outcome
+  bool     writeFails = false;     // cache write outcome
+  bool     gateOpen = true;
+  bool     spawnFails = false;     // heap too fragmented for a 12 KB stack
+  uint32_t taskMs = 1500;          // reviewer's simulation used 1.5 s
+  int      pumpPasses = 1;         // passes a queued write takes
+  uint32_t now = 0;
+  // observed
+  int spawns = 0, cacheHasCalls = 0, loads = 0;
+  std::vector<MapJob> jobs;
+  std::vector<Write> writes;       // completed writes only
+  std::set<int> files;             // ranges on flash (complete files)
+  // model
+  bool inFlight = false, stitched = false, failed = false;
+  uint32_t doneAt = 0;
+  MapJob running = {};
+  int frontKm = 0, backKm = 0;     // which range each buffer depicts (0 = none)
+  bool writing = false;
+  int wrKm = 0, wrLeft = 0;
+  MapBuf wrSrc = MAP_BUF_FRONT;
+  bool backTouchedWhileWriting = false, frontTouchedWhileWriting = false;
+
+  void advance() {
+    if (inFlight && now >= doneAt) {
+      if (cdnUp) {
+        if (writing && wrSrc == MAP_BUF_BACK) backTouchedWhileWriting = true;
+        backKm = running.rangeKm;  // the task resamples into BACK
+        stitched = true;
+      } else {
+        failed = true;
+      }
+      inFlight = false;
+    }
+  }
+  bool taskInFlight() override { return inFlight; }
+  bool taskStitched() override { return stitched; }
+  bool taskFailed() override { return failed; }
+  void taskClear() override { stitched = failed = false; }
+  bool spawnFetch(const MapJob& job) override {
+    spawns++;
+    jobs.push_back(job);
+    if (spawnFails) return false;
+    running = job;
+    inFlight = true;
+    doneAt = now + taskMs;
+    return true;
+  }
+  bool tlsGateOpen() override { return gateOpen && !inFlight; }
+  bool cacheHas(int km) override { cacheHasCalls++; return files.count(km) != 0; }
+  bool cacheLoadFront(int km) override {
+    if (!files.count(km)) return false;
+    if (writing && wrSrc == MAP_BUF_FRONT) frontTouchedWhileWriting = true;
+    loads++;
+    frontKm = km;
+    return true;
+  }
+  void cacheValidateKey() override {}
+  bool cacheQueueWrite(int km, MapBuf src) override {
+    if (writing) return false;
+    writing = true;
+    wrKm = km;
+    wrSrc = src;
+    wrLeft = pumpPasses;
+    return true;
+  }
+  MapWrite cachePump() override {
+    if (!writing) return MAPW_IDLE;
+    if (--wrLeft > 0) return MAPW_BUSY;
+    writing = false;
+    if (writeFails) return MAPW_DONE_FAIL;
+    writes.push_back({wrKm, wrSrc == MAP_BUF_FRONT ? frontKm : backKm});
+    files.insert(wrKm);
+    return MAPW_DONE_OK;
+  }
+  void swapBuffers() override {
+    const int t = frontKm;
+    frontKm = backKm;
+    backKm = t;
+  }
+};
+
+MapEnv env(int rangeKm) {
+  MapEnv e;
+  e.mapEn = true;
+  e.wifiUp = true;
+  e.fsOk = true;
+  e.homeLat = 12.0;      // synthetic, nowhere in particular
+  e.homeLon = 34.0;
+  e.rangeKm = rangeKm;
+  return e;
+}
+
+// Run the scheduler from port.now until untilMs, one pass every stepMs.
+void run(MapSched& s, FakePort& p, const MapEnv& e, uint32_t untilMs, uint32_t stepMs = 10) {
+  for (; p.now < untilMs; p.now += stepMs) {
+    p.advance();
+    mapSchedStep(s, e, p.now, p);
+  }
+}
+
+// The state the C1 scenario starts from: range 100 on flash and on screen.
+void bootWithCurrentCached(MapSched& s, FakePort& p, const MapEnv& e) {
+  mapSchedInit(s);
+  p.files.insert(e.rangeKm);
+  p.frontKm = e.rangeKm;
+  mapSchedBootLoaded(s, e.rangeKm, e.homeLat, e.homeLon);
+}
+
+}  // namespace
+
+// C1, the reviewer's scenario A, verbatim: CDN unreachable, only the current
+// range cached, 60 s of loop passes. v7.2.6 spawned 40 TLS tasks.
+TEST(map_prefetch_cdn_down_60s_spawns_bounded) {
+  MapSched s;
+  FakePort p;
+  const MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  run(s, p, e, 60000);
+  std::printf("    C1 scenario A: %d spawns in 60 s\n", p.spawns);
+  CHECK(p.spawns >= 1);                 // it does still try
+  CHECK(p.spawns <= 3);
+  for (const MapJob& j : p.jobs) CHECK(j.cacheOnly);
+}
+
+// The same outage for a whole day: the backoff must keep doubling up to its
+// cap rather than settle into a fixed fast cadence.
+TEST(map_prefetch_cdn_down_24h_spawns_bounded) {
+  MapSched s;
+  FakePort p;
+  const MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  run(s, p, e, 24u * 3600u * 1000u, 250);
+  std::printf("    CDN down 24 h: %d spawns\n", p.spawns);
+  // 30 s doubling to a 1 h cap: ~8 attempts to reach the cap, then ~23.
+  CHECK(p.spawns <= 35);
+  CHECK(p.spawns >= 20);                // capped, not given up for good
+}
+
+// After the outage the prefetch resumes and fills every range.
+TEST(map_prefetch_recovers_after_outage) {
+  MapSched s;
+  FakePort p;
+  const MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  run(s, p, e, 10u * 60u * 1000u);      // 10 min down
+  const int during = p.spawns;
+  p.cdnUp = true;
+  run(s, p, e, 3u * 3600u * 1000u, 100);
+  CHECK_EQ((int)p.files.size(), 4);
+  // Once everything is cached nothing else is fetched: 3 successful
+  // prefetches plus at most one in-flight failure when the CDN came back.
+  CHECK(p.spawns - during <= 4);
+}
+
+// A cache write that fails (FATFS full) left cacheHas() false forever, so
+// v7.2.6 re-downloaded 15 tiles on every pass. One failure must stop it.
+TEST(map_prefetch_write_failure_stops_refetch) {
+  MapSched s;
+  FakePort p;
+  p.cdnUp = true;
+  p.writeFails = true;
+  const MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  run(s, p, e, 10u * 60u * 1000u);
+  std::printf("    write failing 10 min: %d spawns\n", p.spawns);
+  CHECK_EQ(p.spawns, 1);
+}
+
+// No image at all and the CDN down: self-heal re-armed a fetch every 15 s.
+TEST(map_selfheal_cdn_down_backs_off) {
+  MapSched s;
+  FakePort p;
+  const MapEnv e = env(100);
+  mapSchedInit(s);
+  run(s, p, e, 10u * 60u * 1000u);
+  std::printf("    self-heal, CDN down 10 min: %d spawns\n", p.spawns);
+  // 30, 60, 120, 240 s: about 5 attempts in 10 min (v7.2.6: about 40).
+  CHECK(p.spawns >= 2);
+  CHECK(p.spawns <= 6);
+}
+
+// A user's range press is not automatic: it fetches at once even while the
+// automatic paths are backing off.
+TEST(map_explicit_refresh_bypasses_backoff) {
+  MapSched s;
+  FakePort p;
+  MapEnv e = env(100);
+  mapSchedInit(s);
+  run(s, p, e, 5u * 60u * 1000u);
+  const int before = p.spawns;
+  e.rangeKm = 150;
+  mapSchedRequestRefresh(s);
+  p.cdnUp = true;
+  run(s, p, e, p.now + 20);
+  CHECK_EQ(p.spawns, before + 1);
+  CHECK_EQ(p.jobs.back().rangeKm, 150);
+  CHECK(!p.jobs.back().cacheOnly);
+}
+
+// A shut TLS gate is not a CDN failure: no task is spawned at all, and the
+// scheduler comes back on its own once the gate opens.
+TEST(map_gate_shut_spawns_nothing) {
+  MapSched s;
+  FakePort p;
+  p.gateOpen = false;
+  p.cdnUp = true;
+  const MapEnv e = env(100);
+  mapSchedInit(s);
+  run(s, p, e, 5u * 60u * 1000u);
+  CHECK_EQ(p.spawns, 0);
+  p.gateOpen = true;
+  run(s, p, e, p.now + 60000);
+  CHECK(p.spawns >= 1);
+  CHECK(s.haveImage);
+  CHECK_EQ(p.frontKm, 100);
+}
+
+// xTaskCreate failing (fragmented internal heap) is the rule 11 case: the
+// prefetch must not retry the spawn on every loop pass.
+TEST(map_prefetch_spawn_failure_backs_off) {
+  MapSched s;
+  FakePort p;
+  p.spawnFails = true;
+  const MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  run(s, p, e, 60000);
+  std::printf("    prefetch spawn failing 60 s: %d attempts\n", p.spawns);
+  CHECK(p.spawns <= 3);
+}
+

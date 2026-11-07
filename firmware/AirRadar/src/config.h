@@ -256,3 +256,11 @@
 // 32-bit stride wrap in lgfx_pngle (S2) -- see logic/png_check.h. Tiles are
 // bounded by their own 256 px edge in maptiles.cpp.
 #define AR_LOGO_PNG_MAX_PX   512
+// Base map scheduler (logic/map_sched). Every AUTOMATIC fetch -- the cache
+// prefetch, the self-heal and the retry -- waits behind one shared backoff
+// that starts at the old 30 s retry delay and doubles to a cap. A range press
+// or a location edit is not automatic and fetches at once (security review C1:
+// the prefetch respawned a TLS task on every loop pass while the CDN failed).
+#define AR_MAP_RETRY_MS        30000
+#define AR_MAP_HEAL_MS         15000
+#define AR_MAP_BACKOFF_CAP_MS  (60UL * 60UL * 1000UL)
