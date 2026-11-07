@@ -186,9 +186,13 @@ changed from the console. It must be **8–64 printable ASCII characters**. A sh
 password set before v7.3.0 keeps working; it just cannot be set again.
 
 Without a password, the read-only routes, `/save` (location, labels, units and
-clock) and `/api/select` stay open on your LAN, as they always have. That means
-anyone on the LAN can read your home coordinates from `/api/state` and
-`/api/config`.
+clock) and `/api/select` stay open on your LAN, as they always have, but they do
+not give away where the panel is: `/api/state` and `/api/config` leave out the
+home `lat`/`lon`, distances are rounded to whole kilometres, the nearest aircraft
+has no bearing, the console's location fields are blank (left blank, they keep the
+stored values), and `/screen.bmp`, which shows the map around home, answers 403.
+Once a password is set, whoever supplies it gets everything at full precision.
+MQTT is not affected.
 
 **Failed logins back off.** After 5 wrong passwords from one address, the console
 answers **429** with `Retry-After`. The lockout starts at 30 s, doubles with each
@@ -213,7 +217,7 @@ from the feed or the route lookup is escaped.
 | `GET /api/state` | Full track list + device state as JSON |
 | `GET` / `POST /api/config` | Read or write every setting. Booleans must be `1`/`0`/`true`/`false`/`on`/`off`; anything else is a 400. Secrets are never served: `mqtturi` and `feed` come back without their `user:pass`, and posting that redacted value back keeps the stored credentials |
 | `GET /metrics` | Prometheus format, including `heap_free` / `heap_min` / `heap_largest` and the series below |
-| `GET /screen.bmp` | The live 800×480 framebuffer as a BMP |
+| `GET /screen.bmp` | The live 800×480 framebuffer as a BMP. Needs a password: it shows the map around home |
 | `POST /api/select` | Pin an aircraft on the panel by ICAO hex |
 | `POST /api/probe` | Device-side fetch test — settles "is it my firewall or your firmware?" POST only; a GET answers 405 |
 | `GET /api/stalls` | Per-stage loop timing, flushed pixels and their bounding box |

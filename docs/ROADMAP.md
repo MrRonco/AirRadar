@@ -85,9 +85,10 @@ down; none blocks the release.
   confirmation would remove the need for a cable.
 - **The open console still allows some things without a password.** These are
   the owner's design, and the review's remaining gaps:
-  - `/api/state` and `GET /api/config` show the home coordinates, and
-    `GET /api/config` the feeder URL (since R2-S5 without any `user:pass` in
-    it).
+  - `GET /api/config` shows the feeder URL (since R2-S5 without any
+    `user:pass` in it), the SSID and the static addressing. The home position
+    is no longer served without a password (R2-S6); aircraft positions are,
+    and with the range ring they bound home to the scope's disc.
 
 ## Still parked
 

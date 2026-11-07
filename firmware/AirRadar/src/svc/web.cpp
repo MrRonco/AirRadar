@@ -185,12 +185,16 @@ static void sendSecurityHeaders() {
     server.sendHeader(kWebSecurityHeaders[i].name, kWebSecurityHeaders[i].value);
 }
 
+static const char kNoPassScreenMsg[] =
+    "Refused: the panel mirror shows the map around your home, so it needs a "
+    "Web & API password. Set one on the panel (Settings > Web & API password).";
+
 static bool guard(WebRoute r) {
   sendSecurityHeaders();
   if (!authed()) return false;
   if (webRoutePolicy(r, passwordSet()) == WEB_ALLOW) return true;
   Serial.printf("[web] refused without a password: %s\n", server.uri().c_str());
-  server.send(403, "text/plain", kNoPassMsg);
+  server.send(403, "text/plain", r == WR_SCREEN ? kNoPassScreenMsg : kNoPassMsg);
   return false;
 }
 
@@ -442,24 +446,35 @@ static void htmlAppendLive(String& h) {
          "<tbody id=tb><tr><td colspan=7 class=n>loading&hellip;</td></tr></tbody></table></div></div>"
          "<div class=b><p class=t>Panel mirror</p>"
          "<img class='mir hid' id=mir alt='live panel'>"
-         "<p class=n id=mirh>Not loaded. The panel is only mirrored on demand.</p>"
-         "<button type=button id=mirb>Refresh</button>"
-         "<p class=n>Manual only &mdash; 1.1&nbsp;MB and it blocks the panel for ~2&nbsp;s.</p>"
-         "</div></div>");
+         "<p class=n id=mirh>Not loaded. The panel is only mirrored on demand.</p>");
+  // R2-S6: the mirror shows the map around home, so it needs a password.
+  if (passwordSet())
+    h += F("<button type=button id=mirb>Refresh</button>"
+           "<p class=n>Manual only &mdash; 1.1&nbsp;MB and it blocks the panel for ~2&nbsp;s.</p>");
+  else
+    h += F("<p class=n>The mirror shows the map around your home, so it needs a Web &amp; "
+           "API password. Set one on the panel.</p>");
+  h += F("</div></div>");
 }
 
 static void htmlAppendSettings(String& h) {
   h += F("<div class='g c3'>"
          "<div class=b><p class=t>Radar &amp; feed</p><form method=post action=/save>"
          "<label>Latitude</label><input name=lat value='");
-  h += String(g_set.homeLat, 6);
-  h += F("' type=number step=any min=-90 max=90 inputmode=decimal>"
-         "<label>Longitude</label><input name=lon type=number step=any "
+  // R2-S6: without a password the form does not reveal home either. Blank
+  // fields are a "keep" in /save, so saving the rest of the form is safe.
+  const bool showHome = webPrivacyFor(passwordSet()).homeCoords;
+  if (showHome) h += String(g_set.homeLat, 6);
+  h += F("' type=number step=any min=-90 max=90 inputmode=decimal");
+  if (!showHome) h += F(" placeholder='hidden until a password is set'");
+  h += F("><label>Longitude</label><input name=lon type=number step=any "
          "min=-180 max=180 inputmode=decimal value='");
-  h += String(g_set.homeLon, 6);
+  if (showHome) h += String(g_set.homeLon, 6);
+  h += F("'");
+  if (!showHome) h += F(" placeholder='hidden until a password is set'");
   // R2-S4: without a password the feeder URL is read-only here. A disabled
   // field is not submitted, so saving the rest of the form keeps it.
-  h += F("'><label>Feeder URL");
+  h += F("><label>Feeder URL");
   if (!passwordSet()) h += F(" (set a password on the panel to change it)");
   h += F("</label><input name=feed");
   if (!passwordSet()) h += F(" disabled");
@@ -708,14 +723,17 @@ static void handleSave() {
   double lat = g_set.homeLat, lon = g_set.homeLon;
   bool locCh = false;
 
-  if (server.hasArg("lat")) {
+  // A blank coordinate is a keep: the console leaves both blank while no
+  // password is set (R2-S6), and rejecting them would block every save.
+  const auto blank = [](const String& v) { String t = v; t.trim(); return t.length() == 0; };
+  if (server.hasArg("lat") && !blank(server.arg("lat"))) {
     if (!parseLat(server.arg("lat").c_str(), &lat)) {
       server.send(400, "text/plain", "Latitude must be a number between -90 and 90");
       return;
     }
     locCh |= (lat != g_set.homeLat);
   }
-  if (server.hasArg("lon")) {
+  if (server.hasArg("lon") && !blank(server.arg("lon"))) {
     if (!parseLon(server.arg("lon").c_str(), &lon)) {
       server.send(400, "text/plain", "Longitude must be a number between -180 and 180");
       return;
@@ -887,7 +905,7 @@ static void handleIntegrations() {
 // ============================================================
 //  JSON API
 // ============================================================
-static void jsonFillFlight(JsonObject o, const Track& t) {
+static void jsonFillFlight(JsonObject o, const Track& t, const WebPrivacy& pv) {
   o["hex"] = t.hex;
   o["flight"] = t.flight;
   o["reg"] = t.reg;
@@ -903,7 +921,7 @@ static void jsonFillFlight(JsonObject o, const Track& t) {
   o["mil"] = t.mil;
   o["origin"] = t.origin;
   o["dest"] = t.dest;
-  o["dist_km"] = haversineKm(g_set.homeLat, g_set.homeLon, t.lat, t.lon);
+  o["dist_km"] = webDistanceShown(haversineKm(g_set.homeLat, g_set.homeLon, t.lat, t.lon), pv);
 }
 
 static void handleApiState() {
@@ -918,8 +936,12 @@ static void handleApiState() {
   doc["coasting"] = tracksCoastingCount(millis());
   doc["in_range_total"] = g_inRangeTotal;   // before the AR_MAX_TRACKS cap
   doc["msg_rate"] = g_feedMsgRate;
-  doc["lat"] = g_set.homeLat;
-  doc["lon"] = g_set.homeLon;
+  // R2-S6: no home position to an unauthenticated client (webPrivacyFor).
+  const WebPrivacy pv = webPrivacyFor(passwordSet());
+  if (pv.homeCoords) {
+    doc["lat"] = g_set.homeLat;
+    doc["lon"] = g_set.homeLon;
+  }
   doc["range_km"] = g_set.rangeKm;
   WeatherState wx; IssState iss;                 // copy under the data mutex
   portENTER_CRITICAL(&g_dataMux);
@@ -941,14 +963,16 @@ static void handleApiState() {
     JsonObject jn = doc.createNestedObject("nearest");
     jn["hex"] = near->hex;
     jn["flight"] = near->flight;
-    jn["dist_km"] = haversineKm(g_set.homeLat, g_set.homeLon, near->lat, near->lon);
-    jn["bearing_deg"] = bearingTo(g_set.homeLat, g_set.homeLon, near->lat, near->lon);
+    jn["dist_km"] =
+        webDistanceShown(haversineKm(g_set.homeLat, g_set.homeLon, near->lat, near->lon), pv);
+    if (pv.bearing)
+      jn["bearing_deg"] = bearingTo(g_set.homeLat, g_set.homeLon, near->lat, near->lon);
   }
   Track* sel = tracksSelected();
-  if (sel) jsonFillFlight(doc.createNestedObject("selected"), *sel);
+  if (sel) jsonFillFlight(doc.createNestedObject("selected"), *sel, pv);
   JsonArray fl = doc.createNestedArray("flights");
   for (int i = 0; i < g_orderN; i++)
-    jsonFillFlight(fl.createNestedObject(), g_tracks[g_orderIdx[i]]);
+    jsonFillFlight(fl.createNestedObject(), g_tracks[g_orderIdx[i]], pv);
   String out;
   out.reserve(kStateOutReserve);
   serializeJson(doc, out);
@@ -960,8 +984,10 @@ static void handleApiConfigGet() {
   DynamicJsonDocument doc(kCfgDocBytes);
   doc["version"] = AR_VERSION;
   doc["ssid"] = g_set.wifiSsid;                  // pass intentionally omitted
-  doc["lat"] = g_set.homeLat;
-  doc["lon"] = g_set.homeLon;
+  if (webPrivacyFor(passwordSet()).homeCoords) { // R2-S6
+    doc["lat"] = g_set.homeLat;
+    doc["lon"] = g_set.homeLon;
+  }
   doc["rng"] = g_set.rangeKm;
   doc["lbl"] = g_set.showLabels;
   doc["feed"] = feedUrlShown();                  // user:pass stripped (R2-S5)
