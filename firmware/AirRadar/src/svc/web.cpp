@@ -16,7 +16,6 @@
 #include <HTTPClient.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
-#include <Update.h>
 #include <ArduinoJson.h>
 #include "web.h"
 #include "web_gate.h"
@@ -26,6 +25,7 @@
 #include "heapwalk.h"
 #include "../core/stall.h"
 #include "mqtt.h"
+#include "ota.h"
 #include "../config.h"
 #include "../core/state.h"
 #include "../core/tracks.h"
@@ -490,7 +490,7 @@ static void htmlAppendIntegrations(String& h) {
          "<button type=submit>Save</button></form>"
          "<form method=post action=/update enctype='multipart/form-data' "
          "onsubmit='return confirm(\"Flash this firmware and reboot?\")'>"
-         "<label>Firmware &mdash; running " AR_VERSION "</label>"
+         "<label>Firmware &mdash; running " AR_VERSION " (signed release .bin only)</label>"
          "<input type=file name=fw accept='.bin'>"
          "<button class=w type=submit>Upload &amp; flash</button></form></div></div>");
 }
@@ -1256,7 +1256,7 @@ static void handleMetrics() {
 }
 
 // ============================================================
-//  /update — OTA firmware upload (Update.h, app slot)
+//  /update — signed OTA firmware upload (svc/ota.cpp, app slot)
 // ============================================================
 // Which request began the update. handleUpdateDone must only reboot for an
 // image committed in ITS OWN request: an empty-body POST used to reboot
@@ -1283,24 +1283,18 @@ static void handleUpdateUpload() {
     // still streams megabytes through loop() before anyone says no.
     if (!guard(WR_UPDATE)) { server.client().stop(); return; }
     Serial.printf("[web] OTA start: %s\n", up.filename.c_str());
-    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
-      Serial.printf("[web] OTA begin failed: %s\n", Update.errorString());
-      return;
-    }
+    if (!otaUploadBegin()) return;
     s_otaBegan = true;
   } else if (!s_otaBegan || !otaSameRequest()) {
     return;                       // nothing began in this request: write nothing
   } else if (up.status == UPLOAD_FILE_WRITE) {
-    if (Update.write(up.buf, up.currentSize) != up.currentSize)
-      Serial.printf("[web] OTA write failed: %s\n", Update.errorString());
+    otaUploadWrite(up.buf, up.currentSize);     // a failure is latched; End reports it
   } else if (up.status == UPLOAD_FILE_END) {
-    s_otaCommitted = Update.end(true);
+    s_otaCommitted = otaUploadEnd();            // verifies the signature, then commits
     if (s_otaCommitted)
       Serial.printf("[web] OTA done: %u bytes\n", (unsigned)up.totalSize);
-    else
-      Serial.printf("[web] OTA end failed: %s\n", Update.errorString());
   } else if (up.status == UPLOAD_FILE_ABORTED) {
-    Update.abort();
+    otaUploadAbort();
     s_otaBegan = false;
     Serial.println("[web] OTA aborted by client");
   }
@@ -1318,7 +1312,7 @@ static void handleUpdateDone() {
     } else {
       server.send(500, "text/plain",
                   String(F("Update failed, still running " AR_VERSION ": ")) +
-                  Update.errorString());
+                  otaUploadError());
     }
     return;
   }

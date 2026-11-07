@@ -10,11 +10,29 @@
 // verifyRollbackLater() takes the decision back, and logic/ota_confirm.cpp
 // makes it -- after the display is up, one full loop pass, and either Wi-Fi
 // settled or a timeout for a unit with no network.
+//
+// Signing (review S7b). An upload is image || RSA-PSS-SHA256 || zero padding
+// to 512 (tools/ota-sign.sh). logic/ota_frame.cpp holds back the last 512
+// bytes of the stream, so only image bytes reach Update.write() and the hash;
+// at the end the held block is checked against the release key with the
+// core's own verifier, and the slot is made bootable only if it passes. The
+// core's installSignature() is not used: it needs the size up front, and a
+// browser upload of unknown size would hash the signature into the digest.
 #include <Arduino.h>
 #include <esp_ota_ops.h>
+#include <Update.h>
+#include <SHA2Builder.h>
 #include "ota.h"
+#include "ota_pubkey.h"
 #include "../core/state.h"
 #include "../logic/ota_confirm.h"
+#include "../logic/ota_frame.h"
+
+#ifndef UPDATE_SIGN
+#error "UPDATE_SIGN is not defined: build_opt.h must sit beside AirRadar.ino"
+#endif
+static_assert(kOtaSigBytes >= 256 && kOtaSigBytes <= OTA_SIG_BLOCK,
+              "release key must be RSA-2048..4096");
 
 // The core's weak hook (esp32-hal-misc.c, C linkage). true = "I will verify".
 extern "C" bool verifyRollbackLater() { return true; }
@@ -58,3 +76,73 @@ void otaLoop(uint32_t nowMs) {
                 e == ESP_OK ? "" : " - mark_valid FAILED");
   s_pending = false;
 }
+
+// ---- signed upload ----------------------------------------------------------
+static OtaFrame      s_frame;          // 512-byte holdback: static, not stack
+static SHA256Builder s_sha;
+static bool          s_upActive = false;
+static const char*   s_upErr = "no upload";
+
+static bool emitImage(void*, const uint8_t* p, size_t n) {
+  if (Update.write(const_cast<uint8_t*>(p), n) != n) return false;
+  s_sha.add(p, n);
+  return true;
+}
+
+static bool uploadFail(const char* why) {
+  if (Update.isRunning()) Update.abort();
+  s_upActive = false;
+  s_upErr = why;
+  Serial.printf("[ota] upload rejected: %s\n", why);
+  return false;
+}
+
+bool otaUploadBegin() {
+  if (Update.isRunning()) Update.abort();
+  otaFrameInit(&s_frame);
+  s_sha.begin();
+  s_upActive = false;
+  if (!Update.begin(UPDATE_SIZE_UNKNOWN)) return uploadFail(Update.errorString());
+  s_upActive = true;
+  s_upErr = "upload incomplete";
+  return true;
+}
+
+bool otaUploadWrite(const uint8_t* p, size_t n) {
+  if (!s_upActive) return false;
+  if (!otaFrameFeed(&s_frame, p, n, emitImage, nullptr))
+    return uploadFail(Update.hasError() ? Update.errorString() : "flash write failed");
+  return true;
+}
+
+bool otaUploadEnd() {
+  if (!s_upActive) return false;
+  const uint8_t* sig = nullptr;
+  uint64_t imageLen = 0;
+  switch (otaFrameFinish(&s_frame, kOtaSigBytes, &sig, &imageLen)) {
+    case OTA_FRAME_OK:          break;
+    case OTA_FRAME_TOO_SHORT:   return uploadFail("file too small to be a signed image");
+    case OTA_FRAME_BAD_PADDING: return uploadFail("image is not signed (sign it with tools/ota-sign.sh)");
+    default:                    return uploadFail("flash write failed");
+  }
+  s_sha.calculate();
+  {
+    // Scoped: the verifier owns an mbedTLS context, freed before the commit.
+    UpdaterRSAVerifier v(reinterpret_cast<const uint8_t*>(kOtaPubKeyPem), kOtaPubKeyPemLen,
+                         HASH_SHA256);
+    if (!v.verify(&s_sha, sig, OTA_SIG_BLOCK))
+      return uploadFail("signature does not match the release key");
+  }
+  if (!Update.end(true)) return uploadFail(Update.errorString());
+  s_upActive = false;
+  s_upErr = "";
+  Serial.printf("[ota] signed image verified and installed: %lu bytes\n",
+                (unsigned long)imageLen);
+  return true;
+}
+
+void otaUploadAbort() {
+  if (s_upActive || Update.isRunning()) uploadFail("upload aborted");
+}
+
+const char* otaUploadError() { return s_upErr; }
