@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Franco Raso
-// check_credit.cpp — `--screen credit`: the base-map credit's geometry.
+// check_credit.cpp — `--screen credit`: the base-map credit's geometry and
+// contrast.
 //
 // Code review C-M1 (v7.3.0): the credit must be Esri's whole copyrightText,
 // which needs two lines in the gutter below the disc. Every expected value
@@ -24,6 +25,10 @@ namespace {
 const int kAdvancePx = 8;
 const int kLineH = 13;
 const int kCardClearMin = 20;     // px of air to either card, at least
+// C-M2: the brightest ink of each line against the ground under it, WCAG
+// contrast. 3:1 is the code review's pass value, written before the fix;
+// at the old opacity it measured 1.45:1.
+const double kContrastMin = 3.0;
 
 struct Box { int x1, y1, x2, y2; };
 
@@ -52,6 +57,49 @@ Box expectedBox(const char* text, int* lines) {
   b.y1 = gutterTop + (SCR_H - gutterTop - h) / 2;
   b.y2 = b.y1 + h - 1;
   return b;
+}
+
+// WCAG 2 relative luminance of one RGB565 pixel, channels expanded as
+// main.cpp's BMP writer does (the same pixels the screenshots show).
+double luminance(uint16_t c) {
+  auto lin = [](int v8) {
+    const double v = v8 / 255.0;
+    return v <= 0.04045 ? v / 12.92 : __builtin_pow((v + 0.055) / 1.055, 2.4);
+  };
+  const int r = ((c >> 11) & 0x1F) << 3, g = ((c >> 5) & 0x3F) << 2, b = (c & 0x1F) << 3;
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+// For rows [y1, y2]: the best contrast any ink pixel reaches against what
+// the same pixel shows with the label hidden.
+double peakContrast(const std::vector<uint16_t>& with, const std::vector<uint16_t>& without,
+                    int y1, int y2) {
+  double best = 1.0;
+  for (int y = y1; y <= y2; y++)
+    for (int x = 0; x < SCR_W; x++) {
+      const size_t i = (size_t)y * SCR_W + x;
+      if (with[i] == without[i]) continue;
+      const double a = luminance(with[i]), b = luminance(without[i]);
+      const double r = (a > b ? a + 0.05 : b + 0.05) / (a > b ? b + 0.05 : a + 0.05);
+      if (r > best) best = r;
+    }
+  return best;
+}
+
+// The conservative reading: the brightest ink of rows [y1, y2] against the
+// BRIGHTEST ground anywhere under the label box in those rows -- what a
+// glyph would show if the map's lightest pixel sat right behind it.
+double floorContrast(const std::vector<uint16_t>& with, const std::vector<uint16_t>& without,
+                     const Box& box, int y1, int y2) {
+  double ink = 0.0, ground = 0.0;
+  for (int y = y1; y <= y2; y++)
+    for (int x = box.x1; x <= box.x2; x++) {
+      const size_t i = (size_t)y * SCR_W + x;
+      const double g = luminance(without[i]);
+      if (g > ground) ground = g;
+      if (with[i] != without[i] && luminance(with[i]) > ink) ink = luminance(with[i]);
+    }
+  return (ink + 0.05) / (ground + 0.05);
 }
 
 Box inkBox(const std::vector<uint16_t>& with, const std::vector<uint16_t>& without) {
@@ -106,5 +154,15 @@ bool checkCredit(const uint16_t* fb, void (*redraw)()) {
   expect(ink.x1 - leftCard - 1 >= kCardClearMin && rightCard - ink.x2 - 1 >= kCardClearMin,
          "at least 20 px clear of both cards");
   expect(ink.y1 > discBottom && ink.y2 < SCR_H, "below the disc and on the screen");
+  double worst = 1e9;
+  for (int l = 0; l < lines; l++) {
+    const int y1 = want.y1 + l * kLineH;
+    const double c = peakContrast(with, without, y1, y1 + kLineH - 1);
+    const double f = floorContrast(with, without, want, y1, y1 + kLineH - 1);
+    printf("  line %d: peak ink contrast %.2f:1 against the ground under it, %.2f:1 against "
+           "the brightest ground in its box\n", l + 1, c, f);
+    if (f < worst) worst = f;
+  }
+  expect(worst >= kContrastMin, "every line reaches at least 3:1, even on its brightest ground");
   return bad == 0;
 }

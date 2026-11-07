@@ -48,8 +48,10 @@ static const int   LBL_W        = 72;
 static const int   LBL_H        = 14;           // one F_MONO11 line
 static const lv_opa_t SEL_RING_OPA = 210;
 // The credit has to be legible, not prominent -- it is a licence obligation,
-// not a reading. C_MUTE at this opacity sits below the range numerals.
-static const lv_opa_t ATTRIB_OPA   = 150;
+// not a reading, so it takes the meta rank: C_MUTE, at FULL opacity. At 150
+// it measured 1.48:1 against the ground under it (C-M2); desktop's
+// `--screen credit` holds every line to 3:1.
+static const lv_opa_t ATTRIB_OPA   = LV_OPA_COVER;
 static const lv_opa_t MIL_BOX_OPA  = 170;
 static const int   LBL_OFF_X    = HOLDER_SZ + 4; // label beside the jet
 static const int   LBL_OFF_Y    = 10;
