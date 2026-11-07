@@ -1,7 +1,7 @@
 # Host tests for the logic layer: firmware/AirRadar/src/logic/*.cpp must build
 # with no Arduino, FreeRTOS or LVGL includes (CLAUDE.md "Testing and review",
 # rule 2). `make` runs them under ASan + UBSan; `make coverage` prints per-file
-# line coverage (the gate is 80% per file).
+# line coverage over both binaries and fails below 80% (cov_floor.sh).
 CXX      ?= clang++
 SRC      := ../../firmware/AirRadar/src
 LOGIC    := $(wildcard $(SRC)/logic/*.cpp)
@@ -9,14 +9,15 @@ LOGIC    := $(wildcard $(SRC)/logic/*.cpp)
 # rather than logic/ alone -- the review's mutants survived in exactly the glue
 # the logic suite never compiled (R2-C2). Separate binary, separate include
 # path: desktop/shim must never become visible to the pure logic tests.
-CORE_TESTS := test_tracks_apply.cpp test_feed_stream_json.cpp
+CORE_TESTS := test_tracks_apply.cpp test_feed_stream_json.cpp test_deadline_reader.cpp
 CORE_SRC := $(SRC)/core/tracks.cpp $(SRC)/core/state.cpp $(SRC)/core/units.cpp \
             $(SRC)/logic/geo.cpp $(SRC)/logic/tls_policy.cpp $(SRC)/logic/track_evict.cpp \
-            $(SRC)/logic/json_walk.cpp
+            $(SRC)/logic/json_walk.cpp $(SRC)/logic/fetch_budget.cpp
 # ArduinoJson from the library folder the firmware itself builds with (6.21.6,
 # MIT, header-only): nothing vendored, so the tests cannot drift from the pin.
 ARDUINOJSON ?= $(HOME)/Documents/Arduino/libraries/ArduinoJson/src
-CORE_INC := -I../../desktop/shim -I$(ARDUINOJSON)
+# net_shim: the core's Stream/Client interface, for net/deadline_stream.h.
+CORE_INC := -I../../desktop/shim -Inet_shim -I$(ARDUINOJSON)
 TESTS    := $(filter-out $(CORE_TESTS),$(wildcard test_*.cpp))
 COMMON   := -std=c++17 -g -Wall -Wextra -Werror -I$(SRC)
 SAN      := -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
@@ -41,16 +42,28 @@ build/run_tests: main.cpp minitest.h $(TESTS) $(LOGIC) $(wildcard $(SRC)/logic/*
 
 build/run_core: main.cpp minitest.h core_shim.cpp core_shim.h $(CORE_TESTS) $(CORE_SRC) \
                 $(wildcard $(SRC)/core/*.h) $(wildcard $(SRC)/logic/*.h) ../../desktop/shim/Arduino.h \
-                $(SRC)/net/feed_stream.h $(SRC)/logic/json_walk.cpp $(SRC)/config.h
+                $(SRC)/net/feed_stream.h $(SRC)/net/deadline_stream.h net_shim/Client.h \
+                $(SRC)/config.h
 	@mkdir -p build
 	$(CXX) $(COMMON) $(CORE_INC) $(SAN) -o $@ main.cpp core_shim.cpp $(CORE_TESTS) $(CORE_SRC)
 
-coverage: main.cpp minitest.h $(TESTS) $(LOGIC)
+# Both binaries, one figure (R3-C5): logic/ files are reported from the
+# merged profile of run_tests and run_core, and the firmware modules run_core
+# links are reported beside them. cov_floor.sh then holds every listed file,
+# and tracksApplyPending, to 80% of lines.
+CORE_COV_FILES := $(SRC)/net/feed_stream.h $(SRC)/net/deadline_stream.h
+coverage: main.cpp minitest.h $(TESTS) $(LOGIC) core_shim.cpp $(CORE_TESTS) $(CORE_SRC) cov_floor.sh
 	@mkdir -p build
 	$(CXX) $(COMMON) $(CRYPTO_I) $(COV) -o build/run_cov main.cpp $(TESTS) $(LOGIC) $(CRYPTO_L)
+	$(CXX) $(COMMON) $(CORE_INC) $(COV) -o build/core_cov main.cpp core_shim.cpp $(CORE_TESTS) $(CORE_SRC)
 	LLVM_PROFILE_FILE=build/cov.profraw ./build/run_cov >/dev/null
-	$(LLVM) llvm-profdata merge -sparse build/cov.profraw -o build/cov.profdata
-	$(LLVM) llvm-cov report build/run_cov -instr-profile=build/cov.profdata $(LOGIC)
+	LLVM_PROFILE_FILE=build/core.profraw ./build/core_cov >/dev/null
+	$(LLVM) llvm-profdata merge -sparse build/cov.profraw build/core.profraw -o build/cov.profdata
+	$(LLVM) llvm-cov report build/run_cov -object build/core_cov -instr-profile=build/cov.profdata \
+	  $(LOGIC) $(CORE_COV_FILES) | tee build/cov_files.txt
+	$(LLVM) llvm-cov report build/core_cov -instr-profile=build/cov.profdata -show-functions \
+	  $(SRC)/core/tracks.cpp | tee build/cov_tracks.txt
+	./cov_floor.sh build/cov_files.txt build/cov_tracks.txt
 
 clean:
 	rm -rf build

@@ -219,10 +219,7 @@ void tlsRelease() {
 static inline double d2r(double d) { return d * M_PI / 180.0; }
 
 float haversineKm(double la1, double lo1, double la2, double lo2) {
-  double dLa = d2r(la2 - la1), dLo = d2r(lo2 - lo1);
-  double a = sin(dLa / 2) * sin(dLa / 2) +
-             cos(d2r(la1)) * cos(d2r(la2)) * sin(dLo / 2) * sin(dLo / 2);
-  return (float)(6371.0 * 2 * atan2(sqrt(a), sqrt(1 - a)));
+  return geoDistanceKm(la1, lo1, la2, lo2);   // one formula (logic/geo, R3-C5)
 }
 
 float bearingTo(double la1, double lo1, double la2, double lo2) {

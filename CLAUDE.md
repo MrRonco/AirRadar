@@ -157,10 +157,11 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    cost more than one 9 KB write — this was tried and reverted; the map chunks
    only because its write is 750 KB, where size genuinely dominates), and the
    only lever at small sizes is **frequency**. Route cache is now 15 min, logo
-   saves one per 45 s, and since v7.3.0 neither runs within
+   saves one per 45 s, and since v7.3.0 no writer *starts* within
    `AR_FS_WRITE_GUARD_MS` (5 s) of any other flash write — `fsFlashQuiet()`
-   in `net/fscache`; the map's chunks never wait but are noted. All of it is
-   mitigation, not cure.
+   in `net/fscache`. The map waits at its open; its later chunks are one
+   write and never wait, but are noted, so the others keep clear of them.
+   All of it is mitigation, not cure.
 23. **Shake vs flicker is the triage.** A *whole-screen shake* is the RGB panel's
    DMA starved of PSRAM bandwidth — look for MSPI contention: flash writes, or
    rule 2's modem sleep. A *local flicker or tear* is an oversized LVGL repaint —

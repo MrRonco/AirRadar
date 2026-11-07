@@ -94,6 +94,7 @@ static size_t   s_wrOff       = 0;
 static int      s_wrRange     = 0;
 static uint8_t  s_wrTrailer[kMapTrailerBytes];   // written after the last chunk
 static File     s_wrFile;
+static bool     s_wrOpen      = false;          // R3-C6: opened on a quiet bus
 static double   s_keyLat = 999, s_keyLon = 999;  // coords the cache was built for
 // R2-C1: /mp/key came from v7.2.x at this very home, so a file with no trailer
 // is that firmware's map of it -- kept and shown rather than wiped. Cleared by
@@ -242,20 +243,39 @@ static MapLoad cacheLoad(int km, uint16_t* dst) {
 // visibly tear the panel for over a second. Dribbling it out kCacheChunk at a
 // time across loop passes keeps each stall imperceptible.
 // lat/lon: the place the pixels depict (the job's, already clamped).
+// Nothing touches flash here: the open waits in cachePumpWrite for a quiet
+// bus (R3-C6), so it is the pump that owns every map write.
 static bool cacheQueueWrite(int km, const uint16_t* src, double lat, double lon) {
   if (!s_fsOk || s_wrSrc) return false;
-  char path[24];
-  cachePath(km, path, sizeof(path));
-  s_wrFile = FFat.open(path, FILE_WRITE);
-  fsFlashNote(millis());   // the map never waits (R2-C8); the others keep clear
-  if (!s_wrFile) { Serial.printf("[map] cache open failed r%d\n", km); return false; }
-  s_wrSrc = src; s_wrOff = 0; s_wrRange = km;
+  s_wrSrc = src; s_wrOff = 0; s_wrRange = km; s_wrOpen = false;
   mapTrailerEncode(s_wrTrailer, AR_MAP_RECIPE, km, lat, lon);
   return true;
 }
 
+// The open is the write's first flash operation (FATFS creates or truncates
+// the file), so it is what waits for AR_FS_WRITE_GUARD_MS after a logo save or
+// route flush; the chunks after it never wait (logic/flash_gate). An open
+// that fails ends the write as a failure, which stops prefetching for this
+// boot like any other failed write (C1).
+static MapWrite cacheOpenWhenQuiet() {
+  const uint32_t now = millis();
+  if (fsFlashWriteStep(s_wrOpen, now) == FLASHW_WAIT) return MAPW_BUSY;
+  char path[24];
+  cachePath(s_wrRange, path, sizeof(path));
+  s_wrFile = FFat.open(path, FILE_WRITE);
+  fsFlashNote(now);
+  if (!s_wrFile) {
+    Serial.printf("[map] cache open failed r%d\n", s_wrRange);
+    s_wrSrc = nullptr; s_wrOff = 0;
+    return MAPW_DONE_FAIL;
+  }
+  s_wrOpen = true;
+  return MAPW_BUSY;
+}
+
 static MapWrite cachePumpWrite() {
   if (!s_wrSrc) return MAPW_IDLE;
+  if (!s_wrOpen) return cacheOpenWhenQuiet();
   size_t n = MAP_BUF_BYTES - s_wrOff;
   if (n > kCacheChunk) n = kCacheChunk;
   size_t w = s_wrFile.write((const uint8_t*)s_wrSrc + s_wrOff, n);
@@ -269,7 +289,7 @@ static MapWrite cachePumpWrite() {
     s_wrFile.close();
     if (!ok) { char p2[24]; cachePath(s_wrRange, p2, sizeof(p2)); FFat.remove(p2); }
     Serial.printf("[map] cache r%d %s\n", s_wrRange, ok ? "written" : "write failed");
-    s_wrSrc = nullptr; s_wrOff = 0;
+    s_wrSrc = nullptr; s_wrOff = 0; s_wrOpen = false;
     return ok ? MAPW_DONE_OK : MAPW_DONE_FAIL;
   }
   return MAPW_BUSY;

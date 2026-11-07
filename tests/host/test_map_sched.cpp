@@ -73,7 +73,20 @@ struct FakePort : MapPort {
     frontKm = km;
     return legacy ? MAPL_LEGACY : MAPL_OK;
   }
-  void cacheValidateKey() override {}
+  // R3-C3: modelled like net/maptiles' cacheValidateKey -- the key names the
+  // home the files were built for; a move wipes them and re-keys.
+  double homeLat = 12.0, homeLon = 34.0;   // what g_set says now (env's)
+  double keyLat = 12.0, keyLon = 34.0;     // what /mp/key says
+  int validateCalls = 0, wipes = 0;
+  void cacheValidateKey() override {
+    validateCalls++;
+    if (keyLat == homeLat && keyLon == homeLon) return;
+    files.clear();
+    legacyFiles.clear();
+    wipes++;
+    keyLat = homeLat;
+    keyLon = homeLon;
+  }
   bool cacheQueueWrite(int km, MapBuf src) override {
     if (writing) return false;
     writing = true;
@@ -425,4 +438,36 @@ TEST(map_legacy_range_change_shown_offline_then_verified) {
   CHECK_EQ(displayFetches(p, 50), 1);
   CHECK(p.legacyFiles.empty());
   CHECK(p.files.count(50) == 1);
+}
+
+// R3-C3: a kept map is on screen (provider down, so it stays) and the home
+// moves by less than showingKept's tolerance. The reload is rightly skipped,
+// but the key check went with it: /mp/key kept naming the old home, the old
+// files stayed "legacy-allowed", and the next boot wiped everything,
+// including the verified file fetched for the new home.
+TEST(map_small_home_move_on_kept_map_still_rekeys) {
+  MapSched s;
+  FakePort p;
+  MapEnv e = env(100);
+  mapSchedInit(s);
+  p.legacyFiles = {50, 100, 150, 250};
+  p.frontKm = 100;
+  mapSchedBootLoaded(s, 100, e.homeLat, e.homeLon, true);
+  run(s, p, e, 60000);                       // provider down: kept map stays
+  CHECK_EQ(p.wipes, 0);
+  e.homeLat += 0.005;                        // ~550 m, inside kHomeEps
+  p.homeLat = e.homeLat;
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 70000);
+  CHECK(p.validateCalls >= 1);
+  CHECK_EQ(p.wipes, 1);
+  CHECK(p.keyLat == e.homeLat);              // the key names the new home
+  CHECK(p.legacyFiles.empty());              // old-home files are not kept as legacy
+  CHECK_EQ(p.frontKm, 100);                  // still on screen until replaced
+  CHECK(s.haveImage);
+  p.cdnUp = true;
+  run(s, p, e, 10 * 60000);
+  CHECK(displayFetches(p, 100) >= 1);
+  CHECK(p.files.count(100) == 1);            // verified for the new home
+  CHECK_EQ(p.wipes, 1);                      // and never wiped again
 }

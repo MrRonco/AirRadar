@@ -13,3 +13,7 @@
 bool geoLatLonValid(double lat, double lon);
 // 0 <= distKm <= rangeKm, false for any NaN or infinity.
 bool geoWithinRange(float distKm, float rangeKm);
+// Great-circle distance in km (haversine, mean Earth radius). Moved here from
+// core/state.cpp (R3-C5) so the feed's range filter is host-testable;
+// haversineKm() there now calls this, so there is one formula.
+float geoDistanceKm(double la1, double lo1, double la2, double lo2);
