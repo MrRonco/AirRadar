@@ -245,10 +245,9 @@ OTA keeps NVS, so settings survive. The merged image does not — see section C.
 4. **Upload fails?** Flip the UART slide switch; retry.
 5. First boot with no stored Wi-Fi opens the on-screen network picker.
 6. Weather and routes appear within ~30 s of Wi-Fi connecting. The scope shows
-   the dark floor until the first map stitch lands, and **at present it stays
-   that way**: CARTO's keyless tiles are an "API KEY REQUIRED" placeholder, which
-   the firmware refuses (`/metrics`: `airradar_map_status{reason="provider_placeholder"}`).
-   See the README's Data sources.
+   the dark floor until the first map stitch lands (Esri World Dark Gray Base,
+   keyless; `/metrics`: `airradar_map_status{reason="ok"}`). If it never does,
+   that reading says why. See the README's Data sources.
 7. **Caches never mount?** The cache partition is formatted only when it is
    fully erased. A partition that is corrupted (for example by a power cut during
    its very first format) stays unmounted, with the map, logo and route caches off

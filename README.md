@@ -23,8 +23,7 @@ than reported, and the panel says so instead of drawing them like the rest. The 
 sparkline reads <code>3&nbsp;COASTING</code> rather than <code>LAST HOUR</code> — the two share the
 slot, and the count wins whenever there is one. The disc is ringed by a bearing scale graduated
 every 10°. The ground is the harness's synthetic stand-in for the map. On the panel it is real
-cartography when a map can be fetched, which at the moment it cannot: see
-<a href="#data-sources">Data sources</a>.</sub>
+cartography: Esri World Dark Gray Base, see <a href="#data-sources">Data sources</a>.</sub>
 
 </div>
 
@@ -46,7 +45,7 @@ the device. The only things you supply are Wi-Fi, coordinates and a Web & API pa
 | **Feeder-first** | Reads `aircraft.json` from any readsb/tar1090 feeder (adsb.im, PiAware, dump1090-fa) at 2 s. Falls back to airplanes.live when the feeder cannot be reached, and snaps back on its own. |
 | **It never stops moving** | Targets are dead-reckoned from heading and ground speed between polls. Lose a report and the glyph goes translucent and *coasts* along its last vector before dropping at 60 s. |
 | **Reads at a glance** | Glyph colour encodes altitude band, glyph size encodes proximity, a white ring marks selection, a square marks military, gold marks your watchlist. **Red is reserved for emergency squawks** — 7500, 7600, 7700 — and nothing else uses it. |
-| **Real base map** | CARTO dark tiles stitched on-device into one 800×480 image behind the whole screen, dimmed outside your coverage radius so the disc still reads as the instrument. **Currently unavailable:** CARTO's keyless tiles now return an "API KEY REQUIRED" placeholder, and v7.3.0 refuses it, so the scope draws without a map. See [Data sources](#data-sources). |
+| **Real base map** | Esri World Dark Gray Base tiles, keyless, stitched on-device into one 800×480 image behind the whole screen, dimmed outside your coverage radius so the disc still reads as the instrument. See [Data sources](#data-sources). |
 | **Knows the flight** | Airline logo and name, origin → destination, airframe type, registration and year — resolved lazily and cached to flash so they survive a reboot. |
 | **Says what is coming toward you** | `NEAREST` is not just a distance. Closing traffic reads `9 KM IN 3 MIN`; anything on its way out reads `OUTBOUND`. Computed from data already on the wire — no network, no extra fetch. |
 | **Remembers the last hour** | A sparkline of aircraft-in-range per minute, so "is this busy or quiet?" has an answer. 60 bytes of RAM, repainted once a minute, nothing written to flash. |
@@ -63,9 +62,9 @@ the device. The only things you supply are Wi-Fi, coordinates and a Web & API pa
 
 <sub><b>The coverage lens.</b> The map covers all 800×480, but everything outside your receiver's
 range is dimmed with a feathered falloff — so the scope still reads as a disc without drawing a
-hard edge across the geography. The tiles are CARTO <code>dark_nolabels</code> (currently unavailable
-without a key: see <a href="#data-sources">Data sources</a>). Place names at this
-zoom are not legible across a room, only textural, and the scope wants a ground rather than a map.
+hard edge across the geography. The tiles are Esri World Dark Gray Base, a base with no labels
+(see <a href="#data-sources">Data sources</a>): place names at this zoom are not legible across a
+room, only textural, and the scope wants a ground rather than a map.
 This is the layer alone, with the bearing bezel already engraved into it; the scope chrome is
 composited over it. Rendered in the desktop harness, so the ground here is its synthetic stand-in,
 calibrated to the real tiles' brightness rather than their geography.</sub>
@@ -508,23 +507,19 @@ The 8 s fallback interval is **API courtesy** — airplanes.live is free and unm
 please do not tighten it. Your own feeder is polled at 2 s because it is yours.
 
 > [!NOTE]
-> **The base map cannot currently be fetched.** CARTO's raster basemaps now require an
-> API key. Requests without one still succeed, but every tile is the same
-> *"API KEY REQUIRED"* placeholder image. v7.3.0 recognises the placeholder and refuses
-> it: it never draws it and never caches it. A device with no usable cached map
-> therefore shows the scope on a plain dark ground: range rings, axes, compass letters
-> and every aircraft as usual, but no map and no bearing scale, which is engraved into
-> the map image. `/metrics` reads
-> `airradar_map_status{reason="provider_placeholder"}`. It retries with a backoff that
-> grows to once an hour.
+> **v7.3.0 moved the base map from CARTO to Esri.** CARTO's raster basemaps now
+> require an API key, and keyless requests get the same *"API KEY REQUIRED"* image for
+> every tile. Esri World Dark Gray Base is keyless. If a tile host ever answers with a
+> stand-in instead of a map (Esri's is a light-grey *"Map data not yet available"*
+> tile), the firmware refuses it, never draws it and never caches it, and `/metrics`
+> reads `airradar_map_status{reason="provider_placeholder"}`. It retries with a
+> backoff that grows to once an hour; meanwhile the scope draws on a plain dark ground.
 >
-> **Devices upgraded from v7.2.6 keep their map.** Files written by earlier versions
-> have no integrity record, so v7.3.0 cannot prove which range each one shows; while
-> the home location is unchanged it shows each for its own range anyway, and replaces
-> it in place once a verified fetch succeeds. Nothing is deleted at upgrade. A new
-> install, or a device whose location changes, has no such map to keep. Aircraft,
-> routes, weather and everything else work as before. No replacement provider or key
-> has been chosen yet.
+> **Upgraded devices keep their map until the new one arrives.** A map cached by an
+> earlier version is shown for its own range, as long as the home location is
+> unchanged, and replaced in place by the first verified Esri fetch. Nothing is deleted
+> at upgrade, and a failed fetch never removes it. A new install, or a device whose
+> location changes, fetches the Esri map directly.
 
 ---
 
@@ -704,7 +699,6 @@ rendered on synthetic data. See [`docs/HISTORY.md`](docs/HISTORY.md).
 
 Still open — see [`docs/ROADMAP.md`](docs/ROADMAP.md):
 
-- **A base map source.** CARTO now requires a key; no provider or key is chosen yet
 - ETA to *destination* (v7.2.5 shipped time-to-you, which is a different question)
 - Session stats beyond the hour — max range today, peak count
 - A served `/live` page in the web console

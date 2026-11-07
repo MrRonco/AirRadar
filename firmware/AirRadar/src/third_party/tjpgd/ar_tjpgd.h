@@ -38,10 +38,14 @@
 /   7. prepare clears the decoder object. Stock code left the table pointers
 /      as found (the clearing was commented out), so a missing table passed
 /      the SOS check on a reused or stack-garbage object.
+/   8. Defined arithmetic in the de-quantiser and IDCT: 64-bit products,
+/      coefficients bounded at 2^18, the DC predictor at 2^20, 64-bit IDCT
+/      intermediates, outputs clamped to int16 (see ar_tjpgd.c).
 / Reviewed and left alone: huffext reads one byte past a 16-byte count table
 / before its end test -- always the next pool allocation, never past the pool.
-/ logic/jpeg_check rejects everything 3-6 guard against before this code runs;
-/ the patches make the decoder safe on its own as well.
+/ logic/jpeg_check rejects everything 4-6 guard against (and the AC sizes
+/ above 10 that 8 also bounds) before this code runs; 1, 3, 7 and 8 are
+/ reachable through a file it accepts. Every patch holds on its own.
 /----------------------------------------------------------------------------*/
 /*----------------------------------------------------------------------------/
 / TJpgDec - Tiny JPEG Decompressor include file               (C)ChaN, 2019
