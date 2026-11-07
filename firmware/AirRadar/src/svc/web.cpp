@@ -16,6 +16,7 @@
 #include <HTTPClient.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <esp_random.h>
 #include <ArduinoJson.h>
 #include "web.h"
 #include "web_gate.h"
@@ -36,6 +37,7 @@
 #include "../hal/hal_display.h"
 #include "../logic/auth_throttle.h"
 #include "../logic/validate.h"
+#include "../logic/web_headers.h"
 #include "../logic/web_policy.h"
 
 // Requests are parsed only once they have fully arrived (web_gate.h, S4).
@@ -176,7 +178,15 @@ static const char kNoPassMsg[] =
     "firmware, Wi-Fi, network, MQTT or the password. Set a password on the "
     "panel (Settings > Web & API password), then retry.";
 
+// S13: every guarded response -- 401 and 403 included, since they are sent
+// from in here -- carries the framing, sniffing and referrer headers.
+static void sendSecurityHeaders() {
+  for (size_t i = 0; i < kWebSecurityHeaderCount; i++)
+    server.sendHeader(kWebSecurityHeaders[i].name, kWebSecurityHeaders[i].value);
+}
+
 static bool guard(WebRoute r) {
+  sendSecurityHeaders();
   if (!authed()) return false;
   if (webRoutePolicy(r, passwordSet()) == WEB_ALLOW) return true;
   Serial.printf("[web] refused without a password: %s\n", server.uri().c_str());
@@ -268,7 +278,7 @@ static void webReboot(const String& msg) {
 // ============================================================
 //  Root page — v6 look (dark #0b0f15, cyan buttons) + v7 sections
 // ============================================================
-static void htmlAppendHead(String& h) {
+static void htmlAppendHead(String& h, const char* nonce) {
   // System font stacks only — the device may have no internet, so web fonts
   // are not an option. Palette mirrors the panel tokens (theme.h).
   h += F("<!doctype html><html lang=en><head><meta charset=utf-8>" AR_FAVICON
@@ -278,7 +288,10 @@ static void htmlAppendHead(String& h) {
          // likeliest moment anyone opens this is standing in front of the
          // panel with a phone, wondering why it says CLOUD.
          "<meta name=viewport content='width=device-width,initial-scale=1'>"
-         "<title>AirRadar</title><style>"
+         "<title>AirRadar</title><style nonce=");
+  h += nonce;
+  h += F(">"
+         ".hid{display:none!important}"
          "*{box-sizing:border-box}"
          "body{font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;"
          "background:#05080d;color:#eef1f4;margin:0;padding:22px 20px 56px}"
@@ -421,10 +434,9 @@ static void htmlAppendLive(String& h) {
          "<th>route</th><th>alt</th><th>dist</th><th>sqk</th></tr></thead>"
          "<tbody id=tb><tr><td colspan=7 class=n>loading&hellip;</td></tr></tbody></table></div></div>"
          "<div class=b><p class=t>Panel mirror</p>"
-         "<img class=mir id=mir alt='live panel' style=display:none>"
+         "<img class='mir hid' id=mir alt='live panel'>"
          "<p class=n id=mirh>Not loaded. The panel is only mirrored on demand.</p>"
-         "<button type=button onclick=\"var m=$('mir');m.style.display='block';"
-         "$('mirh').style.display='none';m.src='/screen.bmp?t='+Date.now()\">Refresh</button>"
+         "<button type=button id=mirb>Refresh</button>"
          "<p class=n>Manual only &mdash; 1.1&nbsp;MB and it blocks the panel for ~2&nbsp;s.</p>"
          "</div></div>");
 }
@@ -464,8 +476,8 @@ static void htmlAppendSettings(String& h) {
 static void htmlAppendNetwork(String& h, const String& pIp, const String& pGw,
                               const String& pMk, const String& pDn) {
   h += F("<div class=b><p class=t>Network</p>"
-         "<form method=post action=/net onsubmit='return confirm(\"Apply network settings? "
-         "The device reboots if the DHCP/static mode changes.\")'>"
+         "<form method=post action=/net data-confirm='Apply network settings? "
+         "The device reboots if the DHCP/static mode changes.'>"
          "<label>Mode</label><select name=mode><option value=dhcp");
   if (!g_set.netStatic) h += F(" selected");
   h += F(">DHCP</option><option value=static");
@@ -479,8 +491,8 @@ static void htmlAppendNetwork(String& h, const String& pIp, const String& pGw,
   h += F("'><label>DNS (blank = gateway)</label><input name=ndns value='");
   h += htmlEscape(pDn);
   h += F("'><button type=submit>Save network</button></form>"
-         "<form method=post action=/wifi onsubmit='return confirm(\"Reboot and join this "
-         "network? If the password is wrong you must re-enter it on the panel.\")'>"
+         "<form method=post action=/wifi data-confirm='Reboot and join this "
+         "network? If the password is wrong you must re-enter it on the panel.'>"
          "<label>Wi-Fi SSID</label><input name=ssid value='");
   h += htmlEscape(g_set.wifiSsid);
   h += F("'><label>Wi-Fi password (blank = keep current)</label>"
@@ -497,9 +509,7 @@ static void htmlAppendIntegrations(String& h) {
          "<label>MQTT URI (blank = keep, - = clear)</label><input name=mqtturi placeholder='");
   if (g_set.mqttUri.length()) h += htmlEscape(mqttUriRedacted(g_set.mqttUri));
   else h += F("mqtt://user:pass@host:1883");
-  h += F("'><label>Time zone</label><select name=tzsel id=tzsel "
-         "onchange=\"document.getElementById('tzc').style.display="
-         "this.value=='custom'?'block':'none'\">");
+  h += F("'><label>Time zone</label><select name=tzsel id=tzsel>");
   const int tzi = tzIndexOf(g_set.tz.c_str());
   for (int i = 0; i < kTimezoneCount; i++) {
     h += F("<option value=");
@@ -512,9 +522,9 @@ static void htmlAppendIntegrations(String& h) {
   h += F("<option value=custom");
   if (tzi < 0) h += F(" selected");
   h += F(">Custom POSIX TZ&hellip;</option></select>"
-         "<div id=tzc style='display:");
-  h += (tzi < 0) ? F("block") : F("none");
-  h += F("'><label>Custom POSIX TZ</label><input name=tz value='");
+         "<div id=tzc");
+  if (tzi >= 0) h += F(" class=hid");
+  h += F("><label>Custom POSIX TZ</label><input name=tz value='");
   h += htmlEscape(g_set.tz);
   h += F("'></div>"
          "<label>Web &amp; API password &mdash; username \"admin\" "
@@ -522,16 +532,16 @@ static void htmlAppendIntegrations(String& h) {
          "<input type=password name=ppass autocomplete=off>"
          "<button type=submit>Save</button></form>"
          "<form method=post action=/update enctype='multipart/form-data' "
-         "onsubmit='return confirm(\"Flash this firmware and reboot?\")'>"
+         "data-confirm='Flash this firmware and reboot?'>"
          "<label>Firmware &mdash; running " AR_VERSION " (signed release .bin only)</label>"
          "<input type=file name=fw accept='.bin'>"
          "<button class=w type=submit>Upload &amp; flash</button></form></div></div>");
 }
 
-static void htmlAppendFooter(String& h) {
+static void htmlAppendFooter(String& h, const char* nonce) {
   h += F("<div class='g'><div class='b dz'><p class=t>&#9888; Danger zone</p>"
-         "<form method=post action=/forget onsubmit='return confirm(\"Forget Wi-Fi? The device "
-         "reboots and can then only be re-provisioned at the physical touchscreen.\")'>"
+         "<form method=post action=/forget data-confirm='Forget Wi-Fi? The device "
+         "reboots and can then only be re-provisioned at the physical touchscreen.'>"
          "<span class=n>Clears the stored network. The device reboots and can only be "
          "re-provisioned at the panel.</span><br>"
          "<button class=d>Forget Wi-Fi</button></form></div></div>"
@@ -545,7 +555,12 @@ static void htmlAppendFooter(String& h) {
   // pool. Hidden tabs stop polling entirely.
   // Constants the table needs, emitted from firmware truth rather than
   // restated in JS: the flight-level transition and the unit conversion.
-  h += F("<script>var FLT=" AR_STR(AR_FL_TRANSITION_FT) ",DK=");
+  // S13: the script runs only because it carries this response's nonce, and
+  // the markup has no inline handlers or style attributes left -- the CSP
+  // blocks those along with anything injected. Wiring lives in here instead.
+  h += F("<script nonce=");
+  h += nonce;
+  h += F(">var FLT=" AR_STR(AR_FL_TRANSITION_FT) ",DK=");
   h += unitsImperial() ? F("0.621371") : F("1");
   h += F(",DU='");
   h += unitsDistLabel();
@@ -619,6 +634,14 @@ static void htmlAppendFooter(String& h) {
          "if(nx&&(nx.tagName=='INPUT'||nx.tagName=='SELECT')){"
          "if(!nx.id)nx.id='f'+(++lk);lb[q].htmlFor=nx.id;}}"
          "$('host').textContent=location.host;"
+         "var mb=$('mirb');if(mb)mb.onclick=function(){var m=$('mir');"
+         "m.classList.remove('hid');$('mirh').classList.add('hid');"
+         "m.src='/screen.bmp?t='+Date.now()};"
+         "var cf=document.querySelectorAll('form[data-confirm]');"
+         "for(var w=0;w<cf.length;w++)cf[w].addEventListener('submit',function(e){"
+         "if(!confirm(this.getAttribute('data-confirm')))e.preventDefault()});"
+         "var ts=$('tzsel');if(ts)ts.onchange=function(){"
+         "$('tzc').classList.toggle('hid',this.value!='custom')};"
          "var t1,t2;function GO(){M();T();t1=setInterval(M,10000);t2=setInterval(T,15000)}"
          "function STOP(){clearInterval(t1);clearInterval(t2)}"
          "document.addEventListener('visibilitychange',function(){"
@@ -635,15 +658,25 @@ static void handleRoot() {
     pMk = WiFi.subnetMask().toString();
     pDn = WiFi.dnsIP().toString();
   }
+  // S13: a fresh nonce per response, from the hardware RNG.
+  uint8_t rnd[WEB_NONCE_BYTES];
+  esp_fill_random(rnd, sizeof(rnd));
+  char nonce[WEB_NONCE_LEN + 1], csp[320];
+  if (!webNonceHex(rnd, sizeof(rnd), nonce, sizeof(nonce)) ||
+      !webConsoleCsp(nonce, csp, sizeof(csp))) {
+    server.send(500, "text/plain", "could not build the page's security policy");
+    return;
+  }
+  server.sendHeader("Content-Security-Policy", csp);
   String h;
   h.reserve(kRootPageReserve);
-  htmlAppendHead(h);
+  htmlAppendHead(h, nonce);
   htmlAppendStatus(h);
   htmlAppendLive(h);
   htmlAppendSettings(h);
   htmlAppendNetwork(h, pIp, pGw, pMk, pDn);
   htmlAppendIntegrations(h);
-  htmlAppendFooter(h);
+  htmlAppendFooter(h, nonce);
   server.send(200, "text/html", h);
 }
 

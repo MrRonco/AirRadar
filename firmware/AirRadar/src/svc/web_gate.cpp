@@ -95,11 +95,12 @@ bool GatedWebServer::inspect(Slot& s) {
 // A short, complete response straight onto the socket. It fits the empty send
 // buffer of a fresh connection, so the write does not wait on the client.
 void GatedWebServer::refuse(Slot& s, int status) {
-  char msg[320];
+  char msg[384];
   const char* body = reasonOf(status);
   snprintf(msg, sizeof(msg),
            "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nConnection: close\r\n"
-           "X-Content-Type-Options: nosniff\r\n%sContent-Length: %u\r\n\r\n%s\n",
+           "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n"
+           "Referrer-Policy: no-referrer\r\n%sContent-Length: %u\r\n\r\n%s\n",
            status, body,
            status == 401 ? "WWW-Authenticate: Basic realm=\"Login Required\"\r\n" : "",
            (unsigned)strlen(body) + 1, body);
