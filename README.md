@@ -229,7 +229,7 @@ New in v7.3.0, `/metrics` also says **why** something is missing:
 |---|---|
 | `airradar_map_status{reason="..."}` | `ok`, `none`, `provider_placeholder`, `identical_tiles`, `tile_fetch_failed`, `tile_decode_failed`, `no_memory` or `tls_busy` — a blank map explained without a serial cable |
 | `airradar_feed_parse_failures` | Feeder bodies that arrived but could not be used. Rising while `airradar_feed_local` stays 1 means "feed too large or malformed", not "feeder down" |
-| `airradar_feed_last_parse_error{reason="..."}` | `ok`, `no_aircraft_array`, `truncated`, `bad_element`, `element_too_big` or `bad_separator` |
+| `airradar_feed_last_parse_error{reason="..."}` | `ok`, `no_aircraft_array`, `truncated`, `bad_element`, `element_too_big`, `bad_separator` or `no_memory` (the device's own allocation failed). While the latest poll has such a body, the panel's Overview status row reads `FEED · <reason>` in amber instead of `STALE` |
 | `airradar_tracks_evicted` | Stale tracks displaced by a nearer new aircraft when the 40-track table is full |
 | `airradar_tracks_dropped` | New aircraft that found no slot at all. Should stay 0 |
 

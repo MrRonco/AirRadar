@@ -192,3 +192,18 @@ TEST(feed_stream_pushback_reader_both_halves) {
   CHECK_EQ(pb.read(), -1);
   CHECK_EQ(pb.readBytes(b, 0), (size_t)0);
 }
+
+// R2-C4: a document that could not be allocated is FPE_NO_MEMORY before a
+// byte is read -- rc1 reported it as element_too_big, a body fault.
+TEST(feed_stream_unallocated_document_is_no_memory) {
+  StaticJsonDocument<1024> filter;
+  feedFillFilter(filter.to<JsonObject>());
+  DynamicJsonDocument elem(0);
+  const std::string js = feed(1);
+  StrReader rd(js);
+  int calls = 0;
+  const FeedParseResult r = feedParseArray(rd, elem, filter, 8192, [&](JsonObject) { calls++; });
+  CHECK_EQ((int)r.err, (int)FPE_NO_MEMORY);
+  CHECK_EQ(rd.pos, (size_t)0);
+  CHECK_EQ(calls, 0);
+}

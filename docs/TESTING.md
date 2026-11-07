@@ -679,7 +679,7 @@ install is tested on a **spare or deliberately erased board**.
 | 12 | Map cache across a reboot, and after an `AR_MAP_RECIPE` bump | Cached map reused; recipe change refetches each range in place, no wipe (rule 24) |
 | 13 | MQTT to Home Assistant | Discovery entities appear; the emergency binary sensor exists |
 | 14 | Night mode | Blanks in the window; a tap wakes it for 30 s |
-| 15 | Feeder failover | Local, then the alternate path, then CLOUD, shown correctly. A feeder that answers 200 with a body it cannot parse does **not** go to CLOUD; `airradar_feed_parse_failures` rises instead. |
+| 15 | Feeder failover | Local, then the alternate path, then CLOUD, shown correctly. A feeder that answers 200 with a body it cannot parse does **not** go to CLOUD; `airradar_feed_parse_failures` rises and the Overview reads `FEED · <reason>` instead. A 200 that is not a feed at all (`NO ARRAY`) tries the alternate path first, still never CLOUD. |
 | 16 | No password set: `POST` to `/forget`, `/wifi`, `/net`, `/integrations`, `/update`, and `ppass` in `/api/config` | 403 each, no reboot, settings intact. The panel shows WEB CONSOLE OPEN; setting a password on the panel removes it without a reboot. |
 | 17 | Rollback: a signed test image that resets in `setup()` after the display comes up | Boots the previous image within 2 resets |
 | 18 | Six wrong passwords from one address | 401 ×5, then 429 with `Retry-After: 30`; the panel's own settings stay usable |

@@ -304,7 +304,13 @@ failures nobody would have seen until the day they mattered.
    `logic/feed_policy.cpp` allows the cloud only when the feeder could not be
    reached or answered something other than 200. A body that arrived and could
    not be used is a local fault: it is counted on `/metrics`
-   (`airradar_feed_parse_failures`) and never leaves the LAN.
+   (`airradar_feed_parse_failures`), named on the Overview status row
+   (`FEED · NO ARRAY`, `CUT OFF`, `BAD JSON`, `TOO BIG`, `NO RAM`) and never
+   leaves the LAN. One exception to "no second try": a 200 with no aircraft
+   array at all is most likely the wrong one of `/data/` and `/tar1090/data/`,
+   so the sibling path is tried — and the pass as a whole still counts as
+   answered, so the sibling's 404 cannot send it to the cloud
+   (`feedCombineAlt`, R2-C4).
 37. **(v7.3) A cache file must prove what it holds, in the same write that
    stores it.** Rule 24 put the recipe in the key, but nothing checked the
    *file*: a stale `s_cacheOnlyRange` could write a 150 km map into `/mp/r50`

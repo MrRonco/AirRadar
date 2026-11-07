@@ -12,28 +12,8 @@
 #pragma once
 #include <ArduinoJson.h>
 #include <stddef.h>
+#include "../logic/feed_policy.h"   // FeedParseErr and its names
 #include "../logic/json_walk.h"
-
-enum FeedParseErr : uint8_t {
-  FPE_OK,
-  FPE_NO_ARRAY,        // no top-level "aircraft"/"ac" array in the prefix
-  FPE_TRUNCATED,       // input ended (or timed out) inside the array
-  FPE_BAD_ELEMENT,     // an element that is not a JSON object
-  FPE_ELEMENT_TOO_BIG, // one aircraft overflowed its document
-  FPE_BAD_SEPARATOR,   // not ',' or ']' after an element
-};
-
-inline const char* feedParseErrName(FeedParseErr e) {
-  switch (e) {
-    case FPE_OK:              return "ok";
-    case FPE_NO_ARRAY:        return "no_aircraft_array";
-    case FPE_TRUNCATED:       return "truncated";
-    case FPE_BAD_ELEMENT:     return "bad_element";
-    case FPE_ELEMENT_TOO_BIG: return "element_too_big";
-    case FPE_BAD_SEPARATOR:   return "bad_separator";
-  }
-  return "?";
-}
 
 // The per-element filter: the fields parsePlane() reads, nothing else. Here
 // rather than in feeder.cpp so the host test parses with the very filter the
@@ -82,6 +62,9 @@ template <class Reader, class OnElement>
 FeedParseResult feedParseArray(Reader& in, JsonDocument& elem, const JsonDocument& filter,
                                size_t scanMax, OnElement onElement) {
   FeedParseResult res = {FPE_OK, 0};
+  // A document that could not be allocated is our fault, not the body's, and
+  // is said so before a byte is read (R2-C4).
+  if (elem.capacity() == 0) { res.err = FPE_NO_MEMORY; return res; }
   JsonKeyFinder kf;
   jsonKeyFinderInit(kf, scanMax);
   for (;;) {

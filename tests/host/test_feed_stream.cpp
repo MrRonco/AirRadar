@@ -5,6 +5,7 @@
 #include <string>
 #include "minitest.h"
 #include "logic/json_walk.h"
+#include "config.h"
 #include "logic/feed_policy.h"
 
 // Feed `s` to a finder; return the result and how many bytes it consumed.
@@ -91,11 +92,70 @@ TEST(feed_cloud_only_when_local_unreachable) {
 }
 
 TEST(feed_outcome_from_http_code) {
-  CHECK_EQ((int)feedOutcomeFromCode(200, true), (int)FEED_OK);
-  CHECK_EQ((int)feedOutcomeFromCode(200, false), (int)FEED_BAD_BODY);
-  CHECK_EQ((int)feedOutcomeFromCode(404, false), (int)FEED_HTTP_ERROR);
-  CHECK_EQ((int)feedOutcomeFromCode(503, false), (int)FEED_HTTP_ERROR);
-  CHECK_EQ((int)feedOutcomeFromCode(-1, false), (int)FEED_UNREACHABLE);
-  CHECK_EQ((int)feedOutcomeFromCode(-11, false), (int)FEED_UNREACHABLE);
-  CHECK_EQ((int)feedOutcomeFromCode(0, false), (int)FEED_UNREACHABLE);
+  CHECK_EQ((int)feedOutcomeFromCode(200, FPE_OK), (int)FEED_OK);
+  CHECK_EQ((int)feedOutcomeFromCode(200, FPE_TRUNCATED), (int)FEED_BAD_BODY);
+  CHECK_EQ((int)feedOutcomeFromCode(404, FPE_OK), (int)FEED_HTTP_ERROR);
+  CHECK_EQ((int)feedOutcomeFromCode(503, FPE_OK), (int)FEED_HTTP_ERROR);
+  CHECK_EQ((int)feedOutcomeFromCode(-1, FPE_OK), (int)FEED_UNREACHABLE);
+  CHECK_EQ((int)feedOutcomeFromCode(-11, FPE_OK), (int)FEED_UNREACHABLE);
+  CHECK_EQ((int)feedOutcomeFromCode(0, FPE_OK), (int)FEED_UNREACHABLE);
+}
+
+// ---- R2-C4 ----
+
+// A 200 with no aircraft array is most often the wrong page of the right
+// host -- one of /data/ and /tar1090/data/ -- which is exactly what the
+// alternate path exists for. rc1 lumped it in with every bad body and tried
+// neither. It still never reaches the cloud: the feeder answered.
+TEST(feed_not_a_feed_tries_the_alternate_never_the_cloud) {
+  CHECK_EQ((int)feedOutcomeFromCode(200, FPE_NO_ARRAY), (int)FEED_NOT_A_FEED);
+  CHECK_EQ((int)feedAfterLocal(FEED_NOT_A_FEED, true, false), (int)FEEDN_TRY_ALT);
+  CHECK_EQ((int)feedAfterLocal(FEED_NOT_A_FEED, false, false), (int)FEEDN_FAIL);
+  CHECK_EQ((int)feedAfterLocal(FEED_NOT_A_FEED, true, true), (int)FEEDN_FAIL);
+  // Any other unusable body is the feed itself: the sibling would download
+  // the same body again.
+  for (FeedParseErr e : {FPE_TRUNCATED, FPE_BAD_ELEMENT, FPE_ELEMENT_TOO_BIG,
+                         FPE_BAD_SEPARATOR, FPE_NO_MEMORY})
+    CHECK_EQ((int)feedOutcomeFromCode(200, e), (int)FEED_BAD_BODY);
+}
+
+// The cloud decision is taken on the whole local pass. Primary 200-wrong-page
+// then sibling 404 must stay "the feeder answered", or the alternate attempt
+// would be a new road to sending the home position out.
+TEST(feed_combined_local_pass_never_launders_a_200_into_the_cloud) {
+  CHECK_EQ((int)feedCombineAlt(FEED_NOT_A_FEED, FEED_OK), (int)FEED_OK);
+  CHECK_EQ((int)feedCombineAlt(FEED_NOT_A_FEED, FEED_HTTP_ERROR), (int)FEED_NOT_A_FEED);
+  CHECK_EQ((int)feedCombineAlt(FEED_NOT_A_FEED, FEED_UNREACHABLE), (int)FEED_NOT_A_FEED);
+  CHECK_EQ((int)feedCombineAlt(FEED_NOT_A_FEED, FEED_NOT_A_FEED), (int)FEED_NOT_A_FEED);
+  // The sibling WAS the feed and its body is the problem: report that one.
+  CHECK_EQ((int)feedCombineAlt(FEED_NOT_A_FEED, FEED_BAD_BODY), (int)FEED_BAD_BODY);
+  CHECK_EQ((int)feedCombineAlt(FEED_HTTP_ERROR, FEED_NOT_A_FEED), (int)FEED_NOT_A_FEED);
+  CHECK_EQ((int)feedCombineAlt(FEED_UNREACHABLE, FEED_BAD_BODY), (int)FEED_BAD_BODY);
+  // Genuinely not there, both times: the cloud may be asked.
+  CHECK_EQ((int)feedCombineAlt(FEED_HTTP_ERROR, FEED_HTTP_ERROR), (int)FEED_HTTP_ERROR);
+  CHECK_EQ((int)feedCombineAlt(FEED_UNREACHABLE, FEED_HTTP_ERROR), (int)FEED_HTTP_ERROR);
+  CHECK_EQ((int)feedAfterLocal(feedCombineAlt(FEED_NOT_A_FEED, FEED_HTTP_ERROR), false, true),
+           (int)FEEDN_FAIL);
+  CHECK_EQ((int)feedAfterLocal(feedCombineAlt(FEED_UNREACHABLE, FEED_UNREACHABLE), false, true),
+           (int)FEEDN_TRY_CLOUD);
+}
+
+// An allocation failure is ours, not the body's: rc1 called it
+// element_too_big and sent the owner looking at the feeder.
+TEST(feed_parse_error_names_and_panel_tokens) {
+  CHECK_EQ(feedParseErrName(FPE_NO_MEMORY), "no_memory");
+  CHECK_EQ(feedParseErrName(FPE_ELEMENT_TOO_BIG), "element_too_big");
+  CHECK_EQ(feedParseErrName(FPE_NO_ARRAY), "no_aircraft_array");
+  CHECK_EQ(feedParseErrName((FeedParseErr)200), "?");
+  CHECK_EQ(feedPanelToken(FPE_OK), "");
+  for (int e = FPE_NO_ARRAY; e <= FPE_NO_MEMORY; e++) {
+    const char* t = feedPanelToken((FeedParseErr)e);
+    CHECK(t != nullptr && t[0] != 0);
+    CHECK(strlen(t) <= AR_FEED_PANEL_TOKEN_MAX);
+    for (const char* p = t; *p; p++) CHECK((*p >= 'A' && *p <= 'Z') || *p == ' ');
+  }
+  // Distinct where the owner's next step differs.
+  CHECK(strcmp(feedPanelToken(FPE_NO_ARRAY), feedPanelToken(FPE_TRUNCATED)) != 0);
+  CHECK(strcmp(feedPanelToken(FPE_ELEMENT_TOO_BIG), feedPanelToken(FPE_NO_MEMORY)) != 0);
+  CHECK_EQ(feedPanelToken((FeedParseErr)200), "");
 }

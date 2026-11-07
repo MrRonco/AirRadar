@@ -347,3 +347,8 @@
 // After yielding between tiles, the map task waits this long to get the slot
 // back before it abandons the mosaic (a failure: the B2 backoff applies).
 #define AR_MAP_TLS_REACQUIRE_MS  30000
+// R2-C4: a feed that answers 200 with a body we cannot use is named on the
+// panel, in the Overview status row: "FEED · <token>". The row has 121 px
+// after the live dot; font_micro13 advances 7.8 px, so 15 characters fit and
+// "FEED · " takes 7. Shared with WP-A2 (web) only through this constant.
+#define AR_FEED_PANEL_TOKEN_MAX  8
