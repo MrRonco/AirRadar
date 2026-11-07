@@ -680,14 +680,38 @@ static void wifiPassCancel() {
   wifiLeave();
   uiShow(SCR_SETTINGS);
 }
-static void wifiNetClicked(lv_event_t* e) {
-  int idx = (int)(intptr_t)lv_event_get_user_data(e);
-  if (idx < 0 || idx >= AR_MAX_SCAN_APS || !s_scanSsid[idx].length()) return;
-  s_pendSsid = s_scanSsid[idx];        // full SSID, never parsed off the label
+static void wifiPassOpen() {
   TextEditFlow flow = {};
   flow.onCancel = wifiPassCancel;
   texteditOpenFlow("PASSWORD", "", true, wifiPassSaved, flow);
 }
+static void wifiNetClicked(lv_event_t* e) {
+  int idx = (int)(intptr_t)lv_event_get_user_data(e);
+  if (idx < 0 || idx >= AR_MAX_SCAN_APS || !s_scanSsid[idx].length()) return;
+  s_pendSsid = s_scanSsid[idx];        // full SSID, never parsed off the label
+  wifiPassOpen();
+}
+// OTHER: a network that does not broadcast its name, or one the scan missed
+// (review S-L5). With no close on the first run's Wi-Fi step, a site whose
+// only network is hidden had no way forward. The name is taken whole -- an
+// SSID may hold spaces -- and checked as the console checks it.
+static void wifiOtherSaved(const char* v);
+static void wifiOtherOpen() {
+  TextEditFlow flow = {};
+  flow.onCancel = wifiPassCancel;            // the same way back as the password
+  flow.hint = "For a network that does not broadcast its name. Case matters.";
+  texteditOpenFlow("NETWORK NAME (SSID)", "", false, wifiOtherSaved, flow);
+}
+static void wifiOtherSaved(const char* v) {
+  if (!wifiSsidValid(v)) {
+    toast("Network name: 1 to " AR_STR(AR_SSID_MAX) " characters");
+    wifiOtherOpen();
+    return;
+  }
+  s_pendSsid = v;
+  wifiPassOpen();
+}
+static void wifiOtherBtn(lv_event_t*) { wifiOtherOpen(); }
 static void wifiRescan(lv_event_t*) { wifiStartScan(); }
 static void wifiBack(lv_event_t*) {
   if (uiFirstRunActive()) return;          // hidden then: nothing is before Wi-Fi
@@ -749,6 +773,8 @@ static void wifiBuildList(int n) {
   }
   for (int i = shown; i < AR_MAX_SCAN_APS; i++) s_scanSsid[i] = "";
   WiFi.scanDelete();
+  // An empty list said nothing at all (review I13).
+  if (!shown) wifiShowMsg("No networks found. RESCAN, or OTHER for a hidden one.");
 }
 
 void wifiScreenBuild() {
@@ -781,9 +807,25 @@ void wifiScreenBuild() {
   lv_obj_add_event_cb(rescan, wifiRescan, LV_EVENT_CLICKED, NULL);
 
   // Outlined, under RESCAN: picking a network is still the main action here.
+  lv_obj_t* other = lv_btn_create(root);
+  lv_obj_set_size(other, 160, 46);
+  lv_obj_set_pos(other, 610, 170);
+  lv_obj_set_style_bg_opa(other, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_color(other, C_CY, 0);
+  lv_obj_set_style_border_opa(other, 140, 0);
+  lv_obj_set_style_border_width(other, 1, 0);
+  lv_obj_set_style_shadow_width(other, 0, 0);
+  lv_obj_set_style_radius(other, R_MD, 0);
+  lv_obj_t* ol = lv_label_create(other);
+  lv_label_set_text(ol, "OTHER");
+  lv_obj_set_style_text_font(ol, F_UI15, 0);
+  lv_obj_set_style_text_color(ol, C_CY, 0);
+  lv_obj_center(ol);
+  lv_obj_add_event_cb(other, wifiOtherBtn, LV_EVENT_CLICKED, NULL);
+
   s_wifiNext = lv_btn_create(root);
   lv_obj_set_size(s_wifiNext, 160, 46);
-  lv_obj_set_pos(s_wifiNext, 610, 170);
+  lv_obj_set_pos(s_wifiNext, 610, 228);
   lv_obj_set_style_bg_opa(s_wifiNext, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_color(s_wifiNext, C_CY, 0);
   lv_obj_set_style_border_opa(s_wifiNext, 140, 0);

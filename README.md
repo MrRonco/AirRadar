@@ -420,7 +420,8 @@ has connected and a location is saved.
 
 1. **Wi-Fi.** Pick your network and type its password on the touch keyboard. A wrong
    password shows *Connection failed* and the network list comes back by itself, so
-   you can pick it again.
+   you can pick it again. A network that does not broadcast its name, or one the scan
+   missed, goes in by name under *OTHER*.
 2. **Location.** Your latitude and longitude in decimal degrees, on the numpad (south
    and west are negative). This is the centre of the scope. `0, 0` is refused,
    because that is what an erased panel has; the web console and `/api/config`

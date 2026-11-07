@@ -111,6 +111,7 @@ bool captionIs(const char* text) {
 }
 // Which editor is open, by its title.
 const char* editorTitle() {
+  if (labelShown(SCR_TEXTEDIT, "NETWORK NAME")) return "ssid";
   if (labelShown(SCR_TEXTEDIT, "WEB & API PASSWORD")) return "password";
   if (labelShown(SCR_TEXTEDIT, "FEEDER URL")) return "feeder";
   if (labelShown(SCR_TEXTEDIT, "PASSWORD")) return "wifipass";
@@ -255,6 +256,7 @@ bool checkWifi() {
 }
 
 void lateConnectTo(const char* where);   // below
+void hiddenNetwork();                    // below
 
 // Issues 2 and 3. The guided first run on an erased panel, every button.
 bool checkFirstRun() {
@@ -412,6 +414,7 @@ bool checkFirstRun() {
 
   lateConnectTo("location");
   lateConnectTo("feeder");
+  hiddenNetwork();
   return s_bad == 0;
 }
 
@@ -457,14 +460,57 @@ void lateConnectTo(const char* where) {
   expect(uiFirstRunActive(), "and the run is still on");
 }
 
+// Review S-L5 (and the code review's I13). A site whose network does not
+// broadcast its name, or a scan that finds nothing: with no close button on
+// the first run's Wi-Fi step, that was a dead end. OTHER takes a name.
+void hiddenNetwork() {
+  erase();
+  WiFi.aps = 0;
+  uiShow(SCR_MAIN);
+  uiFirstRunBegin();
+  ticks(2);
+  expect(g_screen == SCR_WIFI && wifiListCount() == 0, "an empty scan, on the first run's Wi-Fi step");
+  expect(labelShown(SCR_WIFI, "No networks found"), "says so");
+  lv_obj_update_layout(scr(SCR_WIFI));
+  lv_obj_t* other = parentOf(findLabel(scr(SCR_WIFI), "OTHER"));
+  expect(other && visible(other), "and offers OTHER");
+  expect(apart(box(other), box(parentOf(findLabel(scr(SCR_WIFI), "RESCAN")))) &&
+             apart(box(other), box(parentOf(findLabel(scr(SCR_WIFI), "NEXT")))) &&
+             apart(box(other), box(findLabel(scr(SCR_WIFI), "No networks found"))),
+         "clear of RESCAN, NEXT and the message");
+  clickLabel(SCR_WIFI, "OTHER");
+  expect(onEditor("ssid"), "OTHER opens a network-name editor");
+  ticks(1);
+  {
+    lv_obj_t* h = findLabel(scr(SCR_TEXTEDIT), "For a network");
+    expect(h && visible(h) && !strstr(lv_label_get_text(h), "..."), "with its hint on one line");
+  }
+  editorEnter("");
+  expect(onEditor("ssid"), "an empty name is refused");
+  editorEnter("a-name-of-thirty-three-characters");
+  expect(onEditor("ssid"), "and so is one over 32 bytes");
+  keyboardClose(SCR_TEXTEDIT);
+  expect(g_screen == SCR_WIFI && uiFirstRunActive(), "its close goes back to the list");
+  clickLabel(SCR_WIFI, "OTHER");
+  editorEnter("hidden-net");
+  expect(onEditor("wifipass"), "a name goes on to the password editor");
+  editorEnter("harness-pass");
+  ticks(2);
+  expect(g_set.wifiSsid == "hidden-net" && g_screen == SCR_COORDS,
+         "and connecting to it stores it and moves on to the location");
+  WiFi.aps = 5;
+}
+
 // --firstrun STEP: walk an erased panel to that step through the real
 // handlers, for a screenshot.
 bool firstRunTo(const char* step) {
   erase();
+  WiFi.aps = strcmp(step, "wifiempty") ? 5 : 0;
   uiShow(SCR_MAIN);
   uiFirstRunBegin();
   ticks(2);
-  if (!strcmp(step, "wifi")) return g_screen == SCR_WIFI;
+  if (!strcmp(step, "wifi") || !strcmp(step, "wifiempty")) return g_screen == SCR_WIFI;
+  if (!strcmp(step, "ssid")) { clickLabel(SCR_WIFI, "OTHER"); return onEditor("ssid"); }
   clickLabel(SCR_WIFI, "harness-net");
   if (!strcmp(step, "wifipass")) return onEditor("wifipass");
   editorEnter("harness-pass");

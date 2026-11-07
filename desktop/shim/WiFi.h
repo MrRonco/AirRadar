@@ -60,6 +60,7 @@ struct WiFiShim {
   // OLD link right after begin() -- the bit is cleared by an async event.
   // With this set, a begin() that does not connect leaves it reading so.
   bool staleLink = false;
+  int  aps = 5;                       // networks a finished scan reports
   int  status()                 { return st; }
   int  md = WIFI_STA;
   void mode(int m)              { md = m; }
@@ -86,9 +87,9 @@ struct WiFiShim {
   int  scanNetworks(bool async = false) {
     scanned = !connecting;
     if (!scanned) { scansRefused++; return WIFI_SCAN_FAILED; }
-    return async ? WIFI_SCAN_RUNNING : 5;
+    return async ? WIFI_SCAN_RUNNING : aps;
   }
-  int  scanComplete()           { return scanned ? 5 : WIFI_SCAN_FAILED; }
+  int  scanComplete()           { return scanned ? aps : WIFI_SCAN_FAILED; }
   void scanDelete()             { scanned = false; }
   String SSID()                 { return st == WL_CONNECTED ? ap : String(); }
   String SSID(int i)            {

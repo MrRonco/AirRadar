@@ -73,7 +73,7 @@ shots: $(BIN)
 	@mkdir -p shots
 	@for i in 0 1 2 3 4 5 6 7 8; do ./$(BIN) --shot shots/scn$$i.bmp --scenario $$i; done
 	@./$(BIN) --shot shots/update.bmp --screen update
-	@for s in wifi wifipass location password feeder; do \
+	@for s in wifi wifiempty ssid wifipass location password feeder; do \
 	  ./$(BIN) --shot shots/firstrun-$$s.bmp --firstrun $$s || exit 1; done
 	@$(MAKE) --no-print-directory checks
 
