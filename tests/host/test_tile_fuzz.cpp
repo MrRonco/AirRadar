@@ -244,6 +244,46 @@ TEST(tjpgd_extreme_coefficients_are_defined_arithmetic) {
   }
 }
 
+// The pool's worst case, measured rather than summed: what prepare() takes
+// for the two largest files jpeg_check admits (tile_decode.h's comment). It
+// allocates every table, the work buffer and the MCU buffer before the scan,
+// so this is all the decoder ever draws. Four quantisers in both; colour
+// 4:2:0 must carry exactly the four standard tables, grey can spend its four
+// on one DC and three repeated 162-symbol AC tables.
+// Adds quantisers `from`..3 (the builder emits 0, and 1 for colour).
+Bytes withQuantisers(Bytes b, uint8_t from) {
+  for (uint8_t id = from; id <= 3; id++) {
+    Bytes q = {0xFF, 0xDB, 0x00, 67, id};
+    q.resize(4 + 65, 1);
+    b.insert(b.begin() + (long)jpegb::jpegSegment(b, 0xC0), q.begin(), q.end());
+  }
+  return b;
+}
+TEST(tjpgd_pool_worst_case_is_what_the_header_says) {
+  JpegSpec c;
+  c.ySamp = 0x22;
+  Bytes colour = jpegBuild(c);
+  colour = withQuantisers(colour, 2);
+  JpegSpec g;
+  g.comps = 1;
+  Bytes grey = withQuantisers(jpegBuild(g), 1);
+  const size_t dht = jpegb::jpegSegment(grey, 0xC4);
+  const size_t ac = dht + 2 + segLen(grey, dht);         // the second DHT: AC table 0
+  const Bytes acSeg(grey.begin() + (long)ac, grey.begin() + (long)(ac + 2 + segLen(grey, ac)));
+  for (int k = 0; k < 2; k++) grey.insert(grey.begin() + (long)ac, acSeg.begin(), acSeg.end());
+  size_t left = 0;
+  for (const Bytes* b : {&colour, &grey})
+    CHECK_EQ((int)jpegCheck(b->data(), b->size(), kEdge, kEdge, 80 * 1024, nullptr),
+             (int)JPG_OK);
+  CHECK_EQ(rawDecode(colour, false, &left), (int)JDR_OK);
+  CHECK_EQ(kTileJpegPoolBytes - left, (size_t)3992);   // 512 + 1,024 + 1,112 + 1,344
+  CHECK_EQ(rawDecode(grey, false, &left), (int)JDR_OK);
+  CHECK_EQ(kTileJpegPoolBytes - left, (size_t)3740);   // 512 + 1,024 + 1,564 + 640
+  // A fifth Huffman table is refused, so neither can grow.
+  grey.insert(grey.begin() + (long)ac, acSeg.begin(), acSeg.end());
+  CHECK(jpegCheck(grey.data(), grey.size(), kEdge, kEdge, 80 * 1024, nullptr) != JPG_OK);
+}
+
 // Patch 9: a frame whose width is not a whole number of MCUs makes the
 // decoder squeeze each MCU's rows left inside its own work buffer -- the
 // source and destination overlap whenever the kept width exceeds the cut

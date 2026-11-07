@@ -17,10 +17,16 @@
 #include <stdint.h>
 #include "jpeg_check.h"
 
-// The decoder's whole working memory. Worst case for anything jpeg_check
-// accepts: 512 B input buffer + 4 quantisers (4 x 256) + Huffman tables
-// (at most 1,564 B in four tables) + the 4:2:0 IDCT and MCU buffers
-// (576 + 768) = 3,992 B. A smaller pool fails cleanly with JDR_MEM1.
+// The decoder's whole working memory. jpeg_check caps a file at four
+// quantisers and four Huffman tables, which gives two worst cases, both
+// measured by test_tile_fuzz.cpp (tjpgd_pool_worst_case_is_what_the_header_says):
+//   colour 4:2:0: 512 B input buffer + 4 quantisers (4 x 256) + the four
+//                 standard tables it must carry (1,112) + IDCT and MCU
+//                 buffers (576 + 768) = 3,992 B;
+//   grey:         512 + 1,024 + one DC and three 162-symbol AC tables
+//                 (1,564) + 256 + 384 = 3,740 B.
+// A bigger Huffman set cannot come with 4:2:0: colour needs all four slots.
+// A smaller pool fails cleanly with JDR_MEM1.
 static const size_t kTileJpegPoolBytes = 4096;
 // ...and its alignment: the decoder stores int32 quantisers and IDCT
 // coefficients in it. heap_caps_malloc and malloc both return more.
