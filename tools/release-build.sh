@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Franco Raso
+#
+# release-build.sh -- build the two release images, signed and checked.
+#
+#   tools/release-build.sh [--out DIR] [--build-path DIR]
+#
+# Produces, in --out (default build/release/, which is gitignored):
+#   airradar-ota.bin         the app, signed by tools/ota-sign.sh, for /update
+#   airradar-merged.bin      bootloader + partitions + boot_app0 + app, for the
+#                            web flasher (a FIRST-INSTALL image: it wipes NVS)
+#   *.bin.sha256, SHA256SUMS sha256sum-format hashes
+#
+# It never touches flasher/. Copying these into flasher/ is the release commit,
+# made by a person, after the RC soak (CLAUDE.md "Testing and review" 6-7).
+#
+# Why each step exists:
+#   - prefix maps: __FILE__ and assert() strings otherwise carry the builder's
+#     home directory into every binary (leak hunt L7). Every path under $HOME
+#     is rewritten to "~", and the images are then searched to prove it.
+#   - signing: v7.3.0+ accepts only signed images on /update. The key is never
+#     read here, only named to tools/ota-sign.sh through $AR_OTA_KEY.
+#   - --flash-mode keep: rule 28. qio patches the DIO bootloader header and the
+#     ROM boot-loops forever.
+#   - component check: the merged image is verified by byte comparison against
+#     the build output, never by installing it on a configured device.
+#
+# Environment:
+#   AR_OTA_KEY   signing key for tools/ota-sign.sh
+#                (default ~/.config/airradar/ota-signing-key.pem)
+#   AR_CTAGS     optional ctags binary, for Macs without Rosetta (the bundled
+#                ctags is x86-only)
+#   ARDUINO15    optional, default ~/Library/Arduino15 (macOS) or ~/.arduino15
+set -euo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+SKETCH="$REPO/firmware/AirRadar"
+SIGNER="$REPO/tools/ota-sign.sh"
+FQBN='esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,UploadSpeed=921600'
+CORE_VERSION='3.3.10'
+OUT="$REPO/build/release"
+BUILD_PATH="$REPO/build/release-obj"
+export AR_OTA_KEY="${AR_OTA_KEY:-$HOME/.config/airradar/ota-signing-key.pem}"
+
+die() { echo "release-build: $*" >&2; exit 1; }
+step() { echo "== $*"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) OUT=${2:?--out needs a directory}; shift 2 ;;
+    --build-path) BUILD_PATH=${2:?--build-path needs a directory}; shift 2 ;;
+    -h|--help) sed -n '5,36p' "$0"; exit 0 ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+
+# ---- preflight: everything that can fail without a compile fails first ------
+step "preflight"
+command -v arduino-cli >/dev/null || die "arduino-cli not found in PATH"
+command -v python3 >/dev/null || die "python3 not found in PATH"
+command -v strings >/dev/null || die "strings not found in PATH (binutils / Xcode CLT)"
+
+[ -e "$SIGNER" ] || die "missing $SIGNER: the release cannot be signed.
+  It is written by the OTA-signing work (WP-A) as: tools/ota-sign.sh <in.bin> <out.bin>"
+[ -x "$SIGNER" ] || die "$SIGNER is not executable (chmod +x it)"
+[ -f "$AR_OTA_KEY" ] || die "signing key not found at \$AR_OTA_KEY ($AR_OTA_KEY).
+  Without it the image cannot be signed, and v7.3.0+ devices refuse unsigned
+  OTA images. A lost key means those devices can only be updated over USB."
+[ -r "$AR_OTA_KEY" ] || die "signing key at \$AR_OTA_KEY is not readable"
+perm=$(python3 -c 'import os,sys; print(format(os.stat(sys.argv[1]).st_mode & 0o777, "o"))' "$AR_OTA_KEY")
+case "$perm" in
+  600|400) ;;
+  *) die "signing key permissions are $perm; make it 0600 (chmod 600 \"\$AR_OTA_KEY\")" ;;
+esac
+
+installed=$(arduino-cli core list 2>/dev/null | awk '$1=="esp32:esp32"{print $2}')
+[ "$installed" = "$CORE_VERSION" ] || die "esp32 core is '${installed:-absent}', release builds need $CORE_VERSION (CLAUDE.md)"
+
+if [ -z "${ARDUINO15:-}" ]; then
+  if [ -d "$HOME/Library/Arduino15" ]; then ARDUINO15="$HOME/Library/Arduino15"; else ARDUINO15="$HOME/.arduino15"; fi
+fi
+ESPTOOL=$(ls -d "$ARDUINO15"/packages/esp32/tools/esptool_py/*/esptool 2>/dev/null | sort -V | tail -1)
+[ -n "$ESPTOOL" ] && [ -x "$ESPTOOL" ] || die "esptool not found under $ARDUINO15/packages/esp32/tools/esptool_py"
+BOOTAPP="$ARDUINO15/packages/esp32/hardware/esp32/$CORE_VERSION/tools/partitions/boot_app0.bin"
+[ -f "$BOOTAPP" ] || die "boot_app0.bin not found at $BOOTAPP"
+
+VERSION=$(sed -n 's/^#define AR_VERSION *"\([^"]*\)".*/\1/p' "$SKETCH/src/config.h")
+[ -n "$VERSION" ] || die "could not read AR_VERSION from config.h"
+echo "   AirRadar $VERSION, core $CORE_VERSION, $(basename "$(dirname "$ESPTOOL")") esptool"
+
+# ---- compile ------------------------------------------------------------------
+# -ffile-prefix-map covers __FILE__, assert strings and debug info alike
+# (it implies -fmacro-prefix-map and -fdebug-prefix-map). Everything the build
+# reads -- the core, the libraries, this checkout, the build path -- is under
+# $HOME on a developer machine, so one map covers it. A $HOME containing spaces
+# would split the flag, so refuse it rather than build a half-mapped binary.
+case "$HOME" in *[[:space:]]*) die "\$HOME contains whitespace; the prefix map cannot be passed safely" ;; esac
+MAP="-ffile-prefix-map=$HOME=~"
+
+step "compile"
+rm -rf "$OUT"
+mkdir -p "$OUT" "$BUILD_PATH"
+args=(compile --fqbn "$FQBN" --warnings default --build-path "$BUILD_PATH"
+      --build-property "compiler.c.extra_flags=$MAP"
+      --build-property "compiler.cpp.extra_flags=$MAP"
+      --build-property "compiler.S.extra_flags=$MAP")
+[ -n "${AR_CTAGS:-}" ] && args+=(--build-property "tools.ctags.path=$AR_CTAGS")
+arduino-cli "${args[@]}" "$SKETCH"
+
+APP="$BUILD_PATH/AirRadar.ino.bin"
+BOOT="$BUILD_PATH/AirRadar.ino.bootloader.bin"
+PART="$BUILD_PATH/AirRadar.ino.partitions.bin"
+for f in "$APP" "$BOOT" "$PART"; do [ -s "$f" ] || die "build output missing: $f"; done
+
+# ---- prove no host path survived -------------------------------------------------
+# The bootloader is prebuilt by Espressif and the app is ours; both are checked.
+step "host-path check"
+leaks=0
+for f in "$APP" "$BOOT" "$PART"; do
+  n=$(strings -a -n 5 "$f" | grep -cE "$HOME|(^|[^A-Za-z0-9_])/(Users|home)/[A-Za-z0-9._-]+|/private/tmp/" || true)
+  if [ "$n" -gt 0 ]; then echo "   $(basename "$f"): $n string(s) with a host path"; leaks=$((leaks + n)); fi
+done
+[ "$leaks" -eq 0 ] || die "host paths remain in the images (above); not releasing"
+echo "   no host paths in app, bootloader or partition table"
+
+# ---- sign ------------------------------------------------------------------------
+step "sign"
+"$SIGNER" "$APP" "$OUT/airradar-ota.bin" || die "tools/ota-sign.sh failed"
+python3 - "$APP" "$OUT/airradar-ota.bin" "$VERSION" <<'PY' || die "signed image check failed"
+import sys
+app, ota, ver = (open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read(), sys.argv[3])
+# The core's signed-update format appends the signature to the image. The merged
+# image carries the UNSIGNED app (the ROM does not check it), so the two must
+# agree byte for byte on everything the bootloader actually loads.
+if len(ota) <= len(app) or ota[:len(app)] != app:
+    sys.exit("   signed image is not <app><signature>: the signer's format changed, "
+             "and the merged image's app would no longer equal the OTA app")
+if ver.encode() not in app:
+    sys.exit(f"   app does not contain AR_VERSION {ver}")
+print(f"   {len(ota) - len(app)} signature bytes appended to a {len(app)}-byte app")
+PY
+
+# ---- merge -----------------------------------------------------------------------
+step "merge (--flash-mode keep, rule 28)"
+"$ESPTOOL" --chip esp32s3 merge-bin -o "$OUT/airradar-merged.bin" \
+  --flash-mode keep --flash-freq keep --flash-size 16MB \
+  0x0     "$BOOT" \
+  0x8000  "$PART" \
+  0xe000  "$BOOTAPP" \
+  0x10000 "$APP"
+
+step "component check"
+python3 - "$OUT/airradar-merged.bin" "$BOOT" "$PART" "$BOOTAPP" "$APP" <<'PY' || die "merged image check failed"
+import sys
+m = open(sys.argv[1], "rb").read()
+bad = 0
+for name, off, path in (("bootloader", 0x0, sys.argv[2]), ("partitions", 0x8000, sys.argv[3]),
+                        ("boot_app0", 0xe000, sys.argv[4]), ("app", 0x10000, sys.argv[5])):
+    b = open(path, "rb").read()
+    ok = m[off:off + len(b)] == b
+    bad += not ok
+    print(f"   {name:<10} @0x{off:05x} {'OK' if ok else 'DIFFERS'}")
+# Byte 2 of the bootloader header is what the ROM reads to set up flash access.
+print(f"   flash-mode byte 0x{m[2]:02x}", "OK (DIO)" if m[2] == 0x02 else "WRONG: must be 0x02 (DIO)")
+bad += m[2] != 0x02
+# A first-install image must not carry anyone's settings.
+nvs = m[0x9000:0xe000]
+print("   NVS 0x9000-0xdfff", "all 0xFF" if nvs == b"\xff" * len(nvs) else "NOT EMPTY")
+bad += nvs != b"\xff" * len(nvs)
+sys.exit(1 if bad else 0)
+PY
+
+# ---- hashes ----------------------------------------------------------------------
+step "hashes"
+(
+  cd "$OUT"
+  for f in airradar-merged.bin airradar-ota.bin; do
+    python3 -c 'import hashlib,sys; f=sys.argv[1]; print(hashlib.sha256(open(f,"rb").read()).hexdigest()+"  "+f)' "$f" > "$f.sha256"
+  done
+  cat airradar-merged.bin.sha256 airradar-ota.bin.sha256 > SHA256SUMS
+  cat SHA256SUMS | sed 's/^/   /'
+)
+
+echo
+echo "release images for $VERSION are in $OUT"
+echo "flasher/ is unchanged; copying them there (with manifest.json and index.html"
+echo "versions) is the release commit."

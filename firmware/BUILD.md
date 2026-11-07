@@ -80,6 +80,42 @@ arduino-cli monitor -p /dev/cu.wchusbserial* -c baudrate=115200
 
 ## C. Merged image for the web flasher (ESP Web Tools)
 
+### C.0 Release builds: `tools/release-build.sh`
+
+Every image that is published (`flasher/*.bin`, release assets) comes from this
+script. It does the rest of this section in one step and refuses to finish if any
+check fails:
+
+```bash
+tools/release-build.sh                 # -> build/release/ (gitignored)
+tools/release-build.sh --out DIR --build-path DIR
+AR_CTAGS=/path/to/native/ctags tools/release-build.sh   # Apple silicon without Rosetta
+```
+
+1. **Preflight**, before any compile: `arduino-cli`, core **3.3.10**, `esptool`,
+   `boot_app0.bin`, `tools/ota-sign.sh` present and executable, and the signing key
+   named by **`$AR_OTA_KEY`** (default `~/.config/airradar/ota-signing-key.pem`)
+   present with mode 0600. A missing signer or key stops it with a message saying so.
+2. **Compile** with `-ffile-prefix-map=$HOME=~` on the C, C++ and assembler flags
+   (`compiler.{c,cpp,S}.extra_flags`). Without it every `__FILE__` and `assert()`
+   string carries the builder's home directory — the username was in every binary
+   released up to v7.2.6. The app, bootloader and partition table are then searched
+   with `strings`, and any `$HOME`, `/Users/<name>`, `/home/<name>` or `/private/tmp/`
+   path fails the build.
+3. **Sign** the app: `tools/ota-sign.sh <app.bin> build/release/airradar-ota.bin`. The
+   script checks the result is the app with the signature *appended*, so the app in the
+   merged image and the app in the OTA image are the same bytes.
+4. **Merge** with `--flash-mode keep` (below), then the **component check**: each part
+   byte-identical to the build output, byte 2 = `0x02` (DIO), and NVS
+   (`0x9000-0xdfff`) all `0xFF`.
+5. **Hashes**: `airradar-merged.bin.sha256`, `airradar-ota.bin.sha256` and `SHA256SUMS`.
+
+It never writes to `flasher/`. Copying the two images and their `.sha256` files there,
+with `manifest.json` and `index.html` at the new version, is the release commit.
+
+The rest of this section is what the script does, step by step, for when it needs
+debugging.
+
 `--export-binaries` drops artifacts into
 `firmware/AirRadar/build/esp32.esp32.esp32s3/`. Merge them into the single
 image the flasher page expects:
@@ -126,7 +162,8 @@ python3 - <<'EOF'
 B='firmware/AirRadar/build/esp32.esp32.esp32s3/'
 m=open('flasher/airradar-merged.bin','rb').read()
 import glob
-BA=glob.glob('/Users/*/Library/Arduino15/packages/esp32/**/boot_app0.bin', recursive=True)[0]
+import os
+BA=glob.glob(os.path.expanduser('~/Library/Arduino15/packages/esp32/**/boot_app0.bin'), recursive=True)[0]
 for name, off, path in (('bootloader',0x0,B+'AirRadar.ino.bootloader.bin'),
                         ('partitions',0x8000,B+'AirRadar.ino.partitions.bin'),
                         ('boot_app0',0xe000,BA),
@@ -146,11 +183,9 @@ value produces an image that passes every other test and still cannot boot.
 (`esptool` ships inside the esp32 core at
 `~/Library/Arduino15/packages/esp32/tools/esptool_py/*/esptool`; note that 5.x
 spells the subcommand `merge-bin` and the flags `--flash-mode/--flash-freq/
---flash-size`.) Also copy the app-only image for OTA:
-
-```bash
-cp "$BUILD/AirRadar.ino.bin" flasher/airradar-ota.bin
-```
+--flash-size`.) The OTA image is the app with its signature appended, which is
+`tools/ota-sign.sh "$BUILD/AirRadar.ino.bin" flasher/airradar-ota.bin` (v7.3.0 and
+later accept nothing unsigned on `/update`).
 
 Then bump `flasher/manifest.json` and the footer in `flasher/index.html` to match
 `AR_VERSION`, commit both bins, and enable GitHub Pages from the repository
