@@ -62,6 +62,15 @@ void settingsPoll(uint32_t nowMs);   // drives async flows (wifi connect spinner
 // ---- help overlay (ui_help.cpp) ----
 // A legend for what the display ENCODES (glyph colour/size, dimming, rings,
 // dot states) rather than what it already labels. Built hidden at boot.
+// ---- ui_notice.cpp ----
+// A one-time "updating firmware" card for POST /update, which holds loop() for
+// up to AR_WEB_UPLOAD_TOTAL_MS with the panel frozen on its last frame. Built
+// hidden by uiInit. uiUpdateNotice(true) shows it and flushes it before
+// returning, ONCE; it is never refreshed during the upload (rules 22 and 23).
+// false hides it and leaves the repaint to the next tick. Change-cached.
+void uiNoticeBuild();
+void uiUpdateNotice(bool on);
+
 void helpBuild(lv_obj_t* parent);
 void helpToggle();
 bool helpVisible();

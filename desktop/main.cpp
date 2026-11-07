@@ -38,7 +38,22 @@ static int           s_scenario = SCN_TYPICAL;
 // LVGL hands us RGB565 (LV_COLOR_DEPTH 16, LV_COLOR_16_SWAP 0), which is
 // exactly what the panel takes, so no conversion — the same bytes the device
 // would push to its framebuffer land here.
+// Flushed-pixel counter and bounding box, so a check can ask what a call
+// actually repainted -- the harness analogue of /api/stalls' px and bbox.
+static long     s_flushPx = 0;
+static lv_area_t s_flushBox;
+static void flushReset() {
+  s_flushPx = 0;
+  s_flushBox.x1 = s_flushBox.y1 = 32767;
+  s_flushBox.x2 = s_flushBox.y2 = -1;
+}
+
 static void flush_cb(lv_disp_drv_t* drv, const lv_area_t* a, lv_color_t* px) {
+  s_flushPx += (long)(a->x2 - a->x1 + 1) * (a->y2 - a->y1 + 1);
+  if (a->x1 < s_flushBox.x1) s_flushBox.x1 = a->x1;
+  if (a->y1 < s_flushBox.y1) s_flushBox.y1 = a->y1;
+  if (a->x2 > s_flushBox.x2) s_flushBox.x2 = a->x2;
+  if (a->y2 > s_flushBox.y2) s_flushBox.y2 = a->y2;
   for (int y = a->y1; y <= a->y2; y++) {
     const int w = a->x2 - a->x1 + 1;
     memcpy(&s_fb[y * SCR_W + a->x1], &px[(y - a->y1) * w], (size_t)w * 2);
@@ -91,6 +106,43 @@ static bool writeBmp(const char* path) {
   delete[] row;
   fclose(f);
   return true;
+}
+
+// --screen update: the OTA notice's contract (R4-C2). /update holds loop()
+// for up to AR_WEB_UPLOAD_TOTAL_MS, so nothing repaints after the notice is
+// shown: it must be on the panel when the call RETURNS, and it must be the
+// only thing drawn. Showing it again must flush nothing (change-cached), and
+// hiding it must not flush inside the call -- that repaint is the next tick's.
+static bool checkUpdateNotice() {
+  int bad = 0;
+  auto expect = [&bad](bool ok, const char* what) {
+    printf("  %s  %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) bad++;
+  };
+  // lv_refr_now, not lv_timer_handler: the latter skips the refresh until
+  // the refresh period has elapsed, which would make every "flushes nothing"
+  // below pass vacuously.
+  lv_refr_now(nullptr);                 // nothing left pending
+  flushReset();
+  uiUpdateNotice(true);
+  const long shownPx = s_flushPx;
+  const lv_area_t box = s_flushBox;
+  printf("  shown: %ld px, bbox %d,%d-%d,%d\n", shownPx, box.x1, box.y1, box.x2, box.y2);
+  expect(shownPx > 0, "the notice is flushed before the call returns");
+  expect(shownPx < (long)SCR_W * SCR_H / 4, "and it is the only thing flushed");
+  expect(box.x1 > 0 && box.y1 > 0 && box.x2 < SCR_W - 1 && box.y2 < SCR_H - 1,
+         "its bounding box is a card, not the screen");
+  flushReset();
+  uiUpdateNotice(true);
+  lv_refr_now(nullptr);
+  expect(s_flushPx == 0, "showing it again repaints nothing");
+  flushReset();
+  uiUpdateNotice(false);
+  expect(s_flushPx == 0, "hiding it flushes nothing inside the call");
+  lv_refr_now(nullptr);
+  expect(s_flushPx > 0, "the next refresh repaints what it covered");
+  uiUpdateNotice(true);                 // leave it up for the screenshot
+  return bad == 0;
 }
 
 static void banner() {
@@ -216,6 +268,10 @@ int main(int argc, char** argv) {
     }
     uiTick(millis());
     lv_timer_handler();
+    if (!strcmp(screen, "update") && !checkUpdateNotice()) {
+      fprintf(stderr, "update notice check FAILED\n");
+      return 1;
+    }
     // --screen map writes the base-map layer alone -- ground, tint, coverage
     // lens and the bezel engraved into it -- with no LVGL chrome on top.
     if (!strcmp(screen, "map")) {

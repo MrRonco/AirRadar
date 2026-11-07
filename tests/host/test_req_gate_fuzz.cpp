@@ -1,0 +1,102 @@
+// R4-S1 regression: a differential fuzz of the gate against a model of the
+// core's own header loop (WebServer/Parsing.cpp _parseRequest, core 3.3.10),
+// after the reviewer's scratch/sec-r4/gate/fz.cpp. For every head the gate
+// PASSES off /update with a body method, the core must not set isForm --
+// i.e. must never reach _parseForm. The counter must read 0.
+#include "minitest.h"
+#include "logic/req_gate.h"
+#include <ctype.h>
+#include <random>
+#include <stdlib.h>
+#include <string.h>
+#include <string>
+
+namespace {
+const ReqGateLimits kL = {1024, 1436, 32, 4096, 3145728 + 8192, 2000, "/update"};
+
+// Stream::readStringUntil over the head: up to `t`, consuming it.
+std::string readUntil(const std::string& h, size_t* pos, char t) {
+  std::string s;
+  while (*pos < h.size()) {
+    const char c = h[(*pos)++];
+    if (c == t) break;
+    s += c;
+  }
+  return s;
+}
+// String::trim(): isspace() at both ends. A String's c_str() view ends at NUL.
+std::string trimmed(std::string s) {
+  s = std::string(s.c_str());
+  size_t a = 0, b = s.size();
+  while (a < b && isspace((unsigned char)s[a])) a++;
+  while (b > a && isspace((unsigned char)s[b - 1])) b--;
+  return s.substr(a, b - a);
+}
+// Would the core set isForm for this request?
+bool coreReadsMultipart(const std::string& h) {
+  size_t pos = 0;
+  const std::string reqLine = readUntil(h, &pos, '\r');
+  readUntil(h, &pos, '\n');
+  const std::string m = reqLine.substr(0, reqLine.find(' '));
+  if (m != "POST" && m != "PUT" && m != "PATCH" && m != "DELETE") return false;
+  bool isForm = false;
+  while (pos < h.size()) {
+    std::string line = readUntil(h, &pos, '\r');
+    readUntil(h, &pos, '\n');
+    line = std::string(line.c_str());
+    if (line.empty()) break;
+    const size_t colon = line.find(':');
+    if (colon == std::string::npos) break;
+    if (strcasecmp(line.substr(0, colon).c_str(), "Content-Type")) continue;
+    const std::string v = trimmed(line.substr(colon + 1));
+    if (v.compare(0, 10, "text/plain") == 0) isForm = false;
+    else if (v.compare(0, 33, "application/x-www-form-urlencoded") == 0) isForm = false;
+    else if (v.compare(0, 10, "multipart/") == 0) isForm = true;
+  }
+  return isForm;
+}
+}  // namespace
+
+TEST(r4_gate_never_passes_what_the_core_reads_as_multipart) {
+  const char* seeds[] = {
+      "POST /save HTTP/1.1\r\nHost: a\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+      "Content-Length: 4\r\n\r\nlat=",
+      "POST /api/select HTTP/1.1\r\nHost: x\r\nContent-Type: \x0bmultipart/form-data; "
+      "boundary=B\r\nContent-Length: 0\r\n\r\n",
+      "PUT /nope HTTP/1.1\r\nX-A: 1\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n",
+      "POST /update HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=B\r\n"
+      "Content-Length: 9\r\n\r\n--B--",
+  };
+  static const char kIns[] = " \t\x0b\x0c\r\n:;=\"\0";
+  std::mt19937_64 rng(4);
+  auto rnd = [&](uint64_t n) { return n ? rng() % n : 0; };
+  long passed = 0, bodyPasses = 0, coreMultipart = 0;
+  for (long it = 0; it < 400000; it++) {
+    std::string h = seeds[rnd(4)];
+    for (size_t j = 0, k = rnd(6); j < k && !h.empty(); j++) {
+      const size_t p = rnd(h.size());
+      switch (rnd(6)) {
+        case 0: h[p] = (char)rnd(256); break;
+        case 1: h.erase(p, 1 + rnd(8)); break;
+        case 2: h.insert(p, 1, kIns[rnd(sizeof(kIns))]); break;
+        case 3: h.insert(p, "Content-Type: multipart/x\r\n"); break;
+        case 4: h.insert(p, std::string("\r") + "Content-Type:" + kIns[rnd(5)] + "multipart/x"); break;
+        default: h.resize(p + 1);
+      }
+    }
+    const size_t n = h.size();
+    char* b = (char*)malloc(n ? n : 1);                  // heap-exact, for ASan
+    memcpy(b, h.data(), n);
+    const ReqGateResult r = reqGateInspect(b, n, n, 0, kL);
+    free(b);
+    if (r.verdict != RG_PASS) continue;
+    passed++;
+    if (r.upload) continue;                              // never given to the core (R3-S7)
+    const std::string head = h.substr(0, r.headLen);
+    if (coreReadsMultipart(head + "\r\n")) coreMultipart++;
+    else if (head.compare(0, 4, "POST") == 0 || head.compare(0, 3, "PUT") == 0) bodyPasses++;
+  }
+  CHECK(passed > 1000);                                   // the fuzz reaches the parser at all
+  CHECK(bodyPasses > 1000);
+  CHECK_EQ(coreMultipart, 0L);
+}

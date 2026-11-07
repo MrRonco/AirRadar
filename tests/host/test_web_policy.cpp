@@ -146,3 +146,10 @@ TEST(config_post_counts_as_a_write_only_with_a_setting) {
   for (const char* k : inert) CHECK(!webConfigKeyApplies(k));
   CHECK(!webConfigKeyApplies(nullptr));
 }
+
+// R4-S2: the /api/stalls event list (flush bounding boxes) needs a password.
+TEST(stall_events_need_a_password) {
+  CHECK(!webPrivacyFor(false).stallEvents);
+  CHECK(webPrivacyFor(true).stallEvents);
+  CHECK_EQ(webRoutePolicy(WR_STALLS, false), WEB_ALLOW);   // the counts stay open
+}

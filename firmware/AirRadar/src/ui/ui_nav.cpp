@@ -35,6 +35,7 @@ void uiInit() {
   wifiScreenBuild();
   coordsScreenBuild();
   pickerBuild();
+  uiNoticeBuild();                // hidden, on lv_layer_top(); /update shows it
   // SCR_TEXTEDIT content is (re)built by texteditOpen()
 
   g_screen = SCR_MAIN;

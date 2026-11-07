@@ -194,9 +194,19 @@ the radar's range circle. `/api/state` carries the counts (`in_range`, `heard`,
 `coasting`, `in_range_total`) with `traffic_hidden: true` and a note in place of the
 `flights`, `nearest` and `selected` fields, the console's traffic table shows that
 note, and `/api/select`, which would confirm whether a given aircraft is in range,
-answers 403. `/screen.bmp`, which shows the map around home, answers 403 as well.
+answers 403. `/screen.bmp`, which shows the map around home, answers 403 as well,
+and `/api/stalls` leaves out its list of recent repaints.
 Once a password is set, whoever supplies it gets everything at full precision.
 MQTT is not affected.
+
+**What stays visible without a password,** because the console and Home Assistant
+need it: the aircraft counts (in `/api/state` and `/metrics`), the weather at home
+(temperature, wind and conditions), the radar's range, the time zone, the source
+name and the device's own diagnostics. None of these is a position, but they are not
+nothing either. The time zone names a region. A very patient client could record the
+in-range count over days and match its steps against public flight tracks, or match
+the weather against a public forecast grid, and narrow your location to roughly a
+weather-model cell. If that matters to you, set a password: then every route needs it.
 
 **Unauthenticated settings changes are spaced out.** Without a password, `/save` and
 `POST /api/config` accept a change at most every 3 s, and a change of home position
@@ -215,8 +225,10 @@ change cannot lock its own machine out. The touchscreen is never locked out.
 **Requests are bounded,** so a slow or oversized request cannot hold up the display.
 The request line is at most 1,024 bytes, the head at most 1,436 bytes (one TCP
 segment) with up to 32 headers, and a body at most 4 KB (except `/update`). Chunked
-encoding is not accepted, a `multipart/*` body only on `/update`, and a request has
-2 s to arrive. `/update` takes only a `POST` with a `Content-Length` and a
+encoding is not accepted, and a request has 2 s to arrive. A body sent anywhere but
+`/update` must be `application/x-www-form-urlencoded`, `application/json`,
+`text/plain` or untyped; anything else, `multipart/*` included, gets 415. A head
+with a bare CR or LF, or any control byte other than tab, gets 400. `/update` takes only a `POST` with a `Content-Length` and a
 `multipart/form-data` boundary, and its body may pause at most 5 s and take at most
 2 minutes in all. Anything else is refused with 400, 405, 408, 411, 413, 414, 415, 431
 or 501. Responses are bounded the same way: a client
@@ -238,7 +250,7 @@ from the feed or the route lookup is escaped.
 | `GET /screen.bmp` | The live 800×480 framebuffer as a BMP. Needs a password: it shows the map around home |
 | `POST /api/select` | Pin an aircraft on the panel by ICAO hex. Needs a password, like the track list |
 | `POST /api/probe` | Device-side fetch test — settles "is it my firewall or your firmware?" POST only; a GET answers 405 |
-| `GET /api/stalls` | Per-stage loop timing, flushed pixels and their bounding box |
+| `GET /api/stalls` | Per-stage loop timing; with a password, also the recent events with their flushed pixels and bounding box |
 | `GET /api/heapwalk` | Live heap blocks *with their contents*. **Bench builds only**: compiled in only when `AR_DIAG` is defined, never in a release |
 | `POST /update` | Signed OTA firmware upload (see [Updating](#updating-an-installed-device)) |
 
@@ -436,6 +448,14 @@ second file part, or with a plain form field, is refused as a whole (**400**, no
 installed). An upload that stalls for 5 s, or takes more than 2 minutes, is refused
 with **408** and also changes nothing. Updating also needs a Web & API password; with
 none set, `/update` answers 403.
+
+While an upload is being received the panel is paused: the device reads the image
+inside its main loop, so the clock and the traffic stop moving for up to 2 minutes.
+When the firmware part starts, the panel draws one card, **UPDATING FIRMWARE**, so
+the pause does not look like a hang. The card is drawn once and not redrawn during
+the upload, because every flash write takes the memory bus away from the display
+(a redraw then would only make the screen shake). A refused upload takes the card
+down again and the panel carries on; a good one leaves it up until the restart.
 
 A good upload answers *OK, rebooting*, and the panel restarts on the new version. That
 version is **on probation** until it has proved it runs: the display has come up, the

@@ -274,3 +274,70 @@ TEST(upload_head_reports_what_the_preauth_needs) {
   CHECK_EQ(bare.origin.len, (size_t)0);
   CHECK_EQ(bare.fetchSite.len, (size_t)0);
 }
+
+// --- review R4-S1 -------------------------------------------------------------
+// The R3-S1 refusal tested for "multipart/" after skipping SP and HT. The core
+// skips every isspace() byte (String::trim), so "Content-Type: <SP><VT>multi
+// part/..." passed the gate and reached _parseForm: the round-3 freeze again,
+// without credentials. Two rules replace the blacklist. A body type off
+// /update must be one of the few the console and API send, compared after the
+// core's own trimming (a whitelist cannot miss a spelling it never heard of).
+// And the head must be framed the way both parsers agree on: the core reads a
+// line up to '\r' and then DISCARDS up to '\n', so a bare CR could hide a
+// whole header line from the gate that the core then reads.
+static std::string ctPost(const std::string& ct, const char* path = "/api/select") {
+  return std::string("POST ") + path + " HTTP/1.1\r\nHost: x\r\nContent-Type:" + ct +
+         "\r\nContent-Length: 0\r\n\r\n";
+}
+
+TEST(r4_whitespace_before_multipart_is_refused) {
+  // The reviewer's heads (scratch/sec-r4/gate/t.cpp): PASS on rc3.
+  for (const char* ws : {" \x0b", " \x0c", "\x0b", "\x0c", "\x0b\x0c ", " \n", "\r"}) {
+    for (const char* path : {"/api/select", "/save", "/nope"}) {
+      ReqGateResult r = run(ctPost(std::string(ws) + "multipart/form-data; boundary=B", path));
+      CHECK_EQ(r.verdict, RG_REJECT);
+    }
+  }
+}
+
+TEST(r4_a_bare_cr_cannot_hide_a_header_line) {
+  // The core reads "X-A: 1", discards "junk\n", then reads the Content-Type.
+  const std::string hidden =
+      "POST /save HTTP/1.1\r\nHost: x\r\nX-A: 1\rjunk\nContent-Type: multipart/form-data; "
+      "boundary=B\r\nContent-Length: 0\r\n\r\n";
+  CHECK_EQ(run(hidden).status, 400);
+  CHECK_EQ(run("POST /save HTTP/1.1\r\nHost: x\nX: 1\r\nContent-Length: 0\r\n\r\n").status, 400);
+  CHECK_EQ(run("GET / HTTP/1.1\r\nX: a\x01" "b\r\n\r\n").status, 400);   // any CTL but HT
+  CHECK_EQ(run("GET / HTTP/1.1\r\nX: a\x7f\r\n\r\n").status, 400);
+  CHECK_EQ(run(std::string("GET / HTTP/1.1\r\nX: a") + '\0' + "b\r\n\r\n").status, 400);
+  // HT and obs-text stay legal, as RFC 9110 has them.
+  CHECK_EQ(run("GET / HTTP/1.1\r\nX:\ta\tb\r\nY: caf\xe9\r\n\r\n").verdict, RG_PASS);
+}
+
+TEST(r4_body_types_are_a_whitelist) {
+  for (const char* ok : {" application/x-www-form-urlencoded", " application/json",
+                         " application/json; charset=utf-8", " text/plain;charset=UTF-8",
+                         " TEXT/PLAIN", "", " ", "\t", " application/x-www-form-urlencoded "}) {
+    ReqGateResult r = run(ctPost(ok));
+    CHECK_EQ(r.verdict, RG_PASS);
+  }
+  for (const char* no : {" image/png", " application/octet-stream", " multipart/form-data",
+                         " application/x-www-form-urlencodedx", " text/plainx",
+                         " application/jsonp", " text/html", " x", " ;", " message/http"}) {
+    ReqGateResult r = run(ctPost(no));
+    CHECK_EQ(r.verdict, RG_REJECT);
+    CHECK_EQ(r.status, 415);
+  }
+  // Every Content-Type counts: the core keeps a multipart one through a later
+  // unknown type, so one bad copy refuses the request.
+  const std::string two = "POST /save HTTP/1.1\r\nContent-Type: application/json\r\n"
+                          "Content-Type: image/png\r\nContent-Length: 0\r\n\r\n";
+  CHECK_EQ(run(two).status, 415);
+  // The core's trim is isspace(): SP, HT, LF, VT, FF, CR -- all of it, at both ends.
+  CHECK(reqBodyTypeAllowed("\x0b\x0c application/json \x0b", 21));
+  CHECK(!reqBodyTypeAllowed("\x0b multipart/form-data", 21));
+  CHECK(reqBodyTypeAllowed("", 0));
+  CHECK(!reqBodyTypeAllowed("text/plai", 9));
+  // Off-route only: a GET never has its body read, and /update has its own rules.
+  CHECK_EQ(run("GET / HTTP/1.1\r\nContent-Type: image/png\r\n\r\n").verdict, RG_PASS);
+}

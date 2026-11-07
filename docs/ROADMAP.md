@@ -62,9 +62,11 @@ down; none blocks the release.
   bounds what an *unauthenticated* client can cost, but the stock server is still
   underneath:
   - an authenticated `/update` still holds `loop()` while it uploads, so the
-    panel pauses for the length of the upload. It no longer goes through the
-    stock parser, though: the gate reads its body itself, and a stalled or
-    malformed upload ends within 5 s of its last byte and 2 minutes overall;
+    panel pauses for the length of the upload. It shows a one-time
+    *UPDATING FIRMWARE* card while it does, so the pause is not mistaken for a
+    hang. It no longer goes through the stock parser, though: the gate reads its
+    body itself, and a stalled or malformed upload ends within 5 s of its last
+    byte and 2 minutes overall;
   - a client that reads its response slowly is cut off after 1.5 s (10 s for
     `/screen.bmp`, which needs a password). It can still request again at once,
     so a client that never reads holds `loop()` for about 1.5 s per request and
@@ -93,9 +95,9 @@ down; none blocks the release.
   - `GET /api/config` shows the feeder URL (since R2-S5 without any
     `user:pass` in it), the SSID and the static addressing. Neither the home
     position (R2-S6) nor the traffic list (R3-S3) is served without a
-    password; `/api/state` and `/metrics` keep aggregate counts only, and
-    `/api/stalls` keeps the bounding box of each long loop pass's repaint,
-    a union over the whole screen that names no aircraft.
+    password; `/api/state`, `/metrics` and `/api/stalls` keep aggregate
+    counts only. `/api/stalls` leaves out its event list, whose flush
+    bounding boxes could place an aircraft on the scope (R4-S2).
   - The settings write limiter is one for the device, so a LAN client that
     changes a setting every 3 s keeps the owner's own passwordless saves at
     429, and a home move by anyone locks home moves for a minute (R3-S6,

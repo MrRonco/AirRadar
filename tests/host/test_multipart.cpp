@@ -323,3 +323,28 @@ TEST(mpd_close_and_refusal) {
   CHECK(strlen(mpDriveResultName(MPD_IDLE)) > 0);
   CHECK(strcmp(mpDriveResultName(MPD_OK), mpDriveResultName(MPD_TOTAL)) != 0);
 }
+
+// R4-C1 / mutant N9 ("s->m = 0" in place of the CR restart). On a delimiter
+// mismatch the mismatching byte itself may begin the real delimiter -- and
+// only a CR can, since the delimiter holds one CR, at its start. Data that
+// ENDS in CR right before the delimiter is the case: without the restart the
+// closing boundary is swallowed as data and a good upload is refused. The
+// mixed-payload test above never put a CR in that position. Look-alike tails
+// after the reviewer's scratch/code-r4/sim/r4_mp.cpp, at four splits.
+TEST(mp_a_cr_just_before_the_delimiter_restarts_the_match) {
+  const char* b = "XyZ9";
+  const char* tails[] = {"",        "\r",          "\r\r",          "\r\n",
+                         "\r\n-",   "\r\n--",      "\r\n--Xy",      "\r\n--XyZ",
+                         "\r\r\n--XyZ", "\r\n--XyZ8", "\r\n\r\n--Xy", "-\r"};
+  for (const char* t : tails) {
+    for (size_t split : {(size_t)1, (size_t)2, (size_t)3, (size_t)1000}) {
+      const std::string data = std::string("hello") + t;
+      MpScan s;
+      CHECK(mpInit(&s, b, strlen(b)));
+      Rec r;
+      CHECK_EQ(scanIn(s, filePart(data, b), split, r), MP_DONE);
+      CHECK(r.data == data);
+      CHECK_EQ(r.starts, 1);
+    }
+  }
+}

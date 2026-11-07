@@ -295,8 +295,17 @@ failures nobody would have seen until the day they mattered.
    `_parseForm` waits 5 s per read, and for ever on a body that opens with a
    good boundary and then says anything else, before any handler runs. The
    gate serves `POST /update` itself, with `logic/multipart` under a 5 s idle
-   and a 2 min total deadline, and refuses `multipart/*` with 415 everywhere
-   else. An authenticated upload still holds `loop()` while it lasts.
+   and a 2 min total deadline. An authenticated upload still holds `loop()`
+   while it lasts. **Everywhere else the body type is a whitelist** (R4-S1):
+   urlencoded, JSON, text/plain or none, compared after the core's OWN trim,
+   which is `isspace()` -- SP, HT, LF, VT, FF, CR -- not the SP/HT a header
+   parser usually skips. The R3-S1 blacklist tested for `multipart/` after
+   SP/HT, so `<SP><VT>multipart/...` passed it and froze the loop again. The
+   gate also refuses a bare CR or LF and any other control byte in the head:
+   the core reads a line up to `\r` and then discards up to `\n`, so a bare
+   CR hides a whole header line from one parser and not the other. **When a
+   check stands in front of another parser, mirror that parser's reading
+   exactly, or accept only what both read the same way.**
 35. **(v7.3) A provider can answer 200 with a valid image that is not a map.**
    By November 2026 CARTO's keyless raster tiles all returned the same
    2,513-byte "API KEY REQUIRED" PNG: HTTP 200, a well-formed 256x256 image

@@ -53,9 +53,10 @@ Mouse is touch. Clicking the range chevrons, the gear and the `?` all work.
 ./airradar-ui --shot out.bmp --imperial            # the other unit system
 ./airradar-ui --shot out.bmp --screen settings --scroll 170
 ./airradar-ui --shot out.bmp --screen map          # the base-map layer alone
+./airradar-ui --shot out.bmp --screen update       # OTA notice; checks it flushes once
 ./airradar-ui --shot out.bmp --map ground.rgb565   # a real ground instead
 ./airradar-ui --shot out.bmp --open-console        # no Web & API password
-make shots                                         # every scenario -> shots/
+make shots                                         # every scenario, plus the update check -> shots/
 ```
 
 The harness runs as a *configured* device: its fake state has a Web & API

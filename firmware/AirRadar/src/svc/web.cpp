@@ -35,6 +35,7 @@
 #include "../net/maptiles.h"
 #include "../net/fscache.h"
 #include "../ui/theme.h"
+#include "../ui/ui.h"
 #include "../hal/hal_display.h"
 #include "../logic/auth_throttle.h"
 #include "../logic/validate.h"
@@ -1549,6 +1550,10 @@ static bool uploadPartStart(uint32_t serial, bool isFile) {
     return false;
   }
   Serial.println("[web] OTA part start");
+  // R4-C2: from here the body is read inside loop() and the panel cannot
+  // repaint, so say so first. Drawn once and flushed before this returns;
+  // never refreshed during the upload (rules 22 and 23). uploadFinish hides it.
+  uiUpdateNotice(true);
   if (otaUploadPartStart(serial)) return true;
   s_upRefusal = otaUploadError();
   return false;
@@ -1582,8 +1587,8 @@ static int uploadCutShort(uint32_t serial, MpDriveResult res, const char* detail
   }
 }
 
-static int uploadFinish(uint32_t serial, MpDriveResult res, const char* detail, String* body,
-                        bool* reboot) {
+static int uploadVerdict(uint32_t serial, MpDriveResult res, const char* detail, String* body,
+                         bool* reboot) {
   if (res != MPD_OK) return uploadCutShort(serial, res, detail, body);
   const OtaReqResult r = otaUploadFinish(serial);
   if (!webUpdateShouldReboot(r != OTA_REQ_NONE, r == OTA_REQ_COMMITTED)) {
@@ -1597,6 +1602,15 @@ static int uploadFinish(uint32_t serial, MpDriveResult res, const char* detail, 
   *body = F("OK, rebooting");
   *reboot = true;
   return 200;
+}
+
+// Every upload that does not reboot takes the notice down again; the next
+// tick repaints what it covered. A no-op when no part began (change-cached).
+static int uploadFinish(uint32_t serial, MpDriveResult res, const char* detail, String* body,
+                        bool* reboot) {
+  const int code = uploadVerdict(serial, res, detail, body, reboot);
+  if (!*reboot) uiUpdateNotice(false);
+  return code;
 }
 
 static void uploadReboot() {
@@ -1632,7 +1646,7 @@ static void handleHeapWalk() {
 // Glitch hunt: which loop stage runs long, and what was in flight at the time.
 static void handleStalls() {
   if (!guard(WR_STALLS)) return;
-  server.send(200, "text/plain", stallReport());
+  server.send(200, "text/plain", stallReport(webPrivacyFor(passwordSet()).stallEvents));
 }
 
 static void handleNotFound() {

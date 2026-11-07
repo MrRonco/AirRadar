@@ -64,3 +64,9 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
 // "Basic <base64(user:pass)>" against the expected credentials, scheme
 // case-insensitive, compared in constant time over the encoded form.
 bool basicAuthMatches(const char* hdr, size_t len, const char* user, const char* pass);
+
+// R4-S1: may a body method off uploadPath carry this Content-Type value? Absent
+// or blank, application/x-www-form-urlencoded, application/json or text/plain
+// (any case, optionally with parameters), after trimming every isspace() byte
+// at both ends -- the trim the core applies before it tests for "multipart/".
+bool reqBodyTypeAllowed(const char* v, size_t len);

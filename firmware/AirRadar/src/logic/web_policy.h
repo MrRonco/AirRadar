@@ -55,11 +55,16 @@ bool webFetchAllowed(const char* site, const char* mode, const char* dest, bool 
 // target, no /api/select -- because the in-range set with its positions puts
 // home inside the receiver's range circle however the distances are
 // rounded. Aggregate counts (/api/state, /metrics) stay.
+//
+// R4-S2: the same holds for /api/stalls' event list. A long pass's flush
+// bounding box, when small, is a screen position relative to the scope's
+// centre. Without a password the report keeps its per-stage counts only.
 struct WebPrivacy {
   bool homeCoords;      // home lat/lon in JSON and in the console form
   bool exactDistance;   // false: dist_km rounded to whole kilometres
   bool bearing;         // nearest-aircraft bearing from home
   bool traffic;         // any per-aircraft data: list, nearest, selected (R3-S3)
+  bool stallEvents;     // /api/stalls per-event list and flush boxes (R4-S2)
 };
 WebPrivacy webPrivacyFor(bool passwordSet);
 double webDistanceShown(double km, const WebPrivacy& p);

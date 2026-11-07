@@ -31,12 +31,43 @@ static bool nameIs(const char* p, size_t len, const char* name) {
   return strlen(name) == len && !strncasecmp(p, name, len);
 }
 
-// A Content-Type value the stock parser would hand to _parseForm. The core
-// tests "multipart/" case-sensitively; this matches any case, the stricter
-// reading (review R3-S1).
-static bool isMultipart(const char* v, size_t len) {
-  static const char kMp[] = "multipart/";
-  return len >= sizeof(kMp) - 1 && !strncasecmp(v, kMp, sizeof(kMp) - 1);
+// The core's String::trim() set: isspace() in the C locale.
+static bool coreSpace(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+// R4-S1. A whitelist, not a test for "multipart/": the R3-S1 blacklist missed
+// the core's wider trim, and a whitelist cannot miss a spelling it has never
+// seen. These are the types the console and the API send; the core reads all
+// of them as a plain Content-Length body, which the gate has already bounded.
+bool reqBodyTypeAllowed(const char* v, size_t len) {
+  while (len && coreSpace(*v)) { v++; len--; }
+  while (len && coreSpace(v[len - 1])) len--;
+  if (!len) return true;                                // none, or blank
+  static const char* const kTypes[] = {"application/x-www-form-urlencoded",
+                                       "application/json", "text/plain"};
+  for (const char* t : kTypes) {
+    const size_t tl = strlen(t);
+    if (len >= tl && !strncasecmp(v, t, tl) &&
+        (len == tl || v[tl] == ';' || coreSpace(v[tl])))
+      return true;
+  }
+  return false;
+}
+
+// R4-S1. The core reads a header line up to '\r' and then discards up to
+// '\n', so a bare CR hides the rest of a line -- or a whole header -- from
+// one parser and not the other. Every CR must start a CRLF, every LF end one,
+// and no other control byte (HT aside) may appear (RFC 9112 2.2, 5.5).
+static bool headFramed(const char* p, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    const unsigned char c = (unsigned char)p[i];
+    if (c == '\r') {
+      if (i + 1 >= n || p[i + 1] != '\n') return false;
+      i++;
+    } else if ((c < 0x20 && c != '\t') || c == 0x7f) {
+      return false;                                     // bare LF, NUL, VT, FF, ...
+    }
+  }
+  return true;
 }
 
 // Host, Origin and the Sec-Fetch-* trio: the first copy is kept, and the
@@ -131,11 +162,13 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
     return late ? verdict(RG_REJECT, 408) : verdict(RG_WAIT, 0);
   }
 
+  if (!headFramed(peek, headLen)) return verdict(RG_REJECT, 400);
+
   // 3. Header lines: count, Content-Length, Transfer-Encoding, Authorization.
   ReqGateResult r = verdict(RG_PASS, 0);
   r.headLen = headLen;
   bool haveLen = false;
-  bool multipart = false;
+  bool badType = false;         // a Content-Type off the R4-S1 whitelist
   unsigned count = 0;
   unsigned repeats = 0;         // a second copy of a header the upload pre-auth reads
   unsigned types = 0;
@@ -163,8 +196,9 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
     } else if (nameIs(line, nameLen, "Transfer-Encoding")) {
       return verdict(RG_REJECT, 501);                 // WebServer cannot read chunked bodies
     } else if (nameIs(line, nameLen, "Content-Type")) {
-      // Any of them: with two, the core keeps the last, so none may be multipart.
-      if (isMultipart(val, valLen)) multipart = true;
+      // Every copy counts: the core keeps a multipart one through a later
+      // type it does not recognise.
+      if (!reqBodyTypeAllowed(val, valLen)) badType = true;
       if (!types++) type = {(size_t)(val - peek), valLen};
     } else if (nameIs(line, nameLen, "Authorization")) {
       if (r.authOff) repeats++;
@@ -195,10 +229,11 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
     r.boundary = {type.off + bOff, bLen};
     return r;
   }
-  // R3-S1: _parseForm runs before any handler or guard() and can wait 5 s per
-  // read, forever, on a body it does not understand. Only /update takes one,
-  // and that route's head is authenticated before its body is read.
-  if (multipart) return verdict(RG_REJECT, 415);
+  // R3-S1, R4-S1: _parseForm runs before any handler or guard() and can wait
+  // 5 s per read, forever, on a body it does not understand. Only /update
+  // takes multipart, and web_gate reads that one itself. Everything else
+  // must name a type on the whitelist, or none.
+  if (badType) return verdict(RG_REJECT, 415);
   if (r.contentLength > lim.bodyMax) return verdict(RG_REJECT, 413);
   if (avail >= headLen + r.contentLength) return r;
   return late ? verdict(RG_REJECT, 408) : verdict(RG_WAIT, 0);
