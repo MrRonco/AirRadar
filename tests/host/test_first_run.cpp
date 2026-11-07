@@ -86,6 +86,30 @@ TEST(fr_existing_password_step_is_left_out) {
   CHECK_EQ(n, 3);
 }
 
+// Review C-L1. The facts are re-read at every decision, and a password set
+// at step 3 removed its own step from the sequence: the feeder step read
+// "SETUP 3 OF 3" after "3 OF 4", and Back skipped the step just completed.
+// The run keeps the shape it started with; Wi-Fi and the location stay live.
+TEST(fr_the_sequence_keeps_its_shape_for_the_run) {
+  const FirstRunFacts start = facts(true, true, false);
+  const FirstRunFacts live = firstRunLive(start, facts(true, true, true));
+  int i = 0, n = 0;
+  CHECK(firstRunProgress(FR_FEEDER, live, &i, &n));
+  CHECK_EQ(i, 4);
+  CHECK_EQ(n, 4);
+  CHECK_EQ(firstRunNext(FR_FEEDER, FRE_BACK, live), FR_PASSWORD);
+  // and a run that started with a password stays three steps
+  const FirstRunFacts had = firstRunLive(facts(false, true, true), facts(true, true, true));
+  CHECK(firstRunProgress(FR_FEEDER, had, &i, &n));
+  CHECK_EQ(n, 3);
+  // Wi-Fi and the location are read live
+  const FirstRunFacts l2 = firstRunLive(kErased, facts(true, false, false));
+  CHECK(l2.wifiStored);
+  CHECK(!l2.locationSet);
+  CHECK(firstRunLive(kErased, facts(true, true, true)).locationSet);
+  CHECK(!firstRunLive(kErased, facts(true, true, true)).passwordSet);
+}
+
 // Belt and braces: even an optional step's success cannot end the run while
 // a required fact is missing; it goes to the step that supplies it.
 TEST(fr_done_needs_wifi_and_a_location) {

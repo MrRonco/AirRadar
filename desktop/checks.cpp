@@ -361,6 +361,14 @@ bool checkFirstRun() {
   coordsEnter("12.5", "-45.25");
   editorEnter("harness-web-pass");
   expect(onEditor("feeder") && g_set.panelPass == "harness-web-pass", "a valid password is stored");
+  // Review C-L1: the counter keeps its shape once the password exists
+  expect(captionIs("SETUP 4 OF 4"), "the feeder step still reads 4 OF 4");
+  keyboardClose(SCR_TEXTEDIT);
+  expect(onEditor("password") && captionIs("SETUP 3 OF 4"),
+         "and Back goes to the password step just completed");
+  editorEnter("");
+  expect(onEditor("feeder") && g_set.panelPass == "harness-web-pass",
+         "where a blank is a skip that keeps the new password");
   editorEnter("receiver.example:8080/data/aircraft.json");
   ticks(1);
   expect(g_screen == SCR_MAIN, "a valid feeder ends the run");

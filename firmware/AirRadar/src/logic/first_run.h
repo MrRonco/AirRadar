@@ -38,7 +38,8 @@ struct FirstRunFacts {
   bool wifiStored;    // an SSID is stored -- which happens only after a
                       //  connect to it succeeded (or a v6/v7 upgrade)
   bool locationSet;   // firstRunLocationSet(lat, lon)
-  bool passwordSet;   // a Web & API password exists
+  bool passwordSet;   // a Web & API password exists -- during a run, as it
+                      //  began (firstRunLive), so the sequence keeps its shape
 };
 
 // 0,0 is the shipped default (AR_DEFAULT_LAT/LON) and open sea in the Gulf
@@ -48,6 +49,12 @@ struct FirstRunFacts {
 // homeLocationSet() (logic/validate), which the web console uses too, and a
 // static_assert there fails the build if the default ever moves.
 bool firstRunLocationSet(double lat, double lon);
+
+// The facts a run decides on (review C-L1): Wi-Fi and the location as they
+// are now, the password as it was when the run began. Re-read live, a
+// password set at step 3 removed its own step: "SETUP 3 OF 4" was followed
+// by "3 OF 3", and Back skipped the step just completed.
+FirstRunFacts firstRunLive(const FirstRunFacts& atStart, const FirstRunFacts& now);
 
 // At boot: FR_WIFI with no stored network, else FR_LOCATION with no
 // location, else FR_OFF. An upgraded, configured device never sees it.

@@ -33,11 +33,15 @@ static lv_obj_t*    s_cap = nullptr;
 static bool         s_capOn = false;          // change cache (rule 8)
 static int          s_capIdx = 0, s_capCnt = 0;
 
-static FirstRunFacts frFacts() {
+static FirstRunFacts s_atStart = {false, false, false};   // review C-L1
+
+static FirstRunFacts frNow() {
   return {g_set.wifiSsid.length() > 0,
           firstRunLocationSet(g_set.homeLat, g_set.homeLon),
           g_set.panelPass.length() > 0};
 }
+// Wi-Fi and the location live; the sequence's shape as the run began.
+static FirstRunFacts frFacts() { return firstRunLive(s_atStart, frNow()); }
 
 bool uiLocationSet() { return firstRunLocationSet(g_set.homeLat, g_set.homeLon); }
 bool uiFirstRunActive() { return firstRunActive(s_step); }
@@ -151,7 +155,8 @@ void uiFirstRunEvent(FirstRunStep from, FirstRunEvent ev) {
 }
 
 void uiFirstRunBegin() {
-  s_step = firstRunStart(frFacts());
+  s_atStart = frNow();
+  s_step = firstRunStart(s_atStart);
   if (!firstRunActive(s_step)) return;
   Serial.printf("[firstrun] start at step %d\n", (int)s_step);
   showStep(true);

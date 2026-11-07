@@ -8,6 +8,10 @@
 // points cannot disagree on what a location is.
 bool firstRunLocationSet(double lat, double lon) { return homeLocationSet(lat, lon); }
 
+FirstRunFacts firstRunLive(const FirstRunFacts& atStart, const FirstRunFacts& now) {
+  return {now.wifiStored, now.locationSet, atStart.passwordSet};
+}
+
 bool firstRunActive(FirstRunStep s) { return s >= FR_WIFI && s <= FR_FEEDER; }
 bool firstRunOptional(FirstRunStep s) { return s == FR_PASSWORD || s == FR_FEEDER; }
 
