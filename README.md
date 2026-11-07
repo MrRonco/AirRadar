@@ -209,7 +209,10 @@ change cannot lock its own machine out. The touchscreen is never locked out.
 The request line is at most 1,024 bytes, the head at most 1,436 bytes (one TCP
 segment) with up to 32 headers, and a body at most 4 KB (except `/update`). Chunked
 encoding is not accepted, a `multipart/*` body only on `/update`, and a request has
-2 s to arrive. Anything else is refused with 400, 408, 413, 414, 415, 431 or 501. Responses are bounded the same way: a client
+2 s to arrive. `/update` takes only a `POST` with a `Content-Length` and a
+`multipart/form-data` boundary, and its body may pause at most 5 s and take at most
+2 minutes in all. Anything else is refused with 400, 405, 408, 411, 413, 414, 415, 431
+or 501. Responses are bounded the same way: a client
 that reads slowly or not at all gets 1.5 s to take the whole response, and is then
 cut off. `/screen.bmp` (1.15 MB) gets 10 s.
 
@@ -417,9 +420,11 @@ image. The plain `.bin` that `arduino-cli` builds is unsigned and is refused, an
 anything signed with another key or cut short in transit. A refused upload answers
 **500** with the reason (for example *image is not signed* or *signature does not match
 the release key*), and the device keeps running the version it had: no reboot, nothing
-changed. One request carries exactly one file: a request with a second file part is
-refused as a whole (**400**, nothing installed). Updating also needs a Web & API
-password; with none set, `/update` answers 403.
+changed. One request carries exactly one file and nothing else: a request with a
+second file part, or with a plain form field, is refused as a whole (**400**, nothing
+installed). An upload that stalls for 5 s, or takes more than 2 minutes, is refused
+with **408** and also changes nothing. Updating also needs a Web & API password; with
+none set, `/update` answers 403.
 
 A good upload answers *OK, rebooting*, and the panel restarts on the new version. That
 version is **on probation** until it has proved it runs: the display has come up, the

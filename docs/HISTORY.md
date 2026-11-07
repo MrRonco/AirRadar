@@ -517,8 +517,9 @@ and whether that means a key, is still open.
 **Accepted, or still open.** None of these blocks the release, and each is
 written down so it is a decision rather than a surprise:
 
-- An authenticated `/update` still streams through the loop, so the panel
-  stalls while it uploads.
+- An authenticated `/update` still holds the loop while it uploads, so the
+  panel pauses, but no longer through the stock parser: a stalled or malformed
+  upload ends within 5 s of its last byte and 2 minutes overall (R3-S7).
 - A client that stops reading a large response can hold a write for about
   10 s.
 - Four connections can fill the console's slots.

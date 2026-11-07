@@ -209,3 +209,68 @@ TEST(urlencoded_and_plain_bodies_still_pass) {
   CHECK_EQ(up.verdict, RG_PASS);
   CHECK(up.upload);
 }
+
+// --- review R3-S7 (and the /update half of R3-S1) -------------------------------
+// /update no longer goes through the stock parser at all: web_gate serves it
+// with logic/multipart under deadlines. So the gate is now the whole of the
+// head check for that route -- every decision the stock parser and authed()
+// used to make from the head has to be makeable from what the gate reports.
+static std::string upHead(const std::string& extra,
+                          const char* type = "multipart/form-data; boundary=zz",
+                          const char* method = "POST", bool length = true) {
+  return std::string(method) + " /update HTTP/1.1\r\nHost: airradar.local\r\n" +
+         (type ? std::string("Content-Type: ") + type + "\r\n" : std::string()) +
+         (length ? "Content-Length: 1700000\r\n" : "") + extra + "\r\n";
+}
+
+TEST(upload_head_rules) {
+  CHECK_EQ(run(upHead("")).verdict, RG_PASS);
+  // Only POST is served: PUT /update used to reach _parseForm unauthenticated.
+  for (const char* m : {"PUT", "PATCH", "DELETE"})
+    CHECK_EQ(run(upHead("", "multipart/form-data; boundary=zz", m)).status, 405);
+  CHECK_EQ(run(upHead("", "multipart/form-data; boundary=zz", "POST", false)).status, 411);
+  CHECK_EQ(run(upHead("", nullptr)).status, 415);
+  CHECK_EQ(run(upHead("", "application/octet-stream")).status, 415);
+  CHECK_EQ(run(upHead("", "multipart/mixed; boundary=zz")).status, 415);
+  CHECK_EQ(run(upHead("", "multipart/form-data")).status, 400);              // no boundary
+  CHECK_EQ(run(upHead("", "multipart/form-data; boundary=a\"b")).status, 400);  // bad bchar
+  const std::string tooLong = "multipart/form-data; boundary=" + std::string(71, 'b');
+  CHECK_EQ(run(upHead("", tooLong.c_str())).status, 400);                   // RFC 2046: 70
+  // Exactly one Content-Type, and one of each header the pre-auth reads: a
+  // repeat would let the gate and the check read different values.
+  CHECK_EQ(run(upHead("Content-Type: multipart/form-data; boundary=yy\r\n")).status, 400);
+  for (const char* h : {"Host: evil.example\r\n", "Origin: http://a\r\n",
+                        "Sec-Fetch-Site: same-origin\r\n", "Sec-Fetch-Mode: navigate\r\n",
+                        "Sec-Fetch-Dest: document\r\n", "Authorization: Basic eA==\r\n"}) {
+    std::string twice = upHead(std::string(h) + h);
+    if (std::string(h).rfind("Host", 0) == 0) twice = upHead(h);   // upHead already has one
+    CHECK_EQ(run(twice).status, 400);
+  }
+}
+
+TEST(upload_head_reports_what_the_preauth_needs) {
+  const std::string head = upHead(
+      "Origin: http://airradar.local\r\nSec-Fetch-Site: same-origin\r\n"
+      "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n"
+      "Authorization: Basic YWRtaW46cA==\r\n",
+      "multipart/form-data; boundary=\"----Wk 9\"");
+  ReqGateResult r = run(head);
+  CHECK_EQ(r.verdict, RG_PASS);
+  CHECK(r.upload);
+  auto at = [&](ReqSpan s) { return std::string(head.data() + s.off, s.len); };
+  CHECK(at(r.host) == "airradar.local");
+  CHECK(at(r.origin) == "http://airradar.local");
+  CHECK(at(r.fetchSite) == "same-origin");
+  CHECK(at(r.fetchMode) == "navigate");
+  CHECK(at(r.fetchDest) == "document");
+  CHECK(at(r.boundary) == "----Wk 9");
+  CHECK(std::string(head.data() + r.authOff, r.authLen) == "Basic YWRtaW46cA==");
+  CHECK_EQ(r.contentLength, (size_t)1700000);
+  // Absent headers are empty spans, which the pre-auth reads as "not sent".
+  ReqGateResult bare = run("POST /update HTTP/1.1\r\nContent-Type: multipart/form-data; "
+                           "boundary=zz\r\nContent-Length: 5\r\n\r\n");
+  CHECK_EQ(bare.verdict, RG_PASS);
+  CHECK_EQ(bare.host.len, (size_t)0);
+  CHECK_EQ(bare.origin.len, (size_t)0);
+  CHECK_EQ(bare.fetchSite.len, (size_t)0);
+}
