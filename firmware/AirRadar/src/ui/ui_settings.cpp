@@ -42,8 +42,9 @@ static void tabStyle(int i, bool on) {
 }
 
 // Change-cached (rule 8): the open tab writes nothing at all. A switch
-// invalidates two pages' rects and two tabs' label and bar, six areas,
-// against LV_INV_BUF_SIZE 64 (rule 20). No z-order calls (rule 19).
+// invalidates two pages' rects and two tabs' label and bar: six calls,
+// which LVGL joins into five areas (measured by --check tabs), against
+// LV_INV_BUF_SIZE 64 (rule 20). No z-order calls (rule 19).
 static void navShow(int i) {
   if (i == s_cur || i < 0 || i >= SET_TABS) return;
   if (s_cur >= 0) {

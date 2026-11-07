@@ -121,7 +121,7 @@ URL. After that nothing needs a computer — the whole settings tree lives behin
 <b>Radar</b> has location, favourites and range, then the class, altitude and watchlist filters;
 <b>Display</b> has labels, night mode, metric/imperial units and a time zone picked from a list
 rather than typed as a POSIX string, then the map layers; <b>Network</b> has Wi-Fi, static IP,
-feeder URL and Home Assistant, then <b>Web access</b>: the <b>Web &amp; API password</b> beside
+feeder URL and Home Assistant, then <b>Web access</b>: the <b>Web password</b> row (the Web &amp; API password) beside
 the address you type it at; <b>System</b> has reboot, then the version, name and source. Rows are
 44 px so a fingertip is the unit of design, not a cursor. The password was called a panel password
 for four versions and never locked the panel, which is the sort of thing only a stranger reading
