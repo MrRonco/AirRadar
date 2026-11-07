@@ -1263,6 +1263,27 @@ static void handleMetrics() {
   snprintf(l, sizeof(l), "airradar_msg_rate %.2f\n", (double)g_feedMsgRate); s += l;
   s += F("# TYPE airradar_feed_local gauge\n");
   snprintf(l, sizeof(l), "airradar_feed_local %d\n", g_feedIsLocal ? 1 : 0); s += l;
+  // Why things are missing, so a blank map or a quiet scope can be told apart
+  // from a fault without a serial cable. The reason labels are fixed tokens
+  // from the firmware, never upstream text, so they are safe to print as-is.
+  // A body that arrived but could not be used is not retried on the cloud
+  // (the cloud query carries the home position), so parse failures rising
+  // while feed_local stays 1 means "feed too large", not "feeder down".
+  s += F("# TYPE airradar_feed_parse_failures counter\n");
+  snprintf(l, sizeof(l), "airradar_feed_parse_failures %lu\n",
+           (unsigned long)feederParseFailures()); s += l;
+  s += F("# TYPE airradar_feed_last_parse_error gauge\n");
+  snprintf(l, sizeof(l), "airradar_feed_last_parse_error{reason=\"%s\"} 1\n",
+           feederLastParseError()); s += l;
+  s += F("# TYPE airradar_map_status gauge\n");
+  snprintf(l, sizeof(l), "airradar_map_status{reason=\"%s\"} 1\n",
+           mapStatusReason()); s += l;
+  s += F("# TYPE airradar_tracks_evicted counter\n");
+  snprintf(l, sizeof(l), "airradar_tracks_evicted %lu\n",
+           (unsigned long)tracksEvictedCount()); s += l;
+  s += F("# TYPE airradar_tracks_dropped counter\n");
+  snprintf(l, sizeof(l), "airradar_tracks_dropped %lu\n",
+           (unsigned long)tracksDroppedCount()); s += l;
   // Rule-2 telemetry. wifi_sleep must read 0; if it is ever 1 the modem-sleep
   // wake bursts are contending with the panel DMA and the screen will wiggle.
   // reconnects counts how often the link dropped and setSleep(false) had to be
