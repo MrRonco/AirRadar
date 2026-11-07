@@ -74,9 +74,10 @@ TEST(tile_url_rejects_bad_templates_and_off_grid_tiles) {
   CHECK(!tileUrlFormat(nullptr, sizeof(url), "h", "/{z}", 1, 0, 0));
 }
 
-// The owner's remap for Esri World Dark Gray Base, as configured:
+// Pinned to the provider (config.h's swap checklist names this test): the
+// owner's remap for Esri World Dark Gray Base, as configured:
 //   L' = clamp(12 + (68 - L) * 26 / 28)
-TEST(tile_tone_esri_values) {
+TEST(tile_tone_configured_is_esris_remap) {
   const TileTone t = {AR_TILE_TONE_BASE, AR_TILE_TONE_PIVOT, AR_TILE_TONE_NUM, AR_TILE_TONE_DEN};
   CHECK_EQ(t.base, 12);
   CHECK_EQ(t.pivot, 68);
@@ -135,15 +136,33 @@ TEST(swap565_luma_values) {
   CHECK_EQ((int)swap565Luma(0xF800), 38);
 }
 
-// The provider config.h names, at the deepest zoom maptiles' chooseZoom can
-// pick (12) and the largest tile numbers there, fits the device's buffer.
+// Whatever provider config.h names (provider-independent: reads config.h,
+// pins nothing): at the deepest zoom maptiles' chooseZoom can pick (12) and
+// the largest tile numbers there, its URL fits the device's buffer, is on
+// its host, and carries the zoom and both tile numbers.
 TEST(tile_url_configured_provider_fits_the_device_buffer) {
   char url[kTileUrlBytes];
   const int z = 12, last = (1 << z) - 1;
   CHECK(tileUrlFormat(url, sizeof(url), AR_TILE_HOST, AR_TILE_PATH, z, last, last));
-  CHECK(strncmp(url, "https://server.arcgisonline.com/", 32) == 0);
-  CHECK(strstr(url, "/tile/12/4095/4095") != nullptr);
+  const std::string prefix = std::string("https://") + AR_TILE_HOST + "/";
+  CHECK(strncmp(url, prefix.c_str(), prefix.size()) == 0);
+  const char* p = strstr(url, "4095");
+  CHECK(p != nullptr && strstr(p + 4, "4095") != nullptr);
+  CHECK(strstr(url, "12") != nullptr);
+  CHECK(AR_TILE_FORMAT == AR_TILE_FMT_JPEG || AR_TILE_FORMAT == AR_TILE_FMT_PNG);
+  // The tone is one the LUT can use: den 0 would silently be the identity.
+  CHECK(AR_TILE_TONE_DEN != 0);
+  // The no-data threshold is a luma (or above 255, which turns it off).
+  CHECK(AR_TILE_NODATA_LUMA > 0);
+}
+
+// Pinned to the provider (config.h's swap checklist names this test): Esri's
+// tiles, on its host, as baseline JPEG, z/y/x.
+TEST(tile_provider_is_esri_world_dark_gray_jpeg) {
+  CHECK_EQ(std::string(AR_TILE_HOST), std::string(kEsriHost));
+  CHECK_EQ(std::string(AR_TILE_PATH), std::string(kEsriPath));
   CHECK(AR_TILE_FORMAT == AR_TILE_FMT_JPEG);
+  CHECK_EQ(AR_MAP_RECIPE, 5);
 }
 
 // The panel credit is drawn in font_micro13, whose ranges are 0x20-0x7E plus

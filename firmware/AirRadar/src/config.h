@@ -181,7 +181,20 @@
 #define AR_TLS_BLOCK_FLOOR (20 * 1024)
 // ---- Base-map provider: everything that names one is in this block ----
 // Swapping provider is an edit here and an AR_MAP_RECIPE bump (rule 24);
-// logic/tile_provider documents the pieces. v7.3.0: Esri World Dark Gray
+// logic/tile_provider documents the pieces. The swap checklist:
+//   1. this block: host, path, format, both credits, tone, no-data luma;
+//   2. AR_MAP_RECIPE + 1, and AR_TILE_ATTRIB_LEGACY becomes the credit for
+//      every older recipe -- if that is now two providers, it needs the
+//      recipe (logic/map_sched MAPCR_LEGACY);
+//   3. re-measure AR_TILE_NODATA_LUMA on the new provider's stand-in tile;
+//   4. preview the tone with firmware/tools/tintpreview.py (reads this block);
+//   5. the pinned tests in tests/host/test_tile_provider.cpp:
+//      tile_provider_is_esri_world_dark_gray_jpeg,
+//      tile_tone_configured_is_esris_remap,
+//      tile_attribution_is_esris_copyright_text -- everything else there
+//      reads this block and should pass unchanged;
+//   6. desktop/fakemap.cpp's ground levels (tintpreview --stats);
+//   7. the credit in README.md (three places) and THIRD-PARTY-NOTICES.md. v7.3.0: Esri World Dark Gray
 // Base, keyless, because the keyless CARTO endpoint began serving one
 // "API KEY REQUIRED" tile for every z/x/y (B12). Like CARTO dark_nolabels
 // before it (F1), it is a base with no labels: the scope wants a GROUND,
