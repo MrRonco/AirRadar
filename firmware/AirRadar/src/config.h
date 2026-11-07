@@ -263,3 +263,8 @@
 // Feeder URL and MQTT URI. The feeder job snapshots into a 160-byte buffer
 // (net/feeder.cpp FEED_URL_MAX), so a longer URL was silently truncated.
 #define AR_URL_MAX          159
+// Panel banner shown while no Web & API password is set: above the disc
+// (whose top is SCOPE_CY - SCOPE_R = 28) and between the card columns.
+#define PW_BANNER_Y           4
+#define PW_BANNER_H          20
+#define PW_BANNER_PAD        10

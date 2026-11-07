@@ -13,8 +13,11 @@
 //   GET  /metrics      Prometheus text (aircraft counts, rates, heap, rssi)
 //   POST /update       OTA firmware upload (Update.h, app slot; reboots on OK)
 //
-// Security rules: validate every argument; never echo stored passwords;
-// /update requires auth if a panel password is set (STRONGLY recommended).
+// Security rules: validate every argument; never echo stored passwords.
+// Until a Web & API password is set (on the touchscreen only), /update,
+// /forget, /wifi, /net, /integrations and /api/probe answer 403, and so do the
+// POST /api/config fields that move the device or its login -- see
+// logic/web_policy.cpp. The panel shows a banner for as long as that lasts.
 #pragma once
 #include "../core/state.h"
 

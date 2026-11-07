@@ -9,7 +9,8 @@
 // so touching g_tracks / g_set / NVS here is legal per the threading contract.
 //
 // Security: HTTP Basic auth ("admin"/<panelPass>) guards EVERY handler when a
-// panel password is set. Stored passwords are never echoed into HTML or JSON.
+// panel password is set; without one, guard() refuses the dangerous routes
+// (logic/web_policy.cpp). Stored passwords are never echoed into HTML or JSON.
 #include <WiFi.h>
 #include <WiFiClient.h>
 #include <HTTPClient.h>
@@ -33,6 +34,7 @@
 #include "../ui/theme.h"
 #include "../hal/hal_display.h"
 #include "../logic/validate.h"
+#include "../logic/web_policy.h"
 
 static WebServer server(80);
 static bool s_serverUp = false;
@@ -113,6 +115,25 @@ static bool authed() {
   if (!g_set.panelPass.length()) return true;
   if (server.authenticate("admin", g_set.panelPass.c_str())) return true;
   server.requestAuthentication();
+  return false;
+}
+
+static bool passwordSet() { return g_set.panelPass.length() > 0; }
+
+// S1: with no Web & API password, the routes that change what the device runs,
+// where it connects or who can log in are refused outright -- before any side
+// effect -- and the panel shows a banner until a password is set there. The
+// policy itself is logic/web_policy.cpp so it can be tested on the host.
+static const char kNoPassMsg[] =
+    "Refused: no Web & API password is set, so this console cannot change "
+    "firmware, Wi-Fi, network, MQTT or the password. Set a password on the "
+    "panel (Settings > Web & API password), then retry.";
+
+static bool guard(WebRoute r) {
+  if (!authed()) return false;
+  if (webRoutePolicy(r, passwordSet()) == WEB_ALLOW) return true;
+  Serial.printf("[web] refused without a password: %s\n", server.uri().c_str());
+  server.send(403, "text/plain", kNoPassMsg);
   return false;
 }
 
@@ -548,7 +569,7 @@ static void htmlAppendFooter(String& h) {
 }
 
 static void handleRoot() {
-  if (!authed()) return;
+  if (!guard(WR_ROOT)) return;
   String pIp = g_set.netIp, pGw = g_set.netGw, pMk = g_set.netMask, pDn = g_set.netDns;
   if (!g_set.netStatic && WiFi.status() == WL_CONNECTED) {
     pIp = WiFi.localIP().toString();
@@ -579,7 +600,7 @@ static void handleRoot() {
 // check the STRING before trusting the conversion. The check itself lives in
 // logic/validate.cpp so /api/config cannot drift from it again (review C5).
 static void handleSave() {
-  if (!authed()) return;
+  if (!guard(WR_SAVE)) return;
   double lat = g_set.homeLat, lon = g_set.homeLon;
   bool locCh = false;
 
@@ -632,7 +653,7 @@ static void handleSave() {
 }
 
 static void handleWifi() {
-  if (!authed()) return;
+  if (!guard(WR_WIFI)) return;
   String s = server.arg("ssid");
   s.trim();
   if (!s.length()) {
@@ -656,7 +677,7 @@ static void handleWifi() {
 }
 
 static void handleNet() {
-  if (!authed()) return;
+  if (!guard(WR_NET)) return;
   if (server.arg("mode") != "static") {
     bool was = g_set.netStatic;
     g_set.netStatic = false;
@@ -689,7 +710,7 @@ static void handleNet() {
 }
 
 static void handleForget() {
-  if (!authed()) return;
+  if (!guard(WR_FORGET)) return;
   server.send(200, "text/plain", "Forgetting WiFi, rebooting...");
   g_prefs.remove("ssid");
   g_prefs.remove("pass");
@@ -698,7 +719,7 @@ static void handleForget() {
 }
 
 static void handleIntegrations() {
-  if (!authed()) return;
+  if (!guard(WR_INTEGRATIONS)) return;
   String uri = server.arg("mqtturi");
   uri.trim();
   const MqttUriAction mqAct = mqttUriDecide(g_set.mqttUri.c_str(), uri.c_str());
@@ -758,7 +779,7 @@ static void jsonFillFlight(JsonObject o, const Track& t) {
 }
 
 static void handleApiState() {
-  if (!authed()) return;
+  if (!guard(WR_API_STATE)) return;
   DynamicJsonDocument doc(kStateDocBytes);
   doc["version"] = AR_VERSION;
   doc["uptime_s"] = (uint32_t)(millis() / 1000UL);
@@ -807,7 +828,7 @@ static void handleApiState() {
 }
 
 static void handleApiConfigGet() {
-  if (!authed()) return;
+  if (!guard(WR_API_CONFIG_GET)) return;
   DynamicJsonDocument doc(kCfgDocBytes);
   doc["version"] = AR_VERSION;
   doc["ssid"] = g_set.wifiSsid;                  // pass intentionally omitted
@@ -958,7 +979,18 @@ static void apiCfgApply() {
 }
 
 static void handleApiConfigPost() {
-  if (!authed()) return;
+  if (!guard(WR_API_CONFIG_POST)) return;
+  // Field by field: the route stays open for the settings /save already
+  // exposes, but nothing that moves the device or its login (S1).
+  for (int i = 0; i < server.args(); i++) {
+    const String k = server.argName(i);
+    if (webFieldPolicy(k.c_str(), passwordSet()) != WEB_ALLOW) {
+      server.send(403, "application/json",
+                  String(F("{\"ok\":false,\"err\":\"")) + k +
+                  F(" needs a Web & API password; set one on the panel\"}"));
+      return;
+    }
+  }
   String err;
   if (!apiCfgValidate(err)) {
     Serial.printf("[web] /api/config rejected: %s\n", err.c_str());
@@ -995,7 +1027,7 @@ static void buildBmpHeader(uint8_t* h, uint32_t imgBytes) {
 }
 
 static void handleScreenBmp() {
-  if (!authed()) return;
+  if (!guard(WR_SCREEN)) return;
   const uint32_t imgBytes = (uint32_t)kBmpRowBytes * SCR_H;
   uint8_t hdr[kBmpHeaderBytes];
   buildBmpHeader(hdr, imgBytes);
@@ -1037,7 +1069,7 @@ static void handleScreenBmp() {
 // Runs in loop context (WebServer::handleClient is called from webLoop), so
 // touching g_selHex and the UI directly is within the threading contract.
 static void handleApiSelect() {
-  if (!authed()) return;
+  if (!guard(WR_API_SELECT)) return;
   String hex = server.arg("hex");
   hex.trim();
   hex.toLowerCase();
@@ -1059,7 +1091,7 @@ static void handleApiSelect() {
 }
 
 static void handleApiProbe() {
-  if (!authed()) return;
+  if (!guard(WR_API_PROBE)) return;
   String url = server.arg("url");
   url.trim();
   if (!url.startsWith("http://")) {
@@ -1087,7 +1119,7 @@ static void handleApiProbe() {
 }
 
 static void handleMetrics() {
-  if (!authed()) return;
+  if (!guard(WR_METRICS)) return;
   String s;
   s.reserve(896);
   char l[96];
@@ -1183,32 +1215,68 @@ static void handleMetrics() {
 // ============================================================
 //  /update — OTA firmware upload (Update.h, app slot)
 // ============================================================
+// Which request began the update. handleUpdateDone must only reboot for an
+// image committed in ITS OWN request: an empty-body POST used to reboot
+// unconditionally (Update.hasError() is false when nothing ever began), and a
+// stale "committed" left by an earlier request whose multipart tail failed to
+// parse must not be picked up by the next one.
+static bool      s_otaBegan = false, s_otaCommitted = false;
+static IPAddress s_otaPeer;
+static uint16_t  s_otaPeerPort = 0;
+
+static bool otaSameRequest() {
+  WiFiClient& c = server.client();
+  return c.remoteIP() == s_otaPeer && c.remotePort() == s_otaPeerPort;
+}
+
 static void handleUpdateUpload() {
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
-    if (!authed()) return;
+    s_otaBegan = s_otaCommitted = false;
+    s_otaPeer = server.client().remoteIP();
+    s_otaPeerPort = server.client().remotePort();
+    // The refusal is sent from INSIDE the multipart parse, then the socket is
+    // closed so the parser stops reading: otherwise an unauthorised client
+    // still streams megabytes through loop() before anyone says no.
+    if (!guard(WR_UPDATE)) { server.client().stop(); return; }
     Serial.printf("[web] OTA start: %s\n", up.filename.c_str());
-    if (!Update.begin(UPDATE_SIZE_UNKNOWN))
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
       Serial.printf("[web] OTA begin failed: %s\n", Update.errorString());
+      return;
+    }
+    s_otaBegan = true;
+  } else if (!s_otaBegan || !otaSameRequest()) {
+    return;                       // nothing began in this request: write nothing
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (Update.write(up.buf, up.currentSize) != up.currentSize)
       Serial.printf("[web] OTA write failed: %s\n", Update.errorString());
   } else if (up.status == UPLOAD_FILE_END) {
-    if (Update.end(true))
+    s_otaCommitted = Update.end(true);
+    if (s_otaCommitted)
       Serial.printf("[web] OTA done: %u bytes\n", (unsigned)up.totalSize);
     else
       Serial.printf("[web] OTA end failed: %s\n", Update.errorString());
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     Update.abort();
+    s_otaBegan = false;
     Serial.println("[web] OTA aborted by client");
   }
 }
 
 static void handleUpdateDone() {
-  if (!authed()) return;
-  if (Update.hasError()) {
-    server.send(500, "text/plain",
-                String(F("Update failed: ")) + Update.errorString());
+  if (!guard(WR_UPDATE)) return;
+  const bool mine = otaSameRequest();
+  const bool reboot = mine && webUpdateShouldReboot(s_otaBegan, s_otaCommitted);
+  const bool began = mine && s_otaBegan;
+  s_otaBegan = s_otaCommitted = false;
+  if (!reboot) {
+    if (!began) {
+      server.send(400, "text/plain", "No firmware received - nothing was changed.");
+    } else {
+      server.send(500, "text/plain",
+                  String(F("Update failed, still running " AR_VERSION ": ")) +
+                  Update.errorString());
+    }
     return;
   }
   server.send(200, "text/plain", "OK, rebooting");
@@ -1223,7 +1291,7 @@ static void handleUpdateDone() {
 // Leak hunt: GET /api/heapwalk?a=1 takes the baseline, ?b=1 takes the second
 // snapshot, and no argument returns the diff with block contents.
 static void handleHeapWalk() {
-  if (!authed()) return;
+  if (!guard(WR_HEAPWALK)) return;
   if (server.hasArg("a")) {
     bool ok = heapWalkSnapshotA();
     server.send(200, "text/plain", ok ? "snapshot A taken\n" : "alloc failed\n");
@@ -1240,12 +1308,12 @@ static void handleHeapWalk() {
 
 // Glitch hunt: which loop stage runs long, and what was in flight at the time.
 static void handleStalls() {
-  if (!authed()) return;
+  if (!guard(WR_STALLS)) return;
   server.send(200, "text/plain", stallReport());
 }
 
 static void handleNotFound() {
-  if (!authed()) return;
+  if (!guard(WR_NOT_FOUND)) return;
   server.send(404, "text/plain", "Not found");
 }
 
@@ -1277,8 +1345,9 @@ void webBegin() {
   s_serverUp = true;
   Serial.printf("[web] up at http://%s/ (http://%s.local/)\n",
                 WiFi.localIP().toString().c_str(), AR_MDNS_NAME);
-  if (!g_set.panelPass.length())
-    Serial.println("[web] WARNING: no panel password set - web config + OTA unprotected");
+  if (!passwordSet())
+    Serial.println("[web] no Web & API password: firmware, Wi-Fi, network and MQTT "
+                   "changes are refused until one is set on the panel");
 }
 
 void webLoop() {
