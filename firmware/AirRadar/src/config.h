@@ -194,7 +194,11 @@
 #define AR_TILE_FMT_PNG   0   // validated by logic/png_check, drawn by LovyanGFX
 #define AR_TILE_FMT_JPEG  1   // validated by logic/jpeg_check, decoded by logic/tile_decode
 #define AR_TILE_FORMAT AR_TILE_FMT_JPEG
-#define AR_TILE_ATTRIB "(C) OSM - CARTO"
+// The credit Esri's terms require wherever its tiles are shown. The panel
+// copy is 7-bit ASCII: font_micro13 has no copyright sign, so "(c)". The web
+// console uses the HTML one.
+#define AR_TILE_ATTRIB      "Esri, HERE, Garmin, (c) OpenStreetMap contributors"
+#define AR_TILE_ATTRIB_HTML "Esri, HERE, Garmin, &copy; OpenStreetMap contributors"
 // Provider tone remap (logic/tile_provider), applied to each pixel's luma
 // before the tint: L' = clamp(BASE + (PIVOT - L) * NUM / DEN), C integer
 // arithmetic. The identity is 0, 0, -1, 1. For Esri World Dark Gray Base it

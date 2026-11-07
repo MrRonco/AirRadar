@@ -500,7 +500,7 @@ feeder that answers but sends something the panel cannot read is reported on
 | [airplanes.live](https://airplanes.live) | Aircraft — fallback when the feeder is unreachable | 8 s |
 | [adsbdb](https://www.adsbdb.com) | Airline name, origin → destination | Lazy, cached to flash |
 | [Open-Meteo](https://open-meteo.com) | Local conditions and wind | ~15 min |
-| [CARTO](https://carto.com/basemaps) | Dark base map tiles — **currently unavailable** (below) | Once per {lat, lon, range} |
+| [Esri World Dark Gray Base](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer) | Dark base map tiles, keyless. Credit: Esri, HERE, Garmin, © OpenStreetMap contributors — shown on the panel under the scope and in the web console footer | Once per {lat, lon, range}, cached to flash |
 | [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) | Airline logos — *optional layer, no licence granted*; fetched from a pinned commit | On demand, cached to flash |
 | open-notify | ISS overhead | 15 s |
 
@@ -784,8 +784,9 @@ See [`docs/HISTORY.md`](docs/HISTORY.md) for the whole arc, wrong turns included
 
 Aircraft data from your own receiver and [airplanes.live](https://airplanes.live).
 Routes from [adsbdb](https://www.adsbdb.com). Weather from
-[Open-Meteo](https://open-meteo.com). Base map © [CARTO](https://carto.com/basemaps),
-map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
+[Open-Meteo](https://open-meteo.com). Base map: Esri, HERE, Garmin, ©
+[OpenStreetMap](https://www.openstreetmap.org/copyright) contributors
+([World Dark Gray Base](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer)).
 Airline logos are an optional layer fetched at runtime from
 [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) by
 [theqkash](https://github.com/theqkash), which aggregates from
@@ -816,7 +817,7 @@ worth knowing about:
   Apache-2.0 Espressif components. All are GPL-3-compatible; note that Apache-2.0 is
   compatible with GPL **v3 only**, which is why this is v3-or-later and not v2.
 
-Map imagery the firmware draws is © [CARTO](https://carto.com/attributions), data ©
-[OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. That attribution
-travels with any redistribution. The images in `docs/img/` use the desktop harness's
-synthetic ground, not CARTO tiles.
+Map imagery the firmware draws is Esri World Dark Gray Base: Esri, HERE, Garmin, ©
+[OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. The panel and the
+web console both show that credit, and it travels with any redistribution. The images in
+`docs/img/` use the desktop harness's synthetic ground, not Esri tiles.

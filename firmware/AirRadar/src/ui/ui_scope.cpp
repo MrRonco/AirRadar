@@ -171,7 +171,7 @@ static Blip s_blips[AR_MAX_TRACKS];
 
 static lv_obj_t* s_clip         = nullptr;   // circular clip container
 static lv_obj_t* s_mapImg       = nullptr;
-static lv_obj_t* s_attrib       = nullptr;   // CARTO/OSM credit, map layer only
+static lv_obj_t* s_attrib       = nullptr;   // tile provider credit, map layer only
 static bool      s_issRaisePending = false;  // z-order fix deferred out of blipBuild
 // B10. Blips are created LAZILY, so every newly seen aircraft lands above the
 // range numerals and can sit on one -- the selection ring bisecting "250" was
@@ -634,14 +634,17 @@ void scopeBuild(lv_obj_t* parent) {
 
   // B5. AR_TILE_ATTRIB has existed in config.h since the map landed and a
   // full-source grep found only its own definition -- it was never drawn.
-  // CARTO's free basemap terms ask for visible attribution and this project
-  // ships a public one-click installer, so that is a licence problem rather
-  // than a design one.
+  // The tile provider's terms ask for visible attribution (Esri's since
+  // v7.3.0, CARTO's before) and this project ships a public one-click
+  // installer, so that is a licence problem rather than a design one.
   //
   // It goes in the gutter below the disc, which measured empty on all thirteen
   // captures: the disc bottom is SCOPE_Y0 + SCOPE_D and the cards either side
-  // stop short of the centre. One static label, no per-frame cost, and the
-  // string is already 7-bit ASCII so no font work.
+  // stop short of the centre. Measured in the harness for the 50-character
+  // Esri credit: text x 202-596, rows 460-470; the cards end at 173 and
+  // start at 626, and the bezel ends at row 451. One static label, no
+  // per-frame cost, change-cached visibility, and 7-bit ASCII ("(c)", not a
+  // copyright sign font_micro13 does not have) so no font work.
   s_attrib = makeMicroLabel(parent, AR_TILE_ATTRIB, C_MUTE);
   lv_obj_set_style_text_opa(s_attrib, ATTRIB_OPA, 0);
   lv_obj_align(s_attrib, LV_ALIGN_TOP_MID, 0,

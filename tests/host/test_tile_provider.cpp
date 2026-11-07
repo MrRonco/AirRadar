@@ -139,3 +139,14 @@ TEST(tile_url_configured_provider_fits_the_device_buffer) {
   CHECK(strstr(url, "/tile/12/4095/4095") != nullptr);
   CHECK(AR_TILE_FORMAT == AR_TILE_FMT_JPEG);
 }
+
+// The panel credit is drawn in font_micro13, whose ranges are 0x20-0x7E plus
+// a few extras -- no copyright sign. Anything else renders as a tofu box.
+// The words are Esri's required credit for World Dark Gray Base.
+TEST(tile_attribution_is_panel_safe_and_complete) {
+  const char* a = AR_TILE_ATTRIB;
+  CHECK_EQ(a, "Esri, HERE, Garmin, (c) OpenStreetMap contributors");
+  for (const char* p = a; *p; p++) CHECK(*p >= 0x20 && *p <= 0x7E);
+  CHECK_EQ((const char*)AR_TILE_ATTRIB_HTML,
+           "Esri, HERE, Garmin, &copy; OpenStreetMap contributors");
+}
