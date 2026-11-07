@@ -193,7 +193,7 @@ static bool passwordSet() { return g_set.panelPass.length() > 0; }
 static const char kNoPassMsg[] =
     "Refused: no Web & API password is set, so this console cannot change "
     "firmware, Wi-Fi, network, MQTT or the password. Set a password on the "
-    "panel (Settings > Web & API password), then retry.";
+    "panel (Settings > Network > Web password), then retry.";
 
 // S13: every guarded response -- 401 and 403 included, since they are sent
 // from in here -- carries the framing, sniffing and referrer headers.
@@ -204,13 +204,13 @@ static void sendSecurityHeaders() {
 
 static const char kNoPassScreenMsg[] =
     "Refused: the panel mirror shows the map around your home, so it needs a "
-    "Web & API password. Set one on the panel (Settings > Web & API password).";
+    "Web & API password. Set one on the panel (Settings > Network > Web password).";
 
 // R3-S3: what /api/state and the console say in place of the traffic list.
 static const char kTrafficHiddenMsg[] =
     "Traffic is hidden until a Web & API password is set: the list of aircraft "
     "in range shows where this radar is. Set one on the panel (Settings > "
-    "Web & API password).";
+    "Network > Web password).";
 
 static bool guard(WebRoute r) {
   sendSecurityHeaders();
