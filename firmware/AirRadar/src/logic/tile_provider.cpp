@@ -70,3 +70,21 @@ uint8_t swap565Luma(uint16_t px) {
   const int b8 = (c & 0x1F) << 3;
   return (uint8_t)((r8 * 77 + g8 * 150 + b8 * 29) >> 8);
 }
+
+TileBody tileBodySniff(const uint8_t* body, size_t len) {
+  static const uint8_t kPng[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+  if (!body) return TILEB_OTHER;
+  if (len >= 3 && body[0] == 0xFF && body[1] == 0xD8 && body[2] == 0xFF) return TILEB_JPEG;
+  if (len >= sizeof(kPng) && memcmp(body, kPng, sizeof(kPng)) == 0) return TILEB_PNG;
+  return TILEB_OTHER;
+}
+
+const char* tileBodyName(TileBody b) {
+  switch (b) {
+    case TILEB_JPEG:  return "jpeg";
+    case TILEB_PNG:   return "png";
+    case TILEB_OTHER: return "other";
+  }
+  return "?";
+}
+

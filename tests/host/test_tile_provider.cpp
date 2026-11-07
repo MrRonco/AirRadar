@@ -3,8 +3,13 @@
 // expected value below is worked out by hand in the comment beside it, not
 // read back from the code (rule 27).
 #include <string.h>
+#include <vector>
 #include "minitest.h"
 #include "config.h"
+#include "jpeg_builder.h"
+#include "logic/crc32.h"
+#include "logic/png_check.h"
+#include "logic/tile_decode.h"
 #include "logic/tile_provider.h"
 
 namespace {
@@ -150,3 +155,77 @@ TEST(tile_attribution_is_panel_safe_and_complete) {
   CHECK_EQ((const char*)AR_TILE_ATTRIB_HTML,
            "Esri, HERE, Garmin, &copy; OpenStreetMap contributors");
 }
+
+// C-L7: Esri's layer metadata says its tile format is MIXED. Every tile seen
+// so far was JPEG, but the body, not the configuration, says which decoder a
+// tile needs: maptiles sniffs each one, and a PNG goes through png_check and
+// the PNG decoder instead of failing jpeg_check and with it the whole mosaic.
+namespace {
+using Bytes = std::vector<uint8_t>;
+void put32(Bytes& b, uint32_t v) {
+  for (int s = 24; s >= 0; s -= 8) b.push_back((uint8_t)(v >> s));
+}
+void pngChunk(Bytes& b, const char* type, const Bytes& data) {
+  put32(b, (uint32_t)data.size());
+  Bytes td(type, type + 4);
+  td.insert(td.end(), data.begin(), data.end());
+  b.insert(b.end(), td.begin(), td.end());
+  put32(b, crc32Update(0, td.data(), td.size()));
+}
+// A 256x256 RGB8 PNG's structure (png_check never inflates the IDAT).
+Bytes pngTile(uint32_t w = 256, uint32_t h = 256) {
+  Bytes b = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}, hdr;
+  put32(hdr, w);
+  put32(hdr, h);
+  hdr.insert(hdr.end(), {8, 2, 0, 0, 0});
+  pngChunk(b, "IHDR", hdr);
+  pngChunk(b, "IDAT", Bytes{0x78, 0x9c, 0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01});
+  pngChunk(b, "IEND", Bytes{});
+  return b;
+}
+}  // namespace
+
+TEST(tile_body_sniff_names_the_decoder) {
+  const Bytes jpg = jpegb::jpegBuild(jpegb::JpegSpec());
+  const Bytes png = pngTile();
+  CHECK_EQ((int)tileBodySniff(jpg.data(), jpg.size()), (int)TILEB_JPEG);
+  CHECK_EQ((int)tileBodySniff(png.data(), png.size()), (int)TILEB_PNG);
+  // Each goes on to its own validator, which accepts it...
+  CHECK_EQ((int)jpegCheck(jpg.data(), jpg.size(), 256, 256, 80 * 1024, nullptr), (int)JPG_OK);
+  CHECK_EQ((int)pngCheck(png.data(), png.size(), 256, 256, nullptr), (int)PNG_OK);
+  // ...and the other one would have refused it: a PNG through the JPEG path
+  // is the bad-soi that used to fail the mosaic.
+  CHECK_EQ((int)jpegCheck(png.data(), png.size(), 256, 256, 80 * 1024, nullptr), (int)JPG_BAD_SOI);
+  CHECK(pngCheck(jpg.data(), jpg.size(), 256, 256, nullptr) != PNG_OK);
+  // A PNG with the right magic is still png_check's to judge.
+  const Bytes big = pngTile(257, 256);
+  CHECK_EQ((int)tileBodySniff(big.data(), big.size()), (int)TILEB_PNG);
+  CHECK(pngCheck(big.data(), big.size(), 256, 256, nullptr) != PNG_OK);
+}
+
+TEST(tile_body_sniff_wants_the_whole_signature) {
+  const uint8_t png[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+  const uint8_t jpg[3] = {0xFF, 0xD8, 0xFF};
+  CHECK_EQ((int)tileBodySniff(png, 8), (int)TILEB_PNG);
+  CHECK_EQ((int)tileBodySniff(png, 7), (int)TILEB_OTHER);
+  CHECK_EQ((int)tileBodySniff(jpg, 3), (int)TILEB_JPEG);
+  CHECK_EQ((int)tileBodySniff(jpg, 2), (int)TILEB_OTHER);
+  CHECK_EQ((int)tileBodySniff(nullptr, 8), (int)TILEB_OTHER);
+  CHECK_EQ((int)tileBodySniff(png, 0), (int)TILEB_OTHER);
+  // Every byte of the PNG signature counts (it exists to catch mangling).
+  for (int i = 0; i < 8; i++) {
+    uint8_t m[8];
+    memcpy(m, png, 8);
+    m[i] ^= 0x20;
+    CHECK_EQ((int)tileBodySniff(m, 8), (int)TILEB_OTHER);
+  }
+  const uint8_t html[] = "<html><body>Service unavailable</body></html>";
+  const uint8_t gif[] = "GIF89a";
+  CHECK_EQ((int)tileBodySniff(html, sizeof(html) - 1), (int)TILEB_OTHER);
+  CHECK_EQ((int)tileBodySniff(gif, sizeof(gif) - 1), (int)TILEB_OTHER);
+  CHECK(strcmp(tileBodyName(TILEB_JPEG), "jpeg") == 0);
+  CHECK(strcmp(tileBodyName(TILEB_PNG), "png") == 0);
+  CHECK(strcmp(tileBodyName(TILEB_OTHER), "other") == 0);
+  CHECK(strcmp(tileBodyName((TileBody)9), "?") == 0);
+}
+

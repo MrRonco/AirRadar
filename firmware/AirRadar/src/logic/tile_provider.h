@@ -7,7 +7,9 @@
 //   - where a tile is: AR_TILE_HOST + AR_TILE_PATH, a template with {z} {x}
 //     {y} (Esri's REST path is z/y/x, CARTO's was z/x/y -- the template, not
 //     the code, knows the order);
-//   - what a tile is: AR_TILE_FORMAT, PNG or baseline JPEG;
+//   - what a tile is: AR_TILE_FORMAT, PNG or baseline JPEG -- what the
+//     provider is expected to serve. Each body is still sniffed
+//     (tileBodySniff): Esri's metadata says MIXED, so a tile may be either;
 //   - how its tones map onto the scope's ground: AR_TILE_TONE_*, applied to
 //     each pixel's luma BEFORE the tint, lens and bezel, which stay the same
 //     for every provider.
@@ -41,3 +43,13 @@ void tileToneLut(const TileTone& t, uint8_t lut[256]);
 // (77 R + 150 G + 29 B) >> 8. tile_guard measures tiles with it too, so a
 // threshold means the same thing in both places.
 uint8_t swap565Luma(uint16_t px);
+
+// Which decoder a tile body needs, from its first bytes alone: a JPEG starts
+// with SOI and a marker (FF D8 FF), a PNG with its whole 8-byte signature.
+// Anything else -- an HTML error page, a GIF, a truncated body -- is OTHER,
+// which no decoder sees. A sniff names the path only; the path's validator
+// (jpeg_check or png_check) still judges the body.
+enum TileBody : uint8_t { TILEB_JPEG, TILEB_PNG, TILEB_OTHER };
+TileBody tileBodySniff(const uint8_t* body, size_t len);
+const char* tileBodyName(TileBody b);
+

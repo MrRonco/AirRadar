@@ -374,29 +374,52 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y, size_t
     return false;
   }
   outLen = total;
-  if (kTileJpeg) return true;
+  return true;                          // validated by decodeTileToMosaic's path
+}
+
+// The PNG path: png_check, then LovyanGFX's decoder into the sprite, then a
+// row copy into the slot. The sprite is made on the first PNG tile unless
+// the provider is configured as PNG (then buildMosaic made it up front).
+static bool decodePngToSlot(LGFX_Sprite& spr, size_t len, uint16_t* slot, int gx, int gy) {
   // Before drawPng, always: lgfx_pngle's 32-bit stride wraps on a crafted
   // IHDR and reads far past its scanline buffer (security review S2). The
   // tile is a TILE_PX square; anything else is not a tile.
-  const PngCheck pc = pngCheck(s_tileBuf, total, TILE_PX, TILE_PX, nullptr);
+  const PngCheck pc = pngCheck(s_tileBuf, len, TILE_PX, TILE_PX, nullptr);
   if (pc != PNG_OK) {
-    Serial.printf("[map] tile %d/%d/%d rejected: %s (%u B)\n",
-                  z, x, y, pngCheckName(pc), (unsigned)total);
-    outLen = 0;
+    Serial.printf("[map] PNG tile (grid %d,%d) rejected: %s (%u B)\n", gx, gy,
+                  pngCheckName(pc), (unsigned)len);
     return false;
+  }
+  if (!spr.getBuffer() && !spr.createSprite(TILE_PX, TILE_PX)) {
+    Serial.println("[map] tile sprite alloc failed");
+    return false;
+  }
+  spr.fillScreen(0);
+  if (!spr.drawPng(s_tileBuf, (uint32_t)len, 0, 0)) {
+    Serial.printf("[map] PNG decode failed (grid %d,%d)\n", gx, gy);
+    return false;
+  }
+  const uint16_t* src = (const uint16_t*)spr.getBuffer();
+  if (!src) return false;
+  for (int row = 0; row < TILE_PX; row++) {
+    memcpy(&slot[(size_t)row * MOSAIC_W], &src[(size_t)row * TILE_PX], (size_t)TILE_PX * 2);
   }
   return true;
 }
 
-// Decode s_tileBuf into the reusable sprite, then blit into the mosaic at
-// grid slot (gx,gy). Sprite raw buffer is swap565 — handled at tint time.
+// Decode s_tileBuf into the mosaic at grid slot (gx,gy), by what the body
+// IS, not what the provider is configured as: Esri's metadata says MIXED
+// (code review C-L7), and one PNG among JPEGs used to fail jpeg_check's
+// bad-soi and with it the whole mosaic. Both paths leave swap565 in the
+// slot, which the resampler reads either way.
 // stats: measured in the slot (logic/tile_guard) -- flat is open water, which
 // the identical-tile rule must not mistake for a placeholder (R2-C3), and a
 // bright tile is the provider's no-data stand-in.
 static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t len, int gx, int gy,
                                TileStats& stats) {
   uint16_t* slot = &s_mosaic[(size_t)gy * TILE_PX * MOSAIC_W + (size_t)gx * TILE_PX];
-  if (kTileJpeg) {
+  const TileBody kind = tileBodySniff(s_tileBuf, len);
+  if (kind == TILEB_JPEG) {
     // Straight into the slot: no sprite, and every output rectangle is
     // bounds-checked against the tile (logic/tile_decode).
     JpegCheck chk = JPG_OK;
@@ -409,18 +432,13 @@ static bool decodeTileToMosaic(LGFX_Sprite& spr, size_t len, int gx, int gy,
                     tileDecodeName(r), jpegCheckName(chk), jdr, (unsigned)len);
       return false;
     }
-    stats = tileSlotStats(slot, MOSAIC_W, TILE_PX);
-    return true;
-  }
-  spr.fillScreen(0);
-  if (!spr.drawPng(s_tileBuf, (uint32_t)len, 0, 0)) {
-    Serial.printf("[map] PNG decode failed (grid %d,%d)\n", gx, gy);
+  } else if (kind == TILEB_PNG) {
+    if (!decodePngToSlot(spr, len, slot, gx, gy)) return false;
+  } else {
+    Serial.printf("[map] tile (grid %d,%d) is neither JPEG nor PNG: %02x %02x %02x %02x (%u B)\n",
+                  gx, gy, len > 0 ? s_tileBuf[0] : 0, len > 1 ? s_tileBuf[1] : 0,
+                  len > 2 ? s_tileBuf[2] : 0, len > 3 ? s_tileBuf[3] : 0, (unsigned)len);
     return false;
-  }
-  const uint16_t* src = (const uint16_t*)spr.getBuffer();
-  if (!src) return false;
-  for (int row = 0; row < TILE_PX; row++) {
-    memcpy(&slot[(size_t)row * MOSAIC_W], &src[(size_t)row * TILE_PX], (size_t)TILE_PX * 2);
   }
   stats = tileSlotStats(slot, MOSAIC_W, TILE_PX);
   return true;
@@ -460,9 +478,9 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
 
   memset(s_mosaic, 0, MOSAIC_BUF_BYTES);
 
-  LGFX_Sprite spr(nullptr);             // the PNG path's decode target only
-  spr.setColorDepth(16);
-  spr.setPsram(true);
+  LGFX_Sprite spr(nullptr);             // the PNG path's decode target only:
+  spr.setColorDepth(16);                // made here for a PNG provider, else
+  spr.setPsram(true);                   // on the first PNG tile, if one comes
   if (!kTileJpeg && !spr.createSprite(TILE_PX, TILE_PX)) {
     Serial.println("[map] tile sprite alloc failed");
     why = MAPR_NO_MEMORY;
@@ -502,7 +520,7 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
       }
     }
   }
-  if (!kTileJpeg) spr.deleteSprite();
+  if (spr.getBuffer()) spr.deleteSprite();
   const TileGuard verdict = mosaicGuardVerdict(guard);
   if (verdict == TILEG_PLACEHOLDER || verdict == TILEG_IDENTICAL) {
     // Never stitched, never cached (no FATFS write, rule 22), and a failure
@@ -603,8 +621,9 @@ static bool mapFetchBody() {
   s_mosaic = (uint16_t*)heap_caps_malloc(MOSAIC_BUF_BYTES, MALLOC_CAP_SPIRAM);
   // PSRAM, not internal: 4 KB of internal heap held across a TLS session is
   // exactly what tlsGateOpen() exists to protect (rule 11).
-  s_jpegPool = kTileJpeg ? heap_caps_malloc(kTileJpegPoolBytes, MALLOC_CAP_SPIRAM) : nullptr;
-  if (!s_mosaic || (kTileJpeg && !s_jpegPool)) {
+  // Whatever the configured format: any tile may turn out to be JPEG.
+  s_jpegPool = heap_caps_malloc(kTileJpegPoolBytes, MALLOC_CAP_SPIRAM);
+  if (!s_mosaic || !s_jpegPool) {
     Serial.println("[map] mosaic alloc failed - skipping this refresh");
     if (s_mosaic) heap_caps_free(s_mosaic);
     if (s_jpegPool) heap_caps_free(s_jpegPool);
