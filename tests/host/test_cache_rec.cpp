@@ -117,3 +117,38 @@ TEST(map_cache_classify_trailer_rules) {
   CHECK_EQ(mapCacheClassify(kPx + 1, kPx, nullptr, 4, 100, kLat, kLon, true), MAPC_REJECT);
   CHECK_EQ(mapCacheClassify(0, kPx, nullptr, 4, 100, kLat, kLon, true), MAPC_REJECT);
 }
+
+// R3-C1: a home pasted with a seventh decimal must match the key mapKeyFormat
+// wrote for it. %.6f rounds the exact binary value while micro() rounded the
+// product half away from zero, so ~9.6% of such homes "moved" at every boot
+// and wiped the cache. Synthetic coordinates (a fixed LCG, not a real place).
+TEST(map_key_seven_decimal_home_matches_its_own_key) {
+  char key[48];
+  mapKeyFormat(key, sizeof key, 5.9125485, -7.0091745, 3);   // the reviewer's case
+  CHECK_EQ(mapKeyBootPlan(key, 5.9125485, -7.0091745), MAPKEY_KEEP);
+  CHECK(mapKeyAllowsLegacy(key, 5.9125485, -7.0091745));
+  uint32_t s = 12345u;
+  int rekey = 0, noLegacy = 0;
+  for (int i = 0; i < 100000; i++) {
+    s = s * 1664525u + 1013904223u;
+    const double lat = ((int32_t)(s % 1700000000u) - 850000000) / 1e7;   // +-85
+    s = s * 1664525u + 1013904223u;
+    const double lon = ((int64_t)(s % 3600000000u) - 1800000000) / 1e7;  // +-180
+    mapKeyFormat(key, sizeof key, lat, lon, 3);
+    if (mapKeyBootPlan(key, lat, lon) != MAPKEY_KEEP) rekey++;
+    if (!mapKeyAllowsLegacy(key, lat, lon)) noLegacy++;
+  }
+  CHECK_EQ(rekey, 0);
+  CHECK_EQ(noLegacy, 0);
+}
+
+// ...but the tolerance is the printing's half microdegree and no more: a home
+// one whole microdegree from the key is another home.
+TEST(map_key_tolerance_is_half_a_microdegree) {
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r3", 12.0000005, 34.0), MAPKEY_KEEP);
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r3", 11.9999995, 34.0), MAPKEY_KEEP);
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r3", 12.0000006, 34.0), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r3", 12.0, 34.0000010), MAPKEY_REKEY);
+  CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r3", 12.0, 33.9999994), MAPKEY_REKEY);
+  CHECK(!mapKeyAllowsLegacy("12.000000,34.000000,r3", 12.0000006, 34.0));
+}

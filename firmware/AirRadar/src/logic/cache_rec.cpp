@@ -99,10 +99,17 @@ void mapKeyFormat(char* out, size_t cap, double lat, double lon, uint32_t recipe
   snprintf(out, cap, "%.6f,%.6f,r%u", lat, lon, (unsigned)recipe);
 }
 
-// Same place at the key's own precision (%.6f): compare whole microdegrees,
-// so the parse round trip can never make a home "move".
+// The most "%.6f" can move a value is half a microdegree; the 1e-9 absorbs
+// the parse's last-bit error so an exact half still matches.
+static const double kMapKeyTolDeg = 5.0e-7 + 1e-9;
+
+// Same place at the key's own precision (R3-C1). Not micro() == micro():
+// "%.6f" rounds the exact binary value, lround() rounds the product half away
+// from zero, and for a home with a seventh decimal of 5 the two disagree by a
+// microdegree -- ~9.6% of pasted 7-decimal homes "moved" at every boot and
+// wiped the cache. A tolerance of what the printing can do cannot disagree.
 static bool sameHome(const MapKey& k, double lat, double lon) {
-  return micro(k.lat) == micro(lat) && micro(k.lon) == micro(lon);
+  return fabs(k.lat - lat) <= kMapKeyTolDeg && fabs(k.lon - lon) <= kMapKeyTolDeg;
 }
 
 MapKeyPlan mapKeyBootPlan(const char* keyText, double homeLat, double homeLon) {
