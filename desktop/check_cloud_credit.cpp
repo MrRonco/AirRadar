@@ -36,7 +36,7 @@ const int kAdvancePx = 8;             // font_micro13, fixed advance
 const int kLineH = 13;                // font_micro13 line_height
 const int kBannerClearMin = 20;       // px of air to the banner, at least
 const double kContrastMin = 3.0;
-const char* const kBannerText = "WEB CONSOLE OPEN \xC2\xB7 SET A PASSWORD IN SETTINGS";
+const char* const kBannerText = "WEB CONSOLE OPEN \xC2\xB7 SETTINGS \xE2\x80\xBA NETWORK";
 
 int s_bad = 0;
 void expect(bool ok, const char* what) {

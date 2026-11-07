@@ -51,7 +51,7 @@ Mouse is touch. Clicking the range chevrons, the gear and the `?` all work.
 ./airradar-ui --shot out.bmp --screen settings     # or legend, or tz
 ./airradar-ui --shot out.bmp --scenario 3
 ./airradar-ui --shot out.bmp --imperial            # the other unit system
-./airradar-ui --shot out.bmp --screen settings --scroll 170
+./airradar-ui --shot out.bmp --screen settings --tab network   # or radar, display, system
 ./airradar-ui --shot out.bmp --screen map          # the base-map layer alone
 ./airradar-ui --shot out.bmp --screen update       # OTA notice; checks it flushes once
 ./airradar-ui --shot out.bmp --screen credit --scenario 8   # map credit; checks its box
@@ -74,6 +74,10 @@ non-zero on any failed expectation:
 | `coords` | malformed and out-of-range coordinate pairs, then a good one (rule 30) |
 | `firstrun` | an erased panel through every step, every close, SKIP and keyboard key; then Wi-Fi without a location, a forgotten network with a password, and a configured device (rule 40), plus layout positions whose right value is arithmetic (rules 26, 27); every other screen refused; a Wi-Fi connect that completes late; an empty scan and a hidden network by name |
 | `feeder` | a stored feeder URL with `user:pass`, on the settings row and the first run's step: never shown, kept when saved unchanged (review S-L4) |
+| `keys` | every settings key is `SET_KEY_W` wide, one line high, and neither dotted nor wrapped; all 26 are found |
+| `refuse` | each text editor refuses a bad value in place, keeps the editor open, and clears a refused password from its field |
+| `tabs` | the four settings tabs: 128 x 52 at x 184/312/440/568; each shows its two cards inside x 24..775, y 84..463, and no other; nothing scrolls; the selected tab marked by its bar and by colour; no row overflows its card's 334 px; nothing below the pages; WEB ACCESS and ABOUT values; a switch flushes at most 312,384 px over at most 8 areas, a re-tap 0 px (rule 8); the tab kept across a close and an editor's return |
+| `banner` | the open-console banner reads WEB CONSOLE OPEN · SETTINGS › NETWORK and every codepoint is in its font |
 | `cloudcredit` | adsb.lol's ODbL credit: hidden on the local feeder, shown on the cloud at the box computed from `config.h` (12,7-179,19), its ink inside it, 3:1 contrast, 20 px clear of the open-console banner; then rule 8 -- ticks with the source held flush 0 px in that box, and each flip repaints it once |
 
 `--firstrun STEP` renders one first-run screen: `wifi`, `wifiempty` (a scan
@@ -99,10 +103,10 @@ is a warning about one device's setup, and it would otherwise sit above the
 disc in every published image. `--open-console` renders the state a device
 ships in, banner included, so the banner itself can still be reviewed.
 
-`--scroll` exists because the settings columns are ~630 px of content in a
-352 px viewport: without it the harness can only ever review the top third of
-that screen, which is how two new rows once got added with nobody able to look
-at them. `--imperial` flips the whole unit system in one go, which is the only
+`--tab NAME` opens a settings tab by tapping it. The settings screen is four
+tabs of two cards each and nothing scrolls, so four shots review all of it;
+`--tab` replaced `--scroll`, which existed because the old two columns were
+~630 px of content in a 352 px viewport. `--imperial` flips the whole unit system in one go, which is the only
 way to check that every unit-bearing reading still fits — "155 MI" is not the
 same width as "250 KM".
 
@@ -203,7 +207,7 @@ differs in those pixels, so only replace an image whose content changed.
 ./airradar-ui --shot panel.bmp --scenario 8                          # panel.png
 ./airradar-ui --shot panel-emergency.bmp --scenario 2                # panel-emergency.png
 ./airradar-ui --shot legend.bmp --screen legend                      # legend.png
-./airradar-ui --shot panel-settings.bmp --screen settings --scroll 200
+./airradar-ui --shot panel-settings.bmp --screen settings --tab network   # panel-settings.png
 ./airradar-ui --shot map-fullbleed.bmp --screen map                  # map-fullbleed.png
 ```
 

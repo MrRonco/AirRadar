@@ -14,8 +14,10 @@
 // one) reject a bare product token with 403. The version is AR_VERSION, never
 // a literal: rc1 told every upstream it was 7.2 (R2-C6).
 #define AR_USER_AGENT    "ESP32-AirRadar/" AR_VERSION " (+https://" AR_REPO_URL ")"
-#define AR_REPO_URL      "github.com/MrRonco/AirRadar"
-#define AR_AUTHOR_LINE   "A hobby ADS-B radar by Franco Raso"
+#define AR_REPO_PATH     "MrRonco/AirRadar"
+#define AR_REPO_URL      "github.com/" AR_REPO_PATH
+#define AR_AUTHOR        "Franco Raso"
+#define AR_AUTHOR_LINE   "A hobby ADS-B radar by " AR_AUTHOR
 #define AR_MDNS_NAME     "airradar"
 
 // ============================================================
@@ -510,7 +512,27 @@
 #define EDIT_HINT_W     (EDIT_FIELD_W - EDIT_SKIP_W - 16)   // 608, 16 px short of SKIP
 // Settings: every row's key is this wide and one line high, LONG_DOT
 // (ui_settings.cpp mkRow). Here so the harness checks read the same number.
-#define SET_KEY_W       148                     // leaves ~186 px for the value cluster
+#define SET_KEY_W       148
+// A card is 364 wide and gives its rows 364 - 2 x 14 pad - 2 x 1 border = 334
+// (rule 26). The value takes what the key leaves, with 8 px between them:
+// 334 - 148 - 8 = 178. It was 222, and every chevron row overflowed by 36.
+#define SET_CARD_W      364
+#define SET_VAL_W       178
+#define SET_VAL_LBL_W   156                     // 19 micro13 columns; + 7 gap + 8 px chevron = 171
+// Four tabs on the title's line, between SETTINGS and the close button:
+// 184 + 4 x 128 = 696, 28 px short of the close button at 724.
+#define SET_TAB_X       184
+#define SET_TAB_W       128
+#define SET_TAB_H       52                      // 9.9 mm; same top and height as close
+#define SET_TAB_BAR_W   (SET_TAB_W - 40)        // the selected tab's bar, its FORM mark
+#define SET_TAB_BAR_H   3
+// Each tab's page: two columns of cards, no scrolling. 380 px is what is left
+// below the tabs once the footer is gone: 84 + 380 = 464, 16 px off the edge.
+#define SET_PAGE_X      24
+#define SET_PAGE_Y      84
+#define SET_PAGE_W      (SCR_W - 2 * SET_PAGE_X)  // 752
+#define SET_PAGE_H      380
+#define SET_COL_GAP     (SET_PAGE_W - 2 * SET_CARD_W)  // 24: columns at x 24 and 412
 // The Wi-Fi screen's button column, right of the list: RESCAN, OTHER, NEXT.
 #define WIFI_BTN_X      610
 #define WIFI_BTN_Y      112                     // level with the list's top

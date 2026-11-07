@@ -467,6 +467,21 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
   dimming, rings, dot states), never what it already labels. Built once at boot
   and hidden, so it costs nothing until shown. Its scrim is clickable both to
   dismiss and to stop taps falling through to the scope underneath.
+- **Settings** (`ui/ui_settings.cpp` is the shell; groups in `ui_set_*.cpp`,
+  editors in `ui_wifi`, `ui_textedit`, `ui_coords`, `ui_picker`). Four tabs
+  on the title line, RADAR · DISPLAY · NETWORK · SYSTEM, each a page of two
+  cards that never scrolls. All four pages are built at boot. `navShow()`
+  only flips the HIDDEN flag on two pages and two tabs, and returns early
+  when the tab is already open. The selected tab is marked by its bar (form)
+  as well as its label colour. The tab survives close and reopen and an
+  editor's return, because `uiShow()` has no "from", and it resets to RADAR
+  only at boot. There is no footer: the address is in NETWORK › WEB ACCESS
+  and the version and source are in SYSTEM › ABOUT. A row is `SET_KEY_W` 148
+  plus `SET_VAL_W` 178, inside the card's 334 (rule 26). A new row that does
+  not fit belongs on a page with room, not in a scroll.
+  **lvgl 8.3.11 grows every invalidated area by 5 px on each side**
+  (`lv_obj_get_transformed_area`, `lv_obj_pos.c:833`), so a page switch
+  flushes 762 x 390, not 752 x 380. Budget for it: `--check tabs` measures it.
 - **Web console access** (`logic/web_policy.cpp`). With no Web & API password,
   every route that changes what the device runs, where it connects or who can
   log in answers 403 before any side effect, `POST /api/config` refuses the same

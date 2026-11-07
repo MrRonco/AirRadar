@@ -14,6 +14,8 @@
 #include "Arduino.h"
 #include "WiFi.h"
 #include "checks.h"
+#include "check_settings.h"
+#include "check_util.h"
 #include "check_keys.h"
 #include "demo_home.h"
 #include "../firmware/AirRadar/src/config.h"
@@ -22,52 +24,9 @@
 
 void harnessAdvanceMs(uint32_t ms);   // fakes.cpp
 
+using namespace chk;
+
 namespace {
-
-int s_bad = 0;
-void expect(bool ok, const char* what) {
-  printf("  %s  %s\n", ok ? "ok  " : "FAIL", what);
-  if (!ok) s_bad++;
-}
-
-// One UI tick, after `ms` of (virtual) time.
-void tick(uint32_t ms = AR_UI_TICK_MS) {
-  harnessAdvanceMs(ms);
-  uiTick(millis());
-  lv_timer_handler();
-}
-void ticks(int n) { for (int i = 0; i < n; i++) tick(); }
-
-bool visible(lv_obj_t* o) {
-  for (; o; o = lv_obj_get_parent(o))
-    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return false;
-  return true;
-}
-
-// Depth-first: the first object of `cls`, or the first label whose text
-// starts with `prefix`.
-lv_obj_t* findClass(lv_obj_t* o, const lv_obj_class_t* cls) {
-  if (lv_obj_check_type(o, cls)) return o;
-  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++)
-    if (lv_obj_t* r = findClass(lv_obj_get_child(o, i), cls)) return r;
-  return nullptr;
-}
-lv_obj_t* findLabel(lv_obj_t* o, const char* prefix) {
-  if (lv_obj_check_type(o, &lv_label_class) &&
-      !strncmp(lv_label_get_text(o), prefix, strlen(prefix)))
-    return o;
-  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++)
-    if (lv_obj_t* r = findLabel(lv_obj_get_child(o, i), prefix)) return r;
-  return nullptr;
-}
-lv_obj_t* scr(Screen s) { return uiScreenRoot(s); }
-
-void click(lv_obj_t* o) { if (o) lv_event_send(o, LV_EVENT_CLICKED, nullptr); }
-// The button a label sits on.
-void clickLabel(Screen s, const char* text) {
-  lv_obj_t* l = findLabel(scr(s), text);
-  click(l ? lv_obj_get_parent(l) : nullptr);
-}
 
 // The networks shown on the Wi-Fi screen: buttons in the list that holds the
 // first fixed SSID of the shim.
@@ -81,48 +40,6 @@ bool wifiScanFailedShown() {
   return l && visible(l);
 }
 
-// Type into the open editor and press its keyboard's OK key -- LVGL sends
-// that as LV_EVENT_READY to the keyboard, exactly as a tap does.
-void editorEnter(const char* text) {
-  lv_obj_t* ta = findClass(scr(SCR_TEXTEDIT), &lv_textarea_class);
-  lv_obj_t* kb = findClass(scr(SCR_TEXTEDIT), &lv_keyboard_class);
-  if (!ta || !kb) { expect(false, "the editor has a text area and a keyboard"); return; }
-  lv_textarea_set_text(ta, text);
-  lv_event_send(kb, LV_EVENT_READY, nullptr);
-}
-
-// The keyboard's lower-left key: LV_SYMBOL_KEYBOARD, sent as LV_EVENT_CANCEL.
-void keyboardClose(Screen s) {
-  lv_obj_t* kb = findClass(scr(s), &lv_keyboard_class);
-  if (kb) lv_event_send(kb, LV_EVENT_CANCEL, nullptr);
-  else expect(false, "the screen has a keyboard");
-}
-// Every overlay screen's close button carries LV_SYMBOL_CLOSE.
-bool closeShown(Screen s) {
-  lv_obj_t* l = findLabel(scr(s), LV_SYMBOL_CLOSE);
-  return l && visible(l);
-}
-bool labelShown(Screen s, const char* prefix) {
-  lv_obj_t* l = findLabel(scr(s), prefix);
-  return l && visible(l);
-}
-bool captionIs(const char* text) {
-  lv_obj_t* l = findLabel(lv_layer_top(), "SETUP");
-  return text ? (l && visible(l) && !strcmp(lv_label_get_text(l), text))
-              : (!l || !visible(l));
-}
-// Which editor is open, by its title.
-const char* editorTitle() {
-  if (labelShown(SCR_TEXTEDIT, "NETWORK NAME")) return "ssid";
-  if (labelShown(SCR_TEXTEDIT, "WEB & API PASSWORD")) return "password";
-  if (labelShown(SCR_TEXTEDIT, "FEEDER URL")) return "feeder";
-  if (labelShown(SCR_TEXTEDIT, "MQTT URI")) return "mqtt";
-  if (labelShown(SCR_TEXTEDIT, "PASSWORD")) return "wifipass";
-  return "?";
-}
-bool onEditor(const char* which) {
-  return g_screen == SCR_TEXTEDIT && !strcmp(editorTitle(), which);
-}
 const char* coordField(int i) {
   lv_obj_t* root = scr(SCR_COORDS);
   int n = 0;
@@ -132,19 +49,6 @@ const char* coordField(int i) {
   }
   return "?";
 }
-
-void coordsEnter(const char* lat, const char* lon);   // below
-bool refusalHolds(const char* which, const char* typed);   // below
-
-lv_area_t box(lv_obj_t* o) {
-  lv_area_t a = {0, 0, -1, -1};
-  if (o) lv_obj_get_coords(o, &a);
-  return a;
-}
-bool apart(const lv_area_t& a, const lv_area_t& b) {
-  return a.x2 < b.x1 || b.x2 < a.x1 || a.y2 < b.y1 || b.y2 < a.y1;
-}
-lv_obj_t* parentOf(lv_obj_t* o) { return o ? lv_obj_get_parent(o) : nullptr; }
 
 // Rules 26 and 27: positions whose right answer is arithmetic, not glyphs.
 // The field is at x 28, 744 wide, so its last column is 771; SKIP is placed
@@ -170,23 +74,6 @@ void checkEditorLayout(const char* hintPrefix) {
   // Review C-L5: both are micro13 labels, so they share a line
   expect(box(cap).y1 == box(title).y1 && box(cap).y2 == box(title).y2,
          "the caption sits on the editor title's line");
-}
-
-
-
-// What a device has after an erase: nothing. The shim's network accepts only
-// the harness password, so the run has to go through a real connect.
-void erase() {
-  g_set.wifiSsid = "";
-  g_set.wifiPass = "";
-  g_set.panelPass = "";
-  g_set.homeLat = AR_DEFAULT_LAT;
-  g_set.homeLon = AR_DEFAULT_LON;
-  g_set.feedUrl = AR_DEFAULT_FEED;
-  g_wifiUp = false;
-  WiFi.st = WL_DISCONNECTED;
-  WiFi.connecting = false;
-  WiFi.goodPass = "harness-pass";
 }
 
 // Issue 1. A freshly erased panel: one wrong password, then RESCAN. v7.2.6
@@ -532,21 +419,6 @@ bool firstRunTo(const char* step) {
   return false;
 }
 
-// The two coordinate fields, latitude first (creation order).
-void coordsEnter(const char* lat, const char* lon) {
-  lv_obj_t* root = scr(SCR_COORDS);
-  lv_obj_t* tas[2] = {nullptr, nullptr};
-  int n = 0;
-  for (uint32_t i = 0; i < lv_obj_get_child_cnt(root) && n < 2; i++) {
-    lv_obj_t* c = lv_obj_get_child(root, i);
-    if (lv_obj_check_type(c, &lv_textarea_class)) tas[n++] = c;
-  }
-  if (n < 2) { expect(false, "the location screen has two fields"); return; }
-  lv_textarea_set_text(tas[0], lat);
-  lv_textarea_set_text(tas[1], lon);
-  clickLabel(SCR_COORDS, "SAVE");
-}
-
 // Rule 30 on the panel. The editor accepts 0-9 . - in any order, and
 // coordSave() ran atof(), which reads the leading number and drops the
 // rest: "12.5.3" was saved as 12.5, "1-2" as 1.
@@ -572,171 +444,6 @@ bool checkCoords() {
   return s_bad == 0;
 }
 
-// Review S-L4. The panel's feeder editors (settings and the first run)
-// showed a stored user:pass in plain text, and /screen.bmp is open while no
-// password is set. They open on the redacted URL, and saving that unchanged
-// keeps the credentials (rule 14).
-const char* const kCredFeed =
-    "http://harness-user:harness-secret@receiver.example:8080/data/aircraft.json";
-bool editorShowsSecret() {
-  lv_obj_t* ta = findClass(scr(SCR_TEXTEDIT), &lv_textarea_class);
-  const char* t = ta ? lv_textarea_get_text(ta) : "harness-secret";
-  return strstr(t, "harness-secret") || strstr(t, "harness-user") || strchr(t, '@');
-}
-const char* editorText() {
-  lv_obj_t* ta = findClass(scr(SCR_TEXTEDIT), &lv_textarea_class);
-  static char b[192];
-  snprintf(b, sizeof(b), "%s", ta ? lv_textarea_get_text(ta) : "");
-  return b;
-}
-bool checkFeeder() {
-  erase();
-  g_set.wifiSsid = "harness-net";
-  g_set.homeLat = AR_DEMO_LAT;         // policy demo-home: never a literal home
-  g_set.homeLon = AR_DEMO_LON;
-  g_set.feedUrl = kCredFeed;
-  uiShow(SCR_SETTINGS);
-  ticks(1);
-  clickLabel(SCR_SETTINGS, "Feeder");
-  expect(onEditor("feeder"), "the settings feeder row opens the editor");
-  expect(!editorShowsSecret(), "which shows no user:pass");
-  ticks(1);
-  {
-    lv_obj_t* h = findLabel(scr(SCR_TEXTEDIT), "Its user:pass is hidden");
-    expect(h && visible(h) && !strstr(lv_label_get_text(h), "..."),
-           "and says, on one line, that the credentials are hidden");
-  }
-  editorEnter(editorText());                       // OK on what it shows
-  expect(g_set.feedUrl == kCredFeed, "saving the redacted URL unchanged keeps the credentials");
-  clickLabel(SCR_SETTINGS, "Feeder");
-  editorEnter("receiver.example:9090/data/aircraft.json");
-  expect(g_set.feedUrl == "http://receiver.example:9090/data/aircraft.json",
-         "an edited URL is a change, credentials and all");
-
-  // the first run's feeder step: no location yet, a password already set
-  erase();
-  g_set.wifiSsid = "harness-net";
-  g_set.panelPass = "harness-web-pass";
-  g_set.feedUrl = kCredFeed;
-  uiShow(SCR_MAIN);
-  uiFirstRunBegin();
-  ticks(1);
-  coordsEnter("12.5", "-45.25");
-  expect(onEditor("feeder"), "the first run reaches its feeder step");
-  expect(!editorShowsSecret(), "which shows no user:pass either");
-  editorEnter(editorText());
-  ticks(1);
-  expect(g_screen == SCR_MAIN && g_set.feedUrl == kCredFeed,
-         "OK on the redacted URL ends the run with the credentials kept");
-  return s_bad == 0;
-}
-
-
-// The owner typed a 4-character web password in Settings and the banner
-// stayed: the editor named no rule, closed on the refusal, threw the text
-// away and said why for 1.8 s. Every settings editor that can refuse now
-// states its rule before typing, keeps the editor and what was typed, and
-// shows the reason until the next keystroke. The security rules are
-// unchanged: 8-64 characters, blank turns the password off.
-const char* const kRefused = "Not saved";
-bool refusalHolds(const char* which, const char* typed) {
-  lv_obj_t* ta = findClass(scr(SCR_TEXTEDIT), &lv_textarea_class);
-  return onEditor(which) && ta && !strcmp(lv_textarea_get_text(ta), typed) &&
-         labelShown(SCR_TEXTEDIT, kRefused);
-}
-// Shown, one line and undotted once laid out: LONG_DOT turns a line that
-// does not fit EDIT_HINT_W into "...", so unchanged text is text that fits.
-bool stripFits(const char* prefix) {
-  lv_obj_update_layout(scr(SCR_TEXTEDIT));
-  lv_obj_t* l = findLabel(scr(SCR_TEXTEDIT), prefix);
-  return l && visible(l) && !strstr(lv_label_get_text(l), "...") &&
-         lv_obj_get_height(l) == lv_font_get_line_height(F_UI15);
-}
-void typeKey(char c) {
-  lv_obj_t* ta = findClass(scr(SCR_TEXTEDIT), &lv_textarea_class);
-  if (ta) lv_textarea_add_char(ta, c);
-}
-bool checkRefuse() {
-  erase();
-  g_set.wifiSsid = "harness-net";
-  g_set.homeLat = AR_DEMO_LAT;
-  g_set.homeLon = AR_DEMO_LON;
-  g_wifiUp = true;
-  uiShow(SCR_SETTINGS);
-  ticks(1);
-
-  clickLabel(SCR_SETTINGS, "Web password");
-  ticks(1);
-  expect(onEditor("password"), "the row opens the password editor");
-  expect(labelShown(SCR_TEXTEDIT, AR_STR(AR_PPASS_MIN) "-" AR_STR(AR_PPASS_MAX) " characters. User name: admin"),
-         "which states the rule and the user name before typing");
-  expect(stripFits(AR_STR(AR_PPASS_MIN) "-"), "on one line");
-  editorEnter("abcd");
-  expect(g_set.panelPass == "", "a 4-character password is not stored");
-  // Security P1: a refused SECRET is cleared, so no /screen.bmp taken while
-  // the console is open shows its length or its last character.
-  expect(refusalHolds("password", ""), "the editor stays, clears the masked field and says why");
-  expect(stripFits(kRefused), "the reason fits its line");
-  expect(!labelShown(SCR_TEXTEDIT, AR_STR(AR_PPASS_MIN) "-"), "the reason takes the rule's place");
-  harnessAdvanceMs(5000);
-  ticks(4);
-  expect(refusalHolds("password", ""), "and is still there 5 s later");
-  typeKey('1');
-  ticks(1);
-  expect(!labelShown(SCR_TEXTEDIT, kRefused) && labelShown(SCR_TEXTEDIT, AR_STR(AR_PPASS_MIN) "-"),
-         "the next keystroke clears it and the rule comes back");
-  editorEnter("harness-web-pass");
-  ticks(1);
-  expect(g_screen == SCR_SETTINGS && g_set.panelPass == "harness-web-pass",
-         "a valid password is stored and the editor closes");
-  clickLabel(SCR_SETTINGS, "Web password");
-  editorEnter("");
-  ticks(1);
-  expect(g_screen == SCR_SETTINGS && g_set.panelPass == "", "a blank one still turns it off");
-
-  // MQTT URI (long-press on Home Assistant)
-  g_set.mqttUri = "";
-  lv_event_send(parentOf(findLabel(scr(SCR_SETTINGS), "Home Assistant")), LV_EVENT_LONG_PRESSED, nullptr);
-  ticks(1);
-  expect(onEditor("mqtt") && stripFits("mqtt://host"), "the MQTT editor states its form");
-  editorEnter("http://broker.example");
-  expect(g_set.mqttUri == "" && refusalHolds("mqtt", "http://broker.example"),
-         "an invalid MQTT URI is refused in place");
-  editorEnter("mqtt://broker.example:1883");
-  ticks(1);
-  expect(g_screen == SCR_SETTINGS && g_set.mqttUri == "mqtt://broker.example:1883",
-         "a valid one is stored");
-
-  // Feeder URL
-  clickLabel(SCR_SETTINGS, "Feeder");
-  ticks(1);
-  expect(onEditor("feeder") && stripFits("Your tar1090"), "the feeder row opens its editor, with a hint");
-  editorEnter("http://");
-  expect(g_set.feedUrl == AR_DEFAULT_FEED && refusalHolds("feeder", "http://"),
-         "an invalid feeder URL is refused in place");
-  keyboardClose(SCR_TEXTEDIT);
-  ticks(1);
-  expect(g_screen == SCR_SETTINGS, "and the close key still leaves");
-
-  // Wi-Fi password: the console's 63-byte limit, on the panel too
-  WiFi.goodPass = "harness-pass";
-  wifiScreenOpen();
-  ticks(2);
-  clickLabel(SCR_WIFI, "harness-net");
-  ticks(1);
-  expect(onEditor("wifipass") && stripFits("Up to " AR_STR(AR_WIFI_PASS_MAX)),
-         "the Wi-Fi password editor states its limit");
-  char longPass[AR_WIFI_PASS_MAX + 2];
-  memset(longPass, 'p', sizeof(longPass) - 1);
-  longPass[sizeof(longPass) - 1] = 0;
-  editorEnter(longPass);
-  expect(!WiFi.connecting && refusalHolds("wifipass", ""),
-         "a 64-character Wi-Fi password is refused before any connect, field cleared");
-  keyboardClose(SCR_TEXTEDIT);
-  ticks(2);
-  return s_bad == 0;
-}
-
 }  // namespace
 
 bool runFirstRunTo(const char* step) {
@@ -755,9 +462,11 @@ bool runCheck(const char* name) {
   if (!strcmp(name, "wifi")) ok = checkWifi();
   else if (!strcmp(name, "coords")) ok = checkCoords();
   else if (!strcmp(name, "firstrun")) ok = checkFirstRun();
-  else if (!strcmp(name, "feeder")) ok = checkFeeder();
+  else if (!strcmp(name, "feeder")) ok = checkFeederRun();   // check_settings.cpp
   else if (!strcmp(name, "keys")) ok = checkKeys();   // check_keys.cpp
-  else if (!strcmp(name, "refuse")) ok = checkRefuse();
+  else if (!strcmp(name, "refuse")) ok = checkRefuseRun();   // check_settings.cpp
+  else if (!strcmp(name, "tabs")) ok = checkTabsRun();       // check_settings.cpp
+  else if (!strcmp(name, "banner")) ok = checkBannerRun();   // check_settings.cpp
   else { printf("  unknown check\n"); return false; }
   printf("%s %s\n", ok ? "PASS" : "FAIL", name);
   return ok;
