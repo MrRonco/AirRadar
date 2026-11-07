@@ -281,10 +281,14 @@ FeedUrlAction feedUrlDecide(const char* stored, const char* submitted) {
   memcpy(sub, b, n);
   sub[n] = 0;
   if (stored && *stored) {
-    if (!strcmp(stored, sub)) return FEED_URL_KEEP;
+    // Only the redacted echo keeps (R3-S4). For a URL without credentials it
+    // IS the stored URL; for one with them, an exact match used to keep as
+    // well, and KEEP answers differently from SET without a password -- an
+    // unthrottled yes/no on a guessed user:pass. Sent with credentials, the
+    // URL is a change, right or wrong.
     char red[AR_URL_MAX + 1];
     httpUrlRedact(stored, red, sizeof(red));
-    if (!strcmp(red, sub)) return FEED_URL_KEEP;   // the redacted echo: not a change
+    if (!strcmp(red, sub)) return FEED_URL_KEEP;
   }
   return httpUrlValid(sub) ? FEED_URL_SET : FEED_URL_INVALID;
 }

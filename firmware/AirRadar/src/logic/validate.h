@@ -84,7 +84,9 @@ PanelPassAction panelPassDecidePanel(const char* entered);
 // (as the source name) the panel. Redact the userinfo wherever it is shown;
 // rule 14 for the way back: a submitted URL equal to the redacted form of the
 // stored one means KEEP, or saving any unrelated field of the form would
-// overwrite the stored credentials with the redacted copy.
+// overwrite the stored credentials with the redacted copy. Only that echo
+// keeps: the exact stored URL, credentials included, is a SET (R3-S4), so a
+// guess at the credentials gets the same answer whether right or wrong.
 void httpUrlRedact(const char* url, char* out, size_t cap);   // userinfo removed
 enum FeedUrlAction { FEED_URL_KEEP, FEED_URL_SET, FEED_URL_INVALID };
 FeedUrlAction feedUrlDecide(const char* stored, const char* submitted);

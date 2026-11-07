@@ -248,7 +248,6 @@ TEST(feed_url_decision_keeps_credentials) {
   const char* stored = "http://u:p@feeder.example:8080/data/aircraft.json";
   CHECK_EQ(feedUrlDecide(stored, "http://feeder.example:8080/data/aircraft.json"), FEED_URL_KEEP);
   CHECK_EQ(feedUrlDecide(stored, " http://feeder.example:8080/data/aircraft.json "), FEED_URL_KEEP);
-  CHECK_EQ(feedUrlDecide(stored, stored), FEED_URL_KEEP);
   CHECK_EQ(feedUrlDecide(stored, "http://other:8080/data/aircraft.json"), FEED_URL_SET);
   CHECK_EQ(feedUrlDecide(stored, "http://x:y@feeder.example:8080/data/aircraft.json"), FEED_URL_SET);
   CHECK_EQ(feedUrlDecide(stored, ""), FEED_URL_INVALID);
@@ -256,6 +255,19 @@ TEST(feed_url_decision_keeps_credentials) {
   CHECK_EQ(feedUrlDecide("http://h/a", "http://h/a"), FEED_URL_KEEP);
   CHECK_EQ(feedUrlDecide(nullptr, "http://h/a"), FEED_URL_SET);
   CHECK_EQ(feedUrlDecide(stored, nullptr), FEED_URL_INVALID);
+}
+
+// R3-S4. Only the redacted echo may mean KEEP. An exact match WITH the
+// credentials used to keep too, and since KEEP and SET answer differently
+// without a password (303 against 403, unthrottled), the console was an
+// oracle for the feeder's user:pass. A submission carrying credentials is a
+// change like any other, right or wrong, so both answers must be the same.
+TEST(feed_url_exact_credentials_are_not_an_oracle) {
+  const char* stored = "http://u:p@h/x";
+  CHECK_EQ(feedUrlDecide(stored, "http://u:p@h/x"), feedUrlDecide(stored, "http://u:q@h/x"));
+  CHECK_EQ(feedUrlDecide(stored, "http://u:p@h/x"), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecide(stored, " http://u:p@h/x "), FEED_URL_SET);
+  CHECK_EQ(feedUrlDecide(stored, "http://h/x"), FEED_URL_KEEP);    // the echo still keeps
 }
 
 // --- review R2-S11: the touchscreen path ------------------------------------
