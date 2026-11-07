@@ -27,6 +27,7 @@
 #include "../firmware/AirRadar/src/ui/ui.h"
 #include "../firmware/AirRadar/src/net/maptiles.h"
 #include "fakemap.h"
+#include "check_credit.h"
 #include "demo_home.h"
 
 static SDL_Window*   s_win = nullptr;
@@ -143,6 +144,12 @@ static bool checkUpdateNotice() {
   expect(s_flushPx > 0, "the next refresh repaints what it covered");
   uiUpdateNotice(true);                 // leave it up for the screenshot
   return bad == 0;
+}
+
+// The whole screen, now: what a check needs between two states.
+static void redrawAll() {
+  lv_obj_invalidate(lv_scr_act());
+  lv_refr_now(nullptr);
 }
 
 static void banner() {
@@ -273,6 +280,10 @@ int main(int argc, char** argv) {
     lv_timer_handler();
     if (!strcmp(screen, "update") && !checkUpdateNotice()) {
       fprintf(stderr, "update notice check FAILED\n");
+      return 1;
+    }
+    if (!strcmp(screen, "credit") && !checkCredit(s_fb, redrawAll)) {
+      fprintf(stderr, "credit check FAILED\n");
       return 1;
     }
     // --screen map writes the base-map layer alone -- ground, tint, coverage

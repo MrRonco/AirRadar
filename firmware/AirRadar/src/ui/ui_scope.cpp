@@ -208,6 +208,16 @@ static inline void setHidden(lv_obj_t* o, bool hide) {
   else      lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
+// The map credit, centred in the gutter below the disc for however many lines
+// its text has. Only ever called when the text changes.
+static void attribPlace(const char* text) {
+  int lines = 1;
+  for (const char* p = text; *p; p++) lines += *p == '\n';
+  const int gutterTop = SCOPE_Y0 + SCOPE_D;
+  const int h = lines * lv_font_get_line_height(F_MONO11);
+  lv_obj_align(s_attrib, LV_ALIGN_TOP_MID, 0, gutterTop + (SCR_H - gutterTop - h) / 2);
+}
+
 // Plain lv_objs are clickable+scrollable by default; decorations must not
 // steal taps from the clip container.
 static void makeInert(lv_obj_t* o) {
@@ -639,17 +649,17 @@ void scopeBuild(lv_obj_t* parent) {
   // v7.3.0, CARTO's before) and this project ships a public one-click
   // installer, so that is a licence problem rather than a design one.
   //
-  // It goes in the gutter below the disc, which measured empty on all thirteen
-  // captures: the disc bottom is SCOPE_Y0 + SCOPE_D and the cards either side
-  // stop short of the centre. Measured in the harness for the 50-character
-  // Esri credit: text x 202-596, rows 460-470; the cards end at 173 and
-  // start at 626, and the bezel ends at row 451. One static label, no
-  // per-frame cost, change-cached visibility, and 7-bit ASCII ("(c)", not a
-  // copyright sign font_micro13 does not have) so no font work.
+  // It goes in the 28-row gutter below the disc (rows 452-479), between the
+  // cards' boxes (x 12-179 and 620-787). Esri's whole copyrightText is two
+  // lines there (C-M1): 37 and 40 characters at 8 px, so a 320 x 26 box at
+  // x 240-559, rows 453-478 -- 60 px clear of each card. desktop's
+  // `--screen credit` checks exactly those numbers, computed from config.h.
+  // One static label, no per-frame cost, change-cached text and visibility,
+  // and 7-bit ASCII ("(c)": font_micro13 has no copyright sign).
   s_attrib = makeMicroLabel(parent, AR_TILE_ATTRIB, C_MUTE);
   lv_obj_set_style_text_opa(s_attrib, ATTRIB_OPA, 0);
-  lv_obj_align(s_attrib, LV_ALIGN_TOP_MID, 0,
-               SCOPE_Y0 + SCOPE_D + (SCR_H - (SCOPE_Y0 + SCOPE_D) - 16) / 2);
+  lv_obj_set_style_text_align(s_attrib, LV_TEXT_ALIGN_CENTER, 0);
+  attribPlace(AR_TILE_ATTRIB);
   lv_obj_add_flag(s_attrib, LV_OBJ_FLAG_HIDDEN);
 
   s_clip = lv_obj_create(parent);
@@ -879,8 +889,9 @@ void scopeApplyMapImage() {
   // only when the owner does -- change-cached, like every dynamic write.
   const MapCredit credit = mapShown ? mapImageCredit() : MAPCR_NONE;
   if (credit != MAPCR_NONE && credit != s_attribFor) {
-    lv_label_set_text_static(s_attrib,
-                             credit == MAPCR_LEGACY ? AR_TILE_ATTRIB_LEGACY : AR_TILE_ATTRIB);
+    const char* text = credit == MAPCR_LEGACY ? AR_TILE_ATTRIB_LEGACY : AR_TILE_ATTRIB;
+    lv_label_set_text_static(s_attrib, text);
+    attribPlace(text);                 // one line or two: re-centre in the gutter
     s_attribFor = credit;
   }
   setHidden(s_attrib, credit == MAPCR_NONE);

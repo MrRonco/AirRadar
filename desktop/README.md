@@ -54,6 +54,8 @@ Mouse is touch. Clicking the range chevrons, the gear and the `?` all work.
 ./airradar-ui --shot out.bmp --screen settings --scroll 170
 ./airradar-ui --shot out.bmp --screen map          # the base-map layer alone
 ./airradar-ui --shot out.bmp --screen update       # OTA notice; checks it flushes once
+./airradar-ui --shot out.bmp --screen credit --scenario 8   # map credit; checks its box
+./airradar-ui --shot out.bmp --legacy-map          # credit a kept CARTO image instead
 ./airradar-ui --shot out.bmp --map ground.rgb565   # a real ground instead
 ./airradar-ui --shot out.bmp --open-console        # no Web & API password
 make shots                                         # every scenario, plus the update check -> shots/

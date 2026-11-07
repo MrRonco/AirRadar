@@ -3,6 +3,7 @@
 // expected value below is worked out by hand in the comment beside it, not
 // read back from the code (rule 27).
 #include <string.h>
+#include <string>
 #include <vector>
 #include "minitest.h"
 #include "config.h"
@@ -146,14 +147,48 @@ TEST(tile_url_configured_provider_fits_the_device_buffer) {
 }
 
 // The panel credit is drawn in font_micro13, whose ranges are 0x20-0x7E plus
-// a few extras -- no copyright sign. Anything else renders as a tofu box.
-// The words are Esri's required credit for World Dark Gray Base.
-TEST(tile_attribution_is_panel_safe_and_complete) {
-  const char* a = AR_TILE_ATTRIB;
-  CHECK_EQ(a, "Esri, HERE, Garmin, (c) OpenStreetMap contributors");
-  for (const char* p = a; *p; p++) CHECK(*p >= 0x20 && *p <= 0x7E);
-  CHECK_EQ((const char*)AR_TILE_ATTRIB_HTML,
-           "Esri, HERE, Garmin, &copy; OpenStreetMap contributors");
+// a few extras -- no copyright sign. Anything else renders as a tofu box. It
+// is set on lines ('\n'), each of which must fit between the cards: 8 px a
+// character (JetBrains Mono at 13 px), with 20 px clear either side. And the
+// panel and web copies are one text: the panel's with its breaks as spaces
+// and "(c)" as "&copy;" is the web's, so neither can be trimmed alone.
+// Provider-independent: this reads config.h and pins nothing.
+namespace {
+std::string panelAsHtml(const char* panel) {
+  std::string out;
+  for (const char* p = panel; *p; p++) {
+    if (*p == '\n') out += ' ';
+    else if (!strncmp(p, "(c)", 3)) { out += "&copy;"; p += 2; }
+    else out += *p;
+  }
+  return out;
+}
+}  // namespace
+TEST(tile_attribution_is_panel_safe_and_one_text) {
+  const int kAdvancePx = 8, kClearPx = 20;
+  const int gutter = CARD_R_X - (CARD_L_X + CARD_W);            // 620 - 180 = 440
+  const int maxChars = (gutter - 2 * kClearPx) / kAdvancePx;    // 50
+  for (const char* a : {AR_TILE_ATTRIB, AR_TILE_ATTRIB_LEGACY}) {
+    int lines = 1, run = 0;
+    for (const char* p = a; *p; p++) {
+      if (*p == '\n') { lines++; run = 0; continue; }
+      CHECK(*p >= 0x20 && *p <= 0x7E);
+      CHECK(++run <= maxChars);
+    }
+    CHECK(lines <= 2);                       // the gutter below the disc is 28 rows
+  }
+  CHECK_EQ(panelAsHtml(AR_TILE_ATTRIB), std::string(AR_TILE_ATTRIB_HTML));
+  CHECK(strstr(AR_TILE_ATTRIB_HTML, "\n") == nullptr);
+}
+
+// Pinned to the provider (the swap checklist in config.h names this test):
+// Esri's own copyrightText for Canvas/World_Dark_Gray_Base, from the layer's
+// ?f=json metadata, read 2026-11-07. The credit is that string, whole --
+// "and the GIS user community" included -- not a shortening of it.
+TEST(tile_attribution_is_esris_copyright_text) {
+  CHECK_EQ(std::string(AR_TILE_ATTRIB_HTML),
+           std::string("Esri, HERE, Garmin, &copy; OpenStreetMap contributors, and the GIS "
+                       "user community"));
 }
 
 // C-L7: Esri's layer metadata says its tile format is MIXED. Every tile seen

@@ -40,7 +40,7 @@ FW_CXX = $(SRC)/ui/ui_nav.cpp $(SRC)/ui/ui_cards.cpp $(SRC)/ui/ui_scope.cpp \
          $(SRC)/logic/track_evict.cpp $(SRC)/logic/feed_policy.cpp
 FW_C   = $(wildcard $(SRC)/assets/*.c)
 LV_C   = $(shell find $(LVGL)/src -name '*.c')
-OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp
+OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp check_credit.cpp
 
 OBJ = $(patsubst %,$(BUILD)/%.o,$(notdir $(OWN)) $(notdir $(FW_CXX)) $(notdir $(FW_C))) \
       $(patsubst $(LVGL)/%,$(BUILD)/lv/%.o,$(LV_C))
@@ -72,6 +72,7 @@ shots: $(BIN)
 	@mkdir -p shots
 	@for i in 0 1 2 3 4 5 6 7 8; do ./$(BIN) --shot shots/scn$$i.bmp --scenario $$i; done
 	@./$(BIN) --shot shots/update.bmp --screen update
+	@./$(BIN) --shot shots/credit.bmp --screen credit --scenario 8
 
 clean:
 	@rm -rf $(BUILD) $(BIN) shots shot.bmp

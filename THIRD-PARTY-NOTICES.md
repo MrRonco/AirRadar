@@ -97,10 +97,14 @@ images under `docs/` use the desktop harness's synthetic ground, not map
 tiles. Before v7.3.0 the tiles came from CARTO.
 
 > Base map: Esri, HERE, Garmin, ©
-> [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors
+> [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, and the
+> GIS user community
 
-The panel shows that credit under the scope whenever the map is drawn, and the
-web console shows it in its footer.
+That is the layer's own copyright text, whole. The panel shows it under the
+scope (on two lines) whenever an Esri map is drawn, and the web console shows
+it in its footer. A map image kept from before v7.3.0 is CARTO's, and until
+the first Esri fetch replaces it the panel credits "(c) OpenStreetMap
+contributors (c) CARTO" instead.
 
 OpenStreetMap data is licensed under the
 [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/). If you

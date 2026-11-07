@@ -194,11 +194,16 @@
 #define AR_TILE_FMT_PNG   0   // validated by logic/png_check, drawn by LovyanGFX
 #define AR_TILE_FMT_JPEG  1   // validated by logic/jpeg_check, decoded by logic/tile_decode
 #define AR_TILE_FORMAT AR_TILE_FMT_JPEG
-// The credit Esri's terms require wherever its tiles are shown. The panel
-// copy is 7-bit ASCII: font_micro13 has no copyright sign, so "(c)". The web
-// console uses the HTML one.
-#define AR_TILE_ATTRIB      "Esri, HERE, Garmin, (c) OpenStreetMap contributors"
-#define AR_TILE_ATTRIB_HTML "Esri, HERE, Garmin, &copy; OpenStreetMap contributors"
+// The credit Esri's terms require wherever its tiles are shown: the layer's
+// own copyrightText (its ?f=json metadata), whole. 78 characters is ~624 px
+// on the panel against 440 between the cards, so the panel copy is two
+// lines ('\n'); it is 7-bit ASCII because font_micro13 has no copyright
+// sign, so "(c)". The web console and README use the HTML one. The two must
+// stay one text (tests/host/test_tile_provider).
+#define AR_TILE_ATTRIB \
+  "Esri, HERE, Garmin, (c) OpenStreetMap\ncontributors, and the GIS user community"
+#define AR_TILE_ATTRIB_HTML \
+  "Esri, HERE, Garmin, &copy; OpenStreetMap contributors, and the GIS user community"
 // The credit for a kept older-recipe image, on screen until the first
 // verified fetch replaces it (logic/map_sched MAPCR_LEGACY). Every recipe
 // below 5 was CARTO dark_all / dark_nolabels; CARTO's terms ask for both
