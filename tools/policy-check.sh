@@ -36,8 +36,11 @@
 # "re:<ERE>" is a regular expression, anything else a literal; matching is
 # case-insensitive; a tab followed by "#? note" is a comment; '#' lines are
 # skipped. Hits are reported by entry NUMBER only.
-# Without the file the check is skipped with a warning, or fails with
-# --require-private (use that in CI, where the secret must be present).
+# Without the file, or with a file that has no entries, the check is skipped
+# with a warning, or fails with --require-private (use that in CI, where the
+# secret must be present: an unset secret writes an EMPTY file). Set
+# AR_PRIVATE_IDENTIFIERS_COUNT to the expected number of entries to also fail
+# on a list that is present but is not the right one.
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -47,7 +50,7 @@ REQUIRE_PRIVATE=0
 for a in "$@"; do
   case "$a" in
     --require-private) REQUIRE_PRIVATE=1 ;;
-    -h|--help) sed -n '5,42p' "$0"; exit 0 ;;
+    -h|--help) sed -n '5,43p' "$0"; exit 0 ;;
     *) echo "policy-check: unknown argument $a" >&2; exit 2 ;;
   esac
 done
@@ -145,9 +148,20 @@ grep_hits host-path -E '[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+' -- . "${EXCL[@]}"
 
 # ---- private-id -------------------------------------------------------------------
 IDS=${AR_PRIVATE_IDENTIFIERS:-$HOME/.config/airradar/private-identifiers.txt}
+# Messages name the list, never print its expanded path: the default path
+# carries the account name, and a pasted log would publish it.
+if [ -n "${AR_PRIVATE_IDENTIFIERS:-}" ]; then IDS_SHOWN='$AR_PRIVATE_IDENTIFIERS'
+else IDS_SHOWN='~/.config/airradar/private-identifiers.txt'; fi
 TAB=$(printf '\t')
 PATTERNS=()
-if [ -f "$IDS" ]; then
+# Skipped, or under --require-private a failure (leak review r2, L11).
+no_list() {
+  if [ $REQUIRE_PRIVATE -eq 1 ]; then fail private-id "$1"
+  else note "WARNING private-id SKIPPED: $1"; fi
+}
+if [ -f "$IDS" ] && [ ! -r "$IDS" ]; then
+  no_list "the identifier list at $IDS_SHOWN is not readable"
+elif [ -f "$IDS" ]; then
   case "$(cd "$(dirname "$IDS")" && pwd)/" in
     "$REPO"/*) fail private-id "the identifier list is inside the repo; move it out before anything else" ;;
   esac
@@ -156,18 +170,22 @@ if [ -f "$IDS" ]; then
     PATTERNS+=("${line%%"$TAB"#\?*}")
   done < "$IDS"
   note "private-id: ${#PATTERNS[@]} entries from the identifier list"
+  [ ${#PATTERNS[@]} -gt 0 ] || no_list "the identifier list at $IDS_SHOWN has no entries"
+  if [ -n "${AR_PRIVATE_IDENTIFIERS_COUNT:-}" ] &&
+     [ "${#PATTERNS[@]}" != "$AR_PRIVATE_IDENTIFIERS_COUNT" ]; then
+    fail private-id "the identifier list has ${#PATTERNS[@]} entries, AR_PRIVATE_IDENTIFIERS_COUNT expects $AR_PRIVATE_IDENTIFIERS_COUNT"
+  fi
   n=0
-  for p in "${PATTERNS[@]}"; do
+  # ${a[@]+"${a[@]}"}: bash 3.2 treats an empty array as unset under set -u.
+  for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
     n=$((n + 1))
     if [[ $p == re:* ]]; then args=(-iE -e "${p#re:}"); else args=(-iF -e "$p"); fi
     while IFS= read -r hit; do
       [ -n "$hit" ] && fail private-id "$hit (entry #$n)"
     done < <(git grep -nI "${args[@]}" -- . "${EXCL[@]}" 2>/dev/null | cut -d: -f1,2)
   done
-elif [ $REQUIRE_PRIVATE -eq 1 ]; then
-  fail private-id "no identifier list at \$AR_PRIVATE_IDENTIFIERS ($IDS)"
 else
-  note "WARNING private-id SKIPPED: no identifier list at $IDS"
+  no_list "no identifier list at $IDS_SHOWN"
 fi
 
 # ---- flasher ----------------------------------------------------------------------
@@ -215,7 +233,7 @@ for b in flasher/*.bin; do
   [ "$n" -eq 0 ] || fail bin-strings "$b: $n string(s) with a host path (rebuild with tools/release-build.sh)"
   if [ ${#PATTERNS[@]} -gt 0 ]; then
     n=0
-    for p in "${PATTERNS[@]}"; do
+    for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
       n=$((n + 1))
       if [[ $p == re:* ]]; then g=(-iE -e "${p#re:}"); else g=(-iF -e "$p"); fi
       grep -q "${g[@]}" "$STR_TMP" && fail bin-strings "$b: private identifier (entry #$n)"

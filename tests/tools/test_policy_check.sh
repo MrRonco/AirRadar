@@ -47,6 +47,7 @@ mkfixture() {
     echo '#define AR_DEFAULT_FEED "http://adsb.local:8080/data/aircraft.json"'
   } > "$d/firmware/AirRadar/src/config.h"
   echo "fixture" > "$d/README.md"
+  mkdir -p "$d/firmware/tools"; echo "# fixture" > "$d/firmware/tools/fixture.py"
   git -C "$d" init -q
   git -C "$d" add -A
   git -C "$d" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "fixture"
@@ -102,6 +103,31 @@ for SH in $BASHES; do
   grep -q "FAIL \[bin-strings\] flasher/fw.bin: private identifier (entry #2)" "$T/out" &&
     ok "$tag L10 regex entry in a binary fails" || bad "$tag L10 regex entry in a binary passed"
   leaks && bad "$tag L10 printed a matched value"
+
+  # -- L11: --require-private fails closed on a missing, empty or comment-only list
+  F="$T/l11-$RANDOM"; mkfixture "$F"
+  : > "$T/empty.txt"
+  printf '# only a comment\n\n#another\n' > "$T/comments.txt"
+  for case in "missing:$T/none.txt" "empty:$T/empty.txt" "comment-only:$T/comments.txt"; do
+    what=${case%%:*}; list=${case#*:}
+    AR_PRIVATE_IDENTIFIERS="$list" gate "$SH" "$F" --require-private
+    if [ $rc -ne 0 ] && grep -q "FAIL \[private-id\]" "$T/out" && ! grep -q "unbound variable" "$T/out"; then
+      ok "$tag L11 --require-private fails when the list is $what"
+    else
+      bad "$tag L11 --require-private when the list is $what (rc $rc): $(tail -2 "$T/out")"
+    fi
+    grep -qF "$T/" "$T/out" && bad "$tag L11 printed the list's path"
+  done
+  # Without --require-private an empty list is a warning, not a crash (bash 3.2).
+  AR_PRIVATE_IDENTIFIERS="$T/empty.txt" gate "$SH" "$F"
+  [ $rc -eq 0 ] && grep -q "WARNING private-id" "$T/out" && ok "$tag L11 an empty list without --require-private warns" ||
+    bad "$tag L11 empty list without --require-private (rc $rc): $(tail -2 "$T/out")"
+  # A pinned entry count catches a list that is present but not the right one.
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" AR_PRIVATE_IDENTIFIERS_COUNT=3 gate "$SH" "$F" --require-private
+  [ $rc -ne 0 ] && grep -q "FAIL \[private-id\]" "$T/out" && ok "$tag L11 a wrong entry count fails" ||
+    bad "$tag L11 a wrong entry count passed"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" AR_PRIVATE_IDENTIFIERS_COUNT=2 gate "$SH" "$F" --require-private
+  [ $rc -eq 0 ] && ok "$tag L11 the right entry count passes" || bad "$tag L11 the right entry count failed"
 done
 
 [ $fails -eq 0 ] && echo "policy-check tests: all passed" || echo "policy-check tests: $fails failed"

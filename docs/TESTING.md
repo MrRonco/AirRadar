@@ -482,7 +482,10 @@ items below that it does not yet cover are still to do.
   secret, and as a local file outside the working tree for local runs
   (`$AR_PRIVATE_IDENTIFIERS`, default `~/.config/airradar/private-identifiers.txt`,
   mode 0600). That's what lets the check exist without itself publishing what
-  it looks for. Hits are reported by entry number.
+  it looks for. Hits are reported by entry number. Under `--require-private`
+  a missing, unreadable, empty or comment-only list fails the run, and
+  `AR_PRIVATE_IDENTIFIERS_COUNT` can pin how many entries it must have: in CI
+  an unset secret writes an empty file, which must not read as clean.
 - **Known leaked captures stay out.** The blob ids of every capture the
   2026-11-06 leak hunt found are listed in the script, so a revert or
   cherry-pick cannot bring one back.
@@ -563,7 +566,7 @@ and the result is stated in the merge message.
 |---|---|---|---|---|
 | Lint | actionlint, shellcheck, ruff | PR, push | 1 | Not started |
 | Secret scan | gitleaks | PR, push (full history once) | 1 | By hand, per work package |
-| Repo policy, docs sync, version consistency | `tools/policy-check.sh --require-private` | PR, push | 1 | **Exists** for identifiers, host paths, private IPs, flasher CDN/CSP/vendor/hashes, image metadata, leaked blobs, neutral defaults and internal docs. Docs sync and version consistency not yet |
+| Repo policy, docs sync, version consistency | `tools/policy-check.sh --require-private`; the gate itself by `tests/tools/test_policy_check.sh` (fixture repos, synthetic identifiers, bash 3.2 and 5) | PR, push | 1 | **Exists** for identifiers, host paths, private IPs, flasher CDN/CSP/vendor/hashes, image metadata, leaked blobs, neutral defaults and internal docs. Docs sync and version consistency not yet |
 | Licences and notices | `tools/policy-check.sh` (to extend) | PR, push | 1 | Not started |
 | Target compile and warnings baseline | arduino-cli | PR, push | 1 | By hand; the warnings baseline is compared by eye |
 | Size budgets | `xtensa-esp32s3-elf-size` | PR, push | 1 | Not started |

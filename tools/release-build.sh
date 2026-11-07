@@ -55,7 +55,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT=${2:?--out needs a directory}; shift 2 ;;
     --build-path) BUILD_PATH=${2:?--build-path needs a directory}; shift 2 ;;
-    -h|--help) sed -n '5,40p' "$0"; exit 0 ;;
+    -h|--help) sed -n '5,39p' "$0"; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
   esac
 done
