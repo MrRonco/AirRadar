@@ -430,25 +430,29 @@ workflow, checks:
 
 ### 4.11 Repo-policy tests
 
-A checked-in script (`ci/policy.py`; Python is already the project's tooling
-language) fails CI on any of the following. It prints file:line, never the
-matched text.
+`tools/policy-check.sh` (since v7.3.0; run it before every commit, and in CI
+with `--require-private`) fails on any of the following. It prints file:line,
+never the matched text. `--help` lists the checks it implements today; the
+items below that it does not yet cover are still to do.
 
 - **Private and personal identifiers:**
   - private IPv4 ranges anywhere in tracked text (documentation ranges
     192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24 are allowed);
   - MAC addresses;
-  - absolute host paths (`/Users/`, `/home/`, `C:\Users\`). This fails
-    today, on the six `font_*.c` headers: regenerate them with relative
-    `-o` paths, or have `genassets.py` normalise the comment;
+  - absolute host paths (`/Users/`, `/home/`, `C:\Users\` followed by a
+    name), in tracked text and in `strings` of `flasher/*.bin`;
   - coordinate pairs with three or more decimals outside an allowlist (the
     demo location in `desktop/demo_home.h` is fine);
   - real hostnames other than the public services the firmware talks to.
 - **A private identifier list kept outside the repo.** The owner's real
   location, network names, hostnames and addresses are supplied to CI as a
-  secret, and as a local file outside the working tree for local runs.
-  That's what lets the check exist without itself publishing what it looks
-  for.
+  secret, and as a local file outside the working tree for local runs
+  (`$AR_PRIVATE_IDENTIFIERS`, default `~/.config/airradar/private-identifiers.txt`,
+  mode 0600). That's what lets the check exist without itself publishing what
+  it looks for. Hits are reported by entry number.
+- **Known leaked captures stay out.** The blob ids of every capture the
+  2026-11-06 leak hunt found are listed in the script, so a revert or
+  cherry-pick cannot bring one back.
 - **Neutral defaults stay neutral:**
   - `AR_DEFAULT_LAT`/`LON` are `0.0`;
   - `AR_DEFAULT_TZ` is `UTC0`;
@@ -462,8 +466,9 @@ matched text.
 - **Internal documents stay internal.** `UI_UX_REVIEW.md`, `docs/mockups/`
   and the superseded plans are never tracked (the `.gitignore` entries
   remain, and the test asserts it).
-- **Images:** files under `docs/img/` carry no EXIF or other metadata (GPS
-  in particular). What they show is the leak hunt's job (§7.3).
+- **Images:** every tracked PNG carries only pixel chunks (no `tEXt`,
+  `iTXt`, `zTXt`, `tIME`, `eXIf`) and nothing after `IEND`. What they show is
+  the leak hunt's job (§7.3).
 - **Docs match the build:**
   - the library and core pins in `BUILD.md`, `README.md` and
     `THIRD-PARTY-NOTICES.md` equal `ci/pins.env`;
@@ -471,8 +476,11 @@ matched text.
   - the font codepoint ranges in `CLAUDE.md` match the `Opts:` line of each
     `font_*.c`;
   - the verify doc matches the release workflow (§5).
-- **Flasher hygiene:** no `src=` or `href=` to a third-party origin in
-  `flasher/*.html` once ESP Web Tools is vendored.
+- **Flasher hygiene:** no `src=` or `href=` to a third-party origin and no
+  CDN name in the flasher's own files; a CSP meta tag with `default-src
+  'none'` and no inline or eval'd script; the vendored bundle matches its
+  `SHA256SUMS`; each `flasher/*.bin.sha256` matches its image.
+- **Share links:** no Amazon short-link or referral parameter in Markdown.
 
 ### 4.12 Licences and notices
 
@@ -516,8 +524,8 @@ matched text.
 |---|---|---|---|
 | Lint | actionlint, shellcheck, ruff | PR, push | 1 |
 | Secret scan | gitleaks | PR, push (full history once) | 1 |
-| Repo policy, docs sync, version consistency | `ci/policy.py` | PR, push | 1 |
-| Licences and notices | `ci/policy.py` | PR, push | 1 |
+| Repo policy, docs sync, version consistency | `tools/policy-check.sh --require-private` | PR, push | 1 |
+| Licences and notices | `tools/policy-check.sh` (to extend) | PR, push | 1 |
 | Target compile and warnings baseline | arduino-cli | PR, push | 1 |
 | Size budgets | `xtensa-esp32s3-elf-size` | PR, push | 1 |
 | Merged-image and manifest test | script | PR, push, release | 1 |
@@ -850,7 +858,7 @@ its gates blocking on `main`.
 | Phase | Content | Effort | Exit |
 |---|---|---|---|
 | **0** | This document and the `CLAUDE.md` section. The owner decides on: the OTA password/signature question (§5.1), the vendoring of ESP Web Tools, and Pages from the branch vs from Actions. | done / 0.5 | Decisions recorded |
-| **1** | CI foundation: the workflow skeleton (SHA-pinned actions, minimal permissions); actionlint, shellcheck, ruff; gitleaks (full history once); `ci/pins.env` plus the arduino-cli compile with the warnings baseline; size budgets; the merged-image and manifest test; `ci/policy.py` (identifiers, neutral defaults, untracked internal docs, version consistency, pins sync, licences and SPDX); fixing what the policy test finds (the `font_*.c` paths, the notices path, three SPDX headers); the harness built on Linux with a headless render of every scenario as a smoke test, plus the `make shots` fix. | 3–4 | All of the above green and blocking |
+| **1** | CI foundation: the workflow skeleton (SHA-pinned actions, minimal permissions); actionlint, shellcheck, ruff; gitleaks (full history once); `ci/pins.env` plus the arduino-cli compile with the warnings baseline; size budgets; the merged-image and manifest test; `tools/policy-check.sh`, started in v7.3.0 (identifiers, neutral defaults, untracked internal docs, version consistency, pins sync, licences and SPDX); fixing what the policy test finds (the `font_*.c` paths, the notices path, three SPDX headers); the harness built on Linux with a headless render of every scenario as a smoke test, plus the `make shots` fix. | 3–4 | All of the above green and blocking |
 | **2** | The logic layer and unit tests: extract the §3.1 candidates, starting with the `web.cpp` validators, `mqttParseUri` and the feeder parser; doctest; ASan + UBSan; the 32-bit build; the coverage gate at 80% per file; the §3.3 regression tests. TDD applies to all new code from here on. | 4–6 | Coverage gate blocking |
 | **3** | The deterministic harness and baselines: a frozen clock, the pinned container, baselines for every scenario, screen and unit system, the regeneration workflow input, and repaint budgets. | 2–3 | Baselines and repaint budgets blocking |
 | **4** | Flasher and analysis: vendor ESP Web Tools, add the CSP; Playwright smoke, axe, phone widths and the CSP-violation test; cppcheck and clang-tidy with baselines. | 2–3 | Gates blocking; the flasher makes no third-party requests |
