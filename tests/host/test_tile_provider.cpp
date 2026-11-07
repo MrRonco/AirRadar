@@ -1,0 +1,130 @@
+// Host tests for logic/tile_provider: the tile URL template, the provider's
+// tone remap and the luma both the resampler and tile_guard use. Every
+// expected value below is worked out by hand in the comment beside it, not
+// read back from the code (rule 27).
+#include <string.h>
+#include "minitest.h"
+#include "config.h"
+#include "logic/tile_provider.h"
+
+namespace {
+const char kEsriHost[] = "server.arcgisonline.com";
+const char kEsriPath[] = "/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}";
+const char kEsriZ7[] =
+    "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/"
+    "MapServer/tile/7/42/63";
+}  // namespace
+
+// Esri's REST path is z/y/x: the template, not the code, carries the order.
+TEST(tile_url_esri_is_z_y_x) {
+  char url[192];
+  CHECK(tileUrlFormat(url, sizeof(url), kEsriHost, kEsriPath, 7, 63, 42));
+  CHECK_EQ((const char*)url, kEsriZ7);
+  CHECK(tileUrlFormat(url, sizeof(url), "basemaps.cartocdn.com", "/dark_nolabels/{z}/{x}/{y}.png",
+                      9, 300, 5));
+  CHECK_EQ((const char*)url, "https://basemaps.cartocdn.com/dark_nolabels/9/300/5.png");
+  // The grid's corners: 0 and 2^z - 1 are tiles, and z 0 has exactly one.
+  CHECK(tileUrlFormat(url, sizeof(url), "h", "/{z}/{x}/{y}", 0, 0, 0));
+  CHECK_EQ((const char*)url, "https://h/0/0/0");
+  CHECK(tileUrlFormat(url, sizeof(url), "h", "/{z}/{x}/{y}", 30, 1073741823, 1073741823));
+  CHECK_EQ((const char*)url, "https://h/30/1073741823/1073741823");
+  // A template may repeat or omit a field.
+  CHECK(tileUrlFormat(url, sizeof(url), "h", "/{z}{z}", 3, 1, 2));
+  CHECK_EQ((const char*)url, "https://h/33");
+}
+
+// It fits exactly or it fails -- never a truncated URL that fetches some
+// other tile.
+TEST(tile_url_exact_fit_and_overflow) {
+  const size_t n = strlen(kEsriZ7);
+  char url[192];
+  memset(url, 'x', sizeof(url));
+  CHECK(tileUrlFormat(url, n + 1, kEsriHost, kEsriPath, 7, 63, 42));
+  CHECK_EQ(strlen(url), n);
+  for (size_t cap : {n, n - 1, (size_t)8, (size_t)1}) {
+    memset(url, 'x', sizeof(url));
+    CHECK(!tileUrlFormat(url, cap, kEsriHost, kEsriPath, 7, 63, 42));
+    CHECK_EQ(url[0], '\0');
+  }
+  CHECK(!tileUrlFormat(url, 0, kEsriHost, kEsriPath, 7, 63, 42));
+  CHECK_EQ(url[0], '\0');                          // cap 0: not even the NUL is written
+}
+
+TEST(tile_url_rejects_bad_templates_and_off_grid_tiles) {
+  char url[192];
+  const char* bad[] = {"/{q}", "/{z", "/{zz}", "/}", "/{}", "/{Z}", "/{x}{", "/{{z}}"};
+  for (const char* t : bad) {
+    CHECK(!tileUrlFormat(url, sizeof(url), "h", t, 1, 0, 0));
+    CHECK_EQ(url[0], '\0');
+  }
+  CHECK(!tileUrlFormat(url, sizeof(url), "h", "/{z}/{x}/{y}", 7, 128, 0));    // x = 2^7
+  CHECK(!tileUrlFormat(url, sizeof(url), "h", "/{z}/{x}/{y}", 7, 0, 128));
+  CHECK(!tileUrlFormat(url, sizeof(url), "h", "/{z}/{x}/{y}", 7, -1, 0));
+  CHECK(!tileUrlFormat(url, sizeof(url), "h", "/{z}/{x}/{y}", 7, 0, -1));
+  CHECK(!tileUrlFormat(url, sizeof(url), "h", "/{z}/{x}/{y}", -1, 0, 0));
+  CHECK(!tileUrlFormat(url, sizeof(url), "h", "/{z}/{x}/{y}", 31, 0, 0));
+  CHECK(!tileUrlFormat(url, sizeof(url), nullptr, "/{z}", 1, 0, 0));
+  CHECK(!tileUrlFormat(url, sizeof(url), "h", nullptr, 1, 0, 0));
+  CHECK(!tileUrlFormat(nullptr, sizeof(url), "h", "/{z}", 1, 0, 0));
+}
+
+// The owner's remap for Esri World Dark Gray Base, as configured:
+//   L' = clamp(12 + (68 - L) * 26 / 28)
+TEST(tile_tone_esri_values) {
+  const TileTone t = {AR_TILE_TONE_BASE, AR_TILE_TONE_PIVOT, AR_TILE_TONE_NUM, AR_TILE_TONE_DEN};
+  CHECK_EQ(t.base, 12);
+  CHECK_EQ(t.pivot, 68);
+  CHECK_EQ(t.num, 26);
+  CHECK_EQ(t.den, 28);
+  CHECK_EQ((int)tileToneApply(t, 68), 12);         // the pivot lands on the base
+  CHECK_EQ((int)tileToneApply(t, 34), 43);         // water: 12 + 884/28 = 12 + 31
+  CHECK_EQ((int)tileToneApply(t, 0), 75);          // 12 + 1768/28 = 12 + 63
+  CHECK_EQ((int)tileToneApply(t, 255), 0);         // 12 - 173 clamps to 0
+  CHECK_EQ((int)tileToneApply(t, 81), 0);          // 12 + (-338/28 = -12)
+  // C truncates toward zero; a floor would give 0 and 5. The preview tool
+  // mirrors this, so these two are where a careless port would differ.
+  CHECK_EQ((int)tileToneApply(t, 80), 1);          // 12 + (-312/28 = -11)
+  CHECK_EQ((int)tileToneApply(t, 75), 6);          // 12 + (-182/28 = -6)
+}
+
+TEST(tile_tone_identity_clamps_and_degenerate) {
+  const TileTone id = {0, 0, -1, 1};
+  for (int l = 0; l < 256; l++) CHECK_EQ((int)tileToneApply(id, l), l);
+  const TileTone zeroDen = {40, 3, 9, 0};          // a config typo, not a crash
+  for (int l = 0; l < 256; l++) CHECK_EQ((int)tileToneApply(zeroDen, l), l);
+  const TileTone hi = {300, 0, 0, 1};
+  CHECK_EQ((int)tileToneApply(hi, 10), 255);
+  const TileTone lo = {-300, 0, 0, 1};
+  CHECK_EQ((int)tileToneApply(lo, 10), 0);
+  // Out-of-range input is clamped to a luma first.
+  CHECK_EQ((int)tileToneApply(id, -5), 0);
+  CHECK_EQ((int)tileToneApply(id, 999), 255);
+  // Extreme constants must not overflow: 2^31-ish products, done in 64 bits.
+  const TileTone huge = {0, 2000000000, 2000000000, 1};
+  CHECK_EQ((int)tileToneApply(huge, 0), 255);
+  const TileTone negHuge = {0, -2000000000, 2000000000, 1};
+  CHECK_EQ((int)tileToneApply(negHuge, 0), 0);
+}
+
+TEST(tile_tone_lut_matches_apply) {
+  const TileTone t = {AR_TILE_TONE_BASE, AR_TILE_TONE_PIVOT, AR_TILE_TONE_NUM, AR_TILE_TONE_DEN};
+  uint8_t lut[256];
+  memset(lut, 0xEE, sizeof(lut));
+  tileToneLut(t, lut);
+  for (int l = 0; l < 256; l++) CHECK_EQ(lut[l], tileToneApply(t, l));
+}
+
+// swap565: the high byte of RGB565 first.
+TEST(swap565_luma_values) {
+  CHECK_EQ((int)swap565Luma(0x0000), 0);
+  // White: 248, 252, 248 -> (19096 + 37800 + 7192) >> 8 = 64088 >> 8 = 250.
+  CHECK_EQ((int)swap565Luma(0xFFFF), 250);
+  // Esri open water (35,34,39) packs to RGB565 0x2104 = (4,8,4) -> 32,32,32,
+  // swapped 0x0421 -> (32 * 256) >> 8 = 32.
+  CHECK_EQ((int)swap565Luma(0x0421), 32);
+  // Pure red RGB565 0xF800, swapped 0x00F8: 248 * 77 >> 8 = 74.
+  CHECK_EQ((int)swap565Luma(0x00F8), 74);
+  // Unswapped red read as swap565 is a blue-green: 0xF800 -> RGB565 0x00F8 =
+  // (0, 7, 24) -> 0, 28, 192 -> (4200 + 5568) >> 8 = 38. Byte order matters.
+  CHECK_EQ((int)swap565Luma(0xF800), 38);
+}

@@ -187,6 +187,17 @@
 // The scope wants a GROUND, not a map. Same tile server, same cache path.
 #define AR_TILE_STYLE  "dark_nolabels"
 #define AR_TILE_ATTRIB "(C) OSM - CARTO"
+// Provider tone remap (logic/tile_provider), applied to each pixel's luma
+// before the tint: L' = clamp(BASE + (PIVOT - L) * NUM / DEN), C integer
+// arithmetic. The identity is 0, 0, -1, 1. For Esri World Dark Gray Base it
+// inverts the ground about its land grey: land (~68) falls to ~12, open
+// water (34) rises to 43, and the lighter roads and borders (81 and up) go
+// to 0. Previewed with firmware/tools/tintpreview.py, which reads these four
+// from this file.
+#define AR_TILE_TONE_BASE   12
+#define AR_TILE_TONE_PIVOT  68
+#define AR_TILE_TONE_NUM    26
+#define AR_TILE_TONE_DEN    28
 // The map cache's recipe (rule 24): everything the cached pixels depend on
 // besides the place -- provider, style, tone, tint, lens, bezel, resample.
 // Bump it whenever any of them changes; an older file then fails its own
