@@ -44,10 +44,17 @@ bool webFetchAllowed(const char* site, const char* mode, const char* dest, bool 
 // (webRoutePolicy). With a password every route needs it, so whoever gets
 // this far has supplied it and sees full precision. MQTT is not the web and
 // is unaffected.
+//
+// R3-S3 (owner decision 2026-11-07) goes further: without a password the web
+// serves no per-aircraft data at all -- no list, no nearest, no selected
+// target, no /api/select -- because the in-range set with its positions puts
+// home inside the receiver's range circle however the distances are
+// rounded. Aggregate counts (/api/state, /metrics) stay.
 struct WebPrivacy {
   bool homeCoords;      // home lat/lon in JSON and in the console form
   bool exactDistance;   // false: dist_km rounded to whole kilometres
   bool bearing;         // nearest-aircraft bearing from home
+  bool traffic;         // any per-aircraft data: list, nearest, selected (R3-S3)
 };
 WebPrivacy webPrivacyFor(bool passwordSet);
 double webDistanceShown(double km, const WebPrivacy& p);

@@ -205,12 +205,20 @@ static const char kNoPassScreenMsg[] =
     "Refused: the panel mirror shows the map around your home, so it needs a "
     "Web & API password. Set one on the panel (Settings > Web & API password).";
 
+// R3-S3: what /api/state and the console say in place of the traffic list.
+static const char kTrafficHiddenMsg[] =
+    "Traffic is hidden until a Web & API password is set: the list of aircraft "
+    "in range shows where this radar is. Set one on the panel (Settings > "
+    "Web & API password).";
+
 static bool guard(WebRoute r) {
   sendSecurityHeaders();
   if (!authed()) return false;
   if (webRoutePolicy(r, passwordSet()) == WEB_ALLOW) return true;
   Serial.printf("[web] refused without a password: %s\n", server.uri().c_str());
-  server.send(403, "text/plain", r == WR_SCREEN ? kNoPassScreenMsg : kNoPassMsg);
+  server.send(403, "text/plain", r == WR_SCREEN       ? kNoPassScreenMsg
+                                 : r == WR_API_SELECT ? kTrafficHiddenMsg
+                                                      : kNoPassMsg);
   return false;
 }
 
@@ -636,7 +644,9 @@ static void htmlAppendFooter(String& h, const char* nonce) {
          "function D(km){var v=km*DK;return v.toFixed(v>=100?0:1)+' '+DU}"
          "function T(){fetch('/api/state').then(function(r){return r.json()}).then(function(d){"
          "var b='',f=d.flights||[];"
-         "if(!f.length){b='<tr><td colspan=7 class=n>no aircraft in range</td></tr>'}"
+         // R3-S3: no password, no list -- say so, never "no aircraft".
+         "if(d.traffic_hidden){b='<tr><td colspan=7 class=n>'+E(d.traffic_note)+'</td></tr>'}"
+         "else if(!f.length){b='<tr><td colspan=7 class=n>no aircraft in range</td></tr>'}"
          // B12, four faults in one template. No squawk column at all, so an
          // emergency was structurally invisible here. A blank callsign where
          // the panel falls back to hex. A JS slice(0,22) cutting operators
@@ -971,6 +981,8 @@ static void jsonFillFlight(JsonObject o, const Track& t, const WebPrivacy& pv) {
   o["dist_km"] = webDistanceShown(haversineKm(g_set.homeLat, g_set.homeLon, t.lat, t.lon), pv);
 }
 
+static void jsonFillTraffic(JsonDocument& doc, const WebPrivacy& pv);
+
 static void handleApiState() {
   if (!guard(WR_API_STATE)) return;
   DynamicJsonDocument doc(kStateDocBytes);
@@ -1005,6 +1017,21 @@ static void handleApiState() {
   jiss["valid"] = iss.valid;
   jiss["lat"] = iss.lat;
   jiss["lon"] = iss.lon;
+  // R3-S3: counts above, and no per-aircraft field below, without a password.
+  if (!pv.traffic) {
+    doc["traffic_hidden"] = true;
+    doc["traffic_note"] = kTrafficHiddenMsg;
+  } else {
+    jsonFillTraffic(doc, pv);
+  }
+  String out;
+  out.reserve(kStateOutReserve);
+  serializeJson(doc, out);
+  server.send(200, "application/json", out);
+}
+
+// The per-aircraft half of /api/state: only ever with a password (R3-S3).
+static void jsonFillTraffic(JsonDocument& doc, const WebPrivacy& pv) {
   Track* near = tracksNearest();
   if (near) {
     JsonObject jn = doc.createNestedObject("nearest");
@@ -1020,10 +1047,6 @@ static void handleApiState() {
   JsonArray fl = doc.createNestedArray("flights");
   for (int i = 0; i < g_orderN; i++)
     jsonFillFlight(fl.createNestedObject(), g_tracks[g_orderIdx[i]], pv);
-  String out;
-  out.reserve(kStateOutReserve);
-  serializeJson(doc, out);
-  server.send(200, "application/json", out);
 }
 
 static void handleApiConfigGet() {

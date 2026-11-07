@@ -91,9 +91,11 @@ down; none blocks the release.
 - **The open console still allows some things without a password.** These are
   the owner's design, and the review's remaining gaps:
   - `GET /api/config` shows the feeder URL (since R2-S5 without any
-    `user:pass` in it), the SSID and the static addressing. The home position
-    is no longer served without a password (R2-S6); aircraft positions are,
-    and with the range ring they bound home to the scope's disc.
+    `user:pass` in it), the SSID and the static addressing. Neither the home
+    position (R2-S6) nor the traffic list (R3-S3) is served without a
+    password; `/api/state` and `/metrics` keep aggregate counts only, and
+    `/api/stalls` keeps the bounding box of each long loop pass's repaint,
+    a union over the whole screen that names no aircraft.
 
 ## Still parked
 

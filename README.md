@@ -185,12 +185,16 @@ reached the console first could set one and lock you out. After that it can also
 changed from the console. It must be **8–64 printable ASCII characters**. A shorter
 password set before v7.3.0 keeps working; it just cannot be set again.
 
-Without a password, the read-only routes, `/save` (location, labels, units and
-clock) and `/api/select` stay open on your LAN, as they always have, but they do
-not give away where the panel is: `/api/state` and `/api/config` leave out the
-home `lat`/`lon`, distances are rounded to whole kilometres, the nearest aircraft
-has no bearing, the console's location fields are blank (left blank, they keep the
-stored values), and `/screen.bmp`, which shows the map around home, answers 403.
+Without a password, the read-only routes and `/save` (location, labels, units and
+clock) stay open on your LAN, but they do not give away where the panel is.
+`/api/state` and `/api/config` leave out the home `lat`/`lon`, and the console's
+location fields are blank (left blank, they keep the stored values). **The traffic
+list is hidden too**: aircraft in range, with their positions, would put home inside
+the radar's range circle. `/api/state` carries the counts (`in_range`, `heard`,
+`coasting`, `in_range_total`) with `traffic_hidden: true` and a note in place of the
+`flights`, `nearest` and `selected` fields, the console's traffic table shows that
+note, and `/api/select`, which would confirm whether a given aircraft is in range,
+answers 403. `/screen.bmp`, which shows the map around home, answers 403 as well.
 Once a password is set, whoever supplies it gets everything at full precision.
 MQTT is not affected.
 
@@ -225,11 +229,11 @@ from the feed or the route lookup is escaped.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/state` | Full track list + device state as JSON |
+| `GET /api/state` | Device state and counts as JSON, plus the full track list (`flights`, `nearest`, `selected`) once a password is set |
 | `GET` / `POST /api/config` | Read or write every setting. Booleans must be `1`/`0`/`true`/`false`/`on`/`off`; anything else is a 400. Secrets are never served: `mqtturi` and `feed` come back without their `user:pass`, and posting that redacted value back keeps the stored credentials |
 | `GET /metrics` | Prometheus format, including `heap_free` / `heap_min` / `heap_largest` and the series below |
 | `GET /screen.bmp` | The live 800×480 framebuffer as a BMP. Needs a password: it shows the map around home |
-| `POST /api/select` | Pin an aircraft on the panel by ICAO hex |
+| `POST /api/select` | Pin an aircraft on the panel by ICAO hex. Needs a password, like the track list |
 | `POST /api/probe` | Device-side fetch test — settles "is it my firewall or your firmware?" POST only; a GET answers 405 |
 | `GET /api/stalls` | Per-stage loop timing, flushed pixels and their bounding box |
 | `GET /api/heapwalk` | Live heap blocks *with their contents*. **Bench builds only**: compiled in only when `AR_DIAG` is defined, never in a release |
@@ -258,7 +262,7 @@ The reason labels are fixed firmware tokens, never upstream text.
 history:
 
 ```bash
-curl -s -u admin http://airradar.local/api/state | jq '.tracks[0]'
+curl -s -u admin http://airradar.local/api/state | jq '.flights[0]'
 curl -u admin --data-urlencode url=http://<your-pi>:8080/data/aircraft.json \
      http://airradar.local/api/probe
 curl -u admin -F "update=@airradar-ota.bin" http://airradar.local/update
