@@ -39,7 +39,7 @@ in most rows.
 | Area | Today | Gap |
 |---|---|---|
 | CI | **None.** There is no workflow; `.github/` holds only `FUNDING.yml`. | Every gate below. |
-| Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **329 + 22 tests, 0 failed checks**, 36 logic files, plus the vendored TJpgDec (`third_party/tjpgd/`, C, same sanitizers). It links OpenSSL 3's libcrypto as the oracle for the OTA framing. A second binary, `run_core`, links real firmware modules the logic suite cannot reach (`core/tracks.cpp` with `desktop/shim/`, and `net/feed_stream.h` with ArduinoJson 6.21.6 from the Arduino library folder), because the round-2 review's mutants survived exactly there. Since rc3 it also runs the production feed reader, `DeadlineStream` and `StreamByteReader` from `net/deadline_stream.h`, over a scripted client (`tests/host/net_shim/Client.h` carries the core's `Stream`/`Client` interface), so the budget stops and the no-over-read property are tested on the classes the device runs. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
+| Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **336 + 22 tests, 0 failed checks**, 37 logic files, plus the vendored TJpgDec (`third_party/tjpgd/`, C, same sanitizers). It links OpenSSL 3's libcrypto as the oracle for the OTA framing. A second binary, `run_core`, links real firmware modules the logic suite cannot reach (`core/tracks.cpp` with `desktop/shim/`, and `net/feed_stream.h` with ArduinoJson 6.21.6 from the Arduino library folder), because the round-2 review's mutants survived exactly there. Since rc3 it also runs the production feed reader, `DeadlineStream` and `StreamByteReader` from `net/deadline_stream.h`, over a scripted client (`tests/host/net_shim/Client.h` carries the core's `Stream`/`Client` interface), so the budget stops and the no-over-read property are tested on the classes the device runs. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
 | Coverage | `make -C tests/host coverage` (clang source-based) over **both** binaries, one merged profile. It reports every logic file plus `net/feed_stream.h` and `net/deadline_stream.h`, and `tests/host/cov_floor.sh` **fails the run** if any of them, or `tracksApplyPending` in `core/tracks.cpp`, is below 80% of lines. At rc3: lowest file `feed_policy.cpp` 89.6%, both readers 100%, `tracksApplyPending` 98.7%; total 99.1% lines. | The rest of `core/tracks.cpp` (selection, dead reckoning) is reported per function but not gated: 51.7% of the file. |
 | Browser tests | `tests/web/`: Playwright tests for the console (`console_csp`, `console_xss`, via `run.sh`) and the flasher (`flasher.test.mjs`, via `npm test`, Playwright pinned by lockfile). | Not in CI; no axe scan. |
 | Release checks | `tests/release/no-diag-endpoints.sh` (no `AR_DIAG` endpoint in a release ELF) and `ota-rollback-hook.sh` (the `verifyRollbackLater` override is linked); `tests/tools/test_ota_sign.sh` (the signer, with throwaway keys); `tests/tools/test_release_out.sh` (`release-build.sh --out` refuses anything but its own output). | Run by hand. |
@@ -374,7 +374,7 @@ untrusted input:
 
 | Target | Input source | Trust |
 |---|---|---|
-| Feeder `aircraft.json` (both dialects) through the real filter and `parsePlane` | LAN feeder (plain HTTP), airplanes.live | Untrusted |
+| Feeder `aircraft.json` (both dialects) through the real filter and `parsePlane` | LAN feeder (plain HTTP), the cloud fallback (adsb.lol) | Untrusted |
 | adsbdb route JSON, Open-Meteo JSON, open-notify JSON | Internet; ISS is plain HTTP | Untrusted |
 | `mqttParseUri` | Console form, `/api/config` | User |
 | `/api/config` POST body through `apiCfgValidate` | LAN client | Untrusted |
@@ -614,7 +614,7 @@ and the result is stated in the merge message.
 | Merged-image and manifest test | script | PR, push, release | 1 | **Exists** inside `tools/release-build.sh` (components byte-identical, byte 2 = DIO, NVS all `0xFF`, hashes); no manifest check |
 | Release ELF checks | `tests/release/*.sh` | release | 1 | **Exists**: no `AR_DIAG` endpoint, rollback hook linked |
 | Harness build and headless smoke | make, SDL2 | PR, push | 1 | By hand (`make shots`, all 9 scenarios) |
-| Unit tests (64- and 32-bit), ASan + UBSan | `tests/host` (`minitest.h`) | PR, push | 2 | **Exists**, 64-bit only: 329 + 22 tests, 0 failed |
+| Unit tests (64- and 32-bit), ASan + UBSan | `tests/host` (`minitest.h`) | PR, push | 2 | **Exists**, 64-bit only: 336 + 22 tests, 0 failed |
 | Coverage ≥ 80% per logic file | llvm-cov | PR, push | 2 | **Exists and fails the run** locally (`cov_floor.sh`, since rc3); not yet in CI |
 | OTA signer | `tests/tools/test_ota_sign.sh` | PR, push, release | 2 | **Exists** |
 | Release output guard | `tests/tools/test_release_out.sh` | PR, push, release | 2 | **Exists** |

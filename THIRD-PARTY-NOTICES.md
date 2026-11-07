@@ -121,7 +121,7 @@ in this repository, but each has its own terms:
 | Service | Used for |
 |---|---|
 | Your own readsb / tar1090 feeder | Aircraft positions (primary) |
-| [airplanes.live](https://airplanes.live) | Aircraft positions (fallback) |
+| [adsb.lol](https://www.adsb.lol) | Aircraft positions (fallback). The data is licensed under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/); AirRadar displays it and stores none of it |
 | [adsbdb](https://www.adsbdb.com) | Airline names and routes |
 | [Open-Meteo](https://open-meteo.com) | Weather |
 | open-notify | ISS position |

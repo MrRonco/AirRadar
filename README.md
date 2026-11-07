@@ -42,7 +42,7 @@ the device. The only things you supply are Wi-Fi, coordinates and a Web & API pa
 
 | | |
 |---|---|
-| **Feeder-first** | Reads `aircraft.json` from any readsb/tar1090 feeder (adsb.im, PiAware, dump1090-fa) at 2 s. Falls back to airplanes.live when the feeder cannot be reached, and snaps back on its own. |
+| **Feeder-first** | Reads `aircraft.json` from any readsb/tar1090 feeder (adsb.im, PiAware, dump1090-fa) at 2 s. Falls back to adsb.lol when the feeder cannot be reached, and snaps back on its own. |
 | **It never stops moving** | Targets are dead-reckoned from heading and ground speed between polls. Lose a report and the glyph goes translucent and *coasts* along its last vector before dropping at 60 s. |
 | **Reads at a glance** | Glyph colour encodes altitude band, glyph size encodes proximity, a white ring marks selection, a square marks military, gold marks your watchlist. **Red is reserved for emergency squawks** — 7500, 7600, 7700 — and nothing else uses it. |
 | **Real base map** | Esri World Dark Gray Base tiles, keyless, stitched on-device into one 800×480 image behind the whole screen, dimmed outside your coverage radius so the disc still reads as the instrument. See [Data sources](#data-sources). |
@@ -358,7 +358,7 @@ Honest notes, all learned the hard way:
 | Part | Notes |
 |---|---|
 | USB-C cable and a 5 V supply | Power and flashing. ~500 mA. |
-| An ADS-B receiver on your LAN | *Optional.* Without one it runs entirely on airplanes.live. A Raspberry Pi running [adsb.im](https://adsb.im) with an RTL-SDR dongle is the usual pairing. |
+| An ADS-B receiver on your LAN | *Optional.* Without one it runs entirely on adsb.lol. A Raspberry Pi running [adsb.im](https://adsb.im) with an RTL-SDR dongle is the usual pairing. |
 | A stand or frame | *Optional.* The board has mounting holes; it sits fine on a desk stand. |
 
 Full pin map, panel timings, the GT911 reset sequence and the I²C expander details are
@@ -513,7 +513,7 @@ The base map is not, at the moment: see below.
 
 With your own feeder, the aircraft data path is your antenna to your panel. Your
 coordinates do leave the device in two places: the weather query, and the
-airplanes.live fallback, which asks for the aircraft around your position. The
+adsb.lol fallback, which asks for the aircraft around your position. The
 fallback runs only when your feeder cannot be reached or answers with an error. A
 feeder that answers but sends something the panel cannot read is reported on
 `/metrics` and never sent to the cloud instead.
@@ -521,15 +521,16 @@ feeder that answers but sends something the panel cannot read is reported on
 | Source | Used for | Cadence |
 |---|---|---|
 | Your feeder (readsb/tar1090) | Aircraft — **primary** | 2 s |
-| [airplanes.live](https://airplanes.live) | Aircraft — fallback when the feeder is unreachable | 8 s |
+| [adsb.lol](https://www.adsb.lol) | Aircraft — fallback when the feeder is unreachable. Data under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | 8 s |
 | [adsbdb](https://www.adsbdb.com) | Airline name, origin → destination | Lazy, cached to flash |
 | [Open-Meteo](https://open-meteo.com) | Local conditions and wind | ~15 min |
 | [Esri World Dark Gray Base](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer) | Dark base map tiles, keyless. Credit: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community (the layer's own copyright text) — shown on the panel under the scope and in the web console footer | Once per {lat, lon, range}, cached to flash |
 | [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) | Airline logos — *optional layer, no licence granted*; fetched from a pinned commit | On demand, cached to flash |
 | open-notify | ISS overhead | 15 s |
 
-The 8 s fallback interval is **API courtesy** — airplanes.live is free and unmetered, so
-please do not tighten it. Your own feeder is polled at 2 s because it is yours.
+The 8 s fallback interval is **API courtesy** — adsb.lol is a free, community-run
+service, so please do not tighten it. (Until v7.3.0 the fallback was airplanes.live,
+which now refuses keyless requests.) Your own feeder is polled at 2 s because it is yours.
 
 > [!NOTE]
 > **v7.3.0 moved the base map from CARTO to Esri.** CARTO's raster basemaps now
@@ -801,7 +802,7 @@ in July 2026. Nothing of that codebase remains — v7 is a ground-up LVGL applic
 different hardware — but AirRadar is released under the GPL in keeping with that origin.
 See [`docs/HISTORY.md`](docs/HISTORY.md) for the whole arc, wrong turns included.
 
-Aircraft data from your own receiver and [airplanes.live](https://airplanes.live).
+Aircraft data from your own receiver and [adsb.lol](https://www.adsb.lol) (ODbL 1.0).
 Routes from [adsbdb](https://www.adsbdb.com). Weather from
 [Open-Meteo](https://open-meteo.com). Base map: Esri, HERE, Garmin, ©
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, and the

@@ -91,6 +91,13 @@ down; none blocks the release.
   cached map until a verified Esri fetch replaces it (R2-C1, and an older
   recipe is kept the same way). `firmware/tools/tintpreview.py` previews it.
   The panel and the web console carry Esri's credit.
+- **Cloud aircraft source — resolved in v7.3.0.** airplanes.live began
+  answering every keyless request with 403 ("Please contact us"), so the
+  fallback heard nothing, on v7.2.6 as well. The owner chose **adsb.lol**:
+  the same readsb `/v2/point` query and `ac` reply, keyless, its data under
+  ODbL 1.0. The position is still sent to 4 decimals (owner decision). The
+  provider is the one constant `AR_CLOUD_API`, and adsb.lol offers keys on
+  request, so a future key requirement means an NVS-stored key, like the map.
 - **A forged base map, once cached, stays.** Tiles come over TLS with no
   certificate check, like every fetch here. An attacker on the path of one
   successful fetch (an open network at first run, a hostile router) can serve
