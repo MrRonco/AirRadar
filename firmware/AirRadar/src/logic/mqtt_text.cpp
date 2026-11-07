@@ -68,9 +68,22 @@ void mqttUriForLog(const char* uri, char* out, size_t cap) {
   }
 }
 
-bool mqttSafeText(const char* in, char* out, size_t cap) {   // STUB until B11 alphabet
+static bool payloadOk(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+         c == ' ' || c == '.' || c == '_' || c == '-';
+}
+
+bool mqttSafeText(const char* in, char* out, size_t cap) {
+  if (!out || cap == 0) return false;
+  out[0] = '\0';
+  if (!in) return false;
   size_t n = 0;
-  for (; in && in[n] && n + 1 < cap; n++) out[n] = in[n];
-  if (cap) out[n] = '\0';
+  for (; *in && n + 1 < cap; in++) {
+    if (!payloadOk(*in)) continue;
+    if (*in == ' ' && n == 0) continue;     // leading spaces
+    out[n++] = *in;
+  }
+  while (n > 0 && out[n - 1] == ' ') n--;   // trailing (callsigns are padded)
+  out[n] = '\0';
   return n > 0;
 }

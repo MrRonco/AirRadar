@@ -195,15 +195,19 @@ static void mqttPublishStates(uint32_t nowMs) {
   if (g_feedMsgRate >= 0.0f) snprintf(buf, sizeof(buf), "%.1f", g_feedMsgRate);
   else                       snprintf(buf, sizeof(buf), "-1");
   mqttPublishState("feed_rate", buf);
-  mqttPublishState("source", mqttSourceName(nowMs));
+  // Payloads Home Assistant displays hold [A-Za-z0-9 ._-] only: the source
+  // name comes from the configured feeder URL, the callsign off the ADS-B
+  // wire (logic/mqtt_text). Topics are fixed strings and carry neither.
+  char src[24];
+  if (!mqttSafeText(mqttSourceName(nowMs), src, sizeof(src))) strlcpy(src, "LOCAL", sizeof(src));
+  mqttPublishState("source", src);
 
   Track* nr = tracksNearest();
   if (nr) {
     char name[16];
-    const char* fl = nr->flight;
-    while (*fl == ' ') fl++;                       // callsigns are space-padded
-    snprintf(name, sizeof(name), "%s", *fl ? fl : nr->hex);
-    for (int i = (int)strlen(name) - 1; i >= 0 && name[i] == ' '; i--) name[i] = '\0';
+    if (!mqttSafeText(nr->flight, name, sizeof(name)) &&
+        !mqttSafeText(nr->hex, name, sizeof(name)))
+      strlcpy(name, "unknown", sizeof(name));
     mqttPublishState("nearest", name);
     snprintf(buf, sizeof(buf), "%.1f",
              haversineKm(g_set.homeLat, g_set.homeLon, nr->lat, nr->lon));
