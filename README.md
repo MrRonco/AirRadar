@@ -462,11 +462,13 @@ please do not tighten it. Your own feeder is polled at 2 s because it is yours.
 > `airradar_map_status{reason="provider_placeholder"}`. It retries with a backoff that
 > grows to once an hour.
 >
-> **That includes devices upgraded from v7.2.6.** v7.3.0 checks every cached map file
-> against a new integrity record, and files written by earlier versions have none, so
-> they are discarded and refetched once, and the refetch currently gets the
-> placeholder. Aircraft, routes, weather and everything else work as before. No
-> replacement provider or key has been chosen yet.
+> **Devices upgraded from v7.2.6 keep their map.** Files written by earlier versions
+> have no integrity record, so v7.3.0 cannot prove which range each one shows; while
+> the home location is unchanged it shows each for its own range anyway, and replaces
+> it in place once a verified fetch succeeds. Nothing is deleted at upgrade. A new
+> install, or a device whose location changes, has no such map to keep. Aircraft,
+> routes, weather and everything else work as before. No replacement provider or key
+> has been chosen yet.
 
 ---
 

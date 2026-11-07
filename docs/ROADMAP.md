@@ -47,9 +47,10 @@ down; none blocks the release.
 
 - **A base map source.** CARTO's raster basemaps now need an API key, and
   keyless requests get an "API KEY REQUIRED" placeholder tile. v7.3.0 refuses
-  it and never caches it, so every panel currently draws its scope with no map
-  (`airradar_map_status{reason="provider_placeholder"}`), including devices
-  upgraded from v7.2.6, whose old caches fail the new integrity check. The
+  it and never caches it, so a panel with no usable cached map draws its scope
+  with no map (`airradar_map_status{reason="provider_placeholder"}`). Devices
+  upgraded from v7.2.6 keep showing the map they had cached until a verified
+  fetch replaces it (R2-C1). The
   options are a key stored in NVS, another keyless provider, or no map. **Owner
   decision pending.** `firmware/tools/tintpreview.py` and the harness's `--map`
   path are blocked on the same answer.
