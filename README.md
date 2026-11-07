@@ -115,16 +115,18 @@ URL. After that nothing needs a computer — the whole settings tree lives behin
 
 <div align="center">
 
-<img src="docs/img/panel-settings.png" width="700" alt="The on-device settings screen scrolled to the Display group: target labels, night mode, weather strip, units, 12/24-hour clock and time zone on the left; Wi-Fi, IP mode, feeder and Home Assistant on the right; a pinned footer below both">
+<img src="docs/img/panel-settings.png" width="700" alt="The on-device settings screen on its Network tab: four tabs, Radar, Display, Network and System, on the title line, Network underlined; the Network card with Wi-Fi, IP mode, feeder and Home Assistant on the left; the Web access card with the web password and the device's address on the right">
 
-<sub>Settings on the panel, scrolled to the Display group. Location, favourites and range;
-metric/imperial units and a time zone picked from a list rather than typed as a POSIX string;
-class, altitude and watchlist filters; Wi-Fi, static IP, feeder URL and Home Assistant. Rows are
-44 px so a fingertip is the unit of design, not a cursor. The credential under SYSTEM is the
-<b>Web &amp; API password</b> — it was called a panel password for four versions and never locked
-the panel, which is the sort of thing only a stranger reading the label notices. The footer stays
-pinned while the columns scroll. Captured from the desktop harness, which has no real network
-settings to redact.</sub>
+<sub>Settings on the panel, on its Network tab. Four tabs, two cards each, nothing to scroll:
+<b>Radar</b> has location, favourites and range, then the class, altitude and watchlist filters;
+<b>Display</b> has labels, night mode, metric/imperial units and a time zone picked from a list
+rather than typed as a POSIX string, then the map layers; <b>Network</b> has Wi-Fi, static IP,
+feeder URL and Home Assistant, then <b>Web access</b>: the <b>Web &amp; API password</b> beside
+the address you type it at; <b>System</b> has reboot, then the version, name and source. Rows are
+44 px so a fingertip is the unit of design, not a cursor. The password was called a panel password
+for four versions and never locked the panel, which is the sort of thing only a stranger reading
+the label notices. Settings reopens on the tab you last used, until the next reboot. Captured
+from the desktop harness, which has no real network settings to redact.</sub>
 
 </div>
 
@@ -175,11 +177,11 @@ requester agrees with itself, which under DNS rebinding it always does.
 - `/save` refuses a change of feeder URL (the console shows it read-only), because
   it makes the device fetch whatever URL it names, every few seconds. The touchscreen
   can still change it;
-- the panel shows a banner above the scope, **WEB CONSOLE OPEN · SET A PASSWORD IN
-  SETTINGS**, which goes away as soon as a password is set.
+- the panel shows a banner above the scope, **WEB CONSOLE OPEN · SETTINGS › NETWORK**,
+  which goes away as soon as a password is set.
 
-**The first password can only be set on the touchscreen** (Settings → SYSTEM → Web &
-API password). No web route can set it while it is empty, because otherwise whoever
+**The first password can only be set on the touchscreen** (Settings → NETWORK → Web
+password). No web route can set it while it is empty, because otherwise whoever
 reached the console first could set one and lock you out. After that it can also be
 changed from the console. It must be **8–64 printable ASCII characters**. A shorter
 password set before v7.3.0 keeps working; it just cannot be set again.
@@ -431,7 +433,7 @@ main screen; the password and feeder URL are still in Settings.
    `admin`. Until one is set, the panel shows a *WEB CONSOLE OPEN* banner and the
    console refuses firmware updates and Wi-Fi, network, MQTT, feeder-URL and
    password changes ([why](#access-and-the-web--api-password)). The first password
-   can only be set on the panel: here, or later under Settings → SYSTEM. Leaving the
+   can only be set on the panel: here, or later under Settings → NETWORK. Leaving the
    field blank is the same as *SKIP*; it never changes a password.
 4. **Feeder URL** (optional: *SKIP*), for example
    `http://<your-pi>:8080/data/aircraft.json`. A bare host gets `http://`. Skipping
