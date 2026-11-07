@@ -272,3 +272,13 @@
 // release: the dump can contain freshly saved secrets (review S6). Define it
 // here, or as -DAR_DIAG in a local build_opt.h, only on a bench unit.
 // #define AR_DIAG 1
+// Request gate in front of WebServer (svc/web_gate.cpp, review S4). A request
+// is parsed only once it has fully arrived; these bound what "fully" may be.
+// The head must fit one TCP segment (lwIP peeks one), and head + body must fit
+// the 5760-byte receive window, or FIONREAD could never show it complete.
+#define AR_WEB_LINE_MAX         1024    // request line
+#define AR_WEB_HEAD_MAX         1436    // = CONFIG_LWIP_TCP_MSS
+#define AR_WEB_HEADERS_MAX        32
+#define AR_WEB_BODY_MAX         4096    // form and API bodies (brief: <= 8 KB)
+#define AR_WEB_UPLOAD_MAX  (3145728 + 8192)   // app slot + multipart framing
+#define AR_WEB_REQ_DEADLINE_MS  2000    // accept -> complete request

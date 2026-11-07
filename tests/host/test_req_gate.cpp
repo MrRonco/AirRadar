@@ -1,0 +1,146 @@
+// Host tests for logic/req_gate: the pre-parse gate in front of WebServer
+// (review S4/C14). The stock parser runs in loop() and blocks on every
+// readStringUntil(), so a client that drips bytes held the UI hostage with or
+// without a password. The gate only ever PEEKS, never blocks, and lets a
+// request through once it is complete and within bounds.
+#include "minitest.h"
+#include "logic/req_gate.h"
+#include <string>
+
+static const ReqGateLimits kLim = {
+    /*lineMax*/ 512, /*headMax*/ 2048, /*headerMax*/ 24, /*bodyMax*/ 4096,
+    /*uploadMax*/ 3200000, /*deadlineMs*/ 3000, /*uploadPath*/ "/update"};
+
+static ReqGateResult run(const std::string& req, size_t avail = (size_t)-1,
+                         uint32_t elapsed = 0) {
+  const size_t peek = req.size() < kLim.headMax ? req.size() : kLim.headMax;
+  if (avail == (size_t)-1) avail = req.size();
+  return reqGateInspect(req.data(), peek, avail, elapsed, kLim);
+}
+
+TEST(complete_get_passes) {
+  ReqGateResult r = run("GET /api/state HTTP/1.1\r\nHost: airradar.local\r\n\r\n");
+  CHECK_EQ(r.verdict, RG_PASS);
+  CHECK(!r.upload);
+  r = run("GET / HTTP/1.0\r\n\r\n");
+  CHECK_EQ(r.verdict, RG_PASS);
+}
+
+TEST(partial_head_waits_then_times_out) {
+  const std::string part = "GET / HTTP/1.1\r\nHost: airradar.local\r\n";
+  CHECK_EQ(run(part, part.size(), 100).verdict, RG_WAIT);
+  ReqGateResult r = run(part, part.size(), kLim.deadlineMs);
+  CHECK_EQ(r.verdict, RG_REJECT);
+  CHECK_EQ(r.status, 408);
+  CHECK_EQ(run("", 0, 10).verdict, RG_WAIT);   // connected, nothing sent yet
+  CHECK_EQ(run("", 0, kLim.deadlineMs).status, 408);
+}
+
+TEST(request_line_and_head_are_capped) {
+  std::string longLine = "GET /" + std::string(kLim.lineMax, 'a');   // no CRLF yet
+  ReqGateResult r = run(longLine);
+  CHECK_EQ(r.verdict, RG_REJECT);
+  CHECK_EQ(r.status, 414);
+  std::string big = "GET / HTTP/1.1\r\nX-Pad: " + std::string(kLim.headMax, 'b');
+  r = run(big);
+  CHECK_EQ(r.verdict, RG_REJECT);
+  CHECK_EQ(r.status, 431);
+  std::string many = "GET / HTTP/1.1\r\n";
+  for (unsigned i = 0; i <= kLim.headerMax; i++) many += "X-H: 1\r\n";
+  many += "\r\n";
+  r = run(many);
+  CHECK_EQ(r.status, 431);
+}
+
+// lwIP's MSG_PEEK returns one received segment at most, so the gate can only
+// ever see the head if it arrived in the first segment. When more bytes are
+// queued behind a peek that holds no blank line, the head cannot be seen
+// whole and is refused rather than waited on until the deadline.
+TEST(head_split_across_segments_is_refused_not_waited_on) {
+  const std::string part = "GET / HTTP/1.1\r\nHost: airradar.local\r\nX-A: 1";
+  ReqGateResult r = run(part, part.size() + 400, 10);
+  CHECK_EQ(r.verdict, RG_REJECT);
+  CHECK_EQ(r.status, 431);
+  const std::string line = "GET /aaaaaaaa";                // not even the line
+  r = run(line, line.size() + 400, 10);
+  CHECK_EQ(r.status, 414);
+}
+
+TEST(malformed_request_line_is_refused) {
+  CHECK_EQ(run("garbage\r\n\r\n").status, 400);
+  CHECK_EQ(run("GET noslash HTTP/1.1\r\n\r\n").status, 400);
+  CHECK_EQ(run("get / HTTP/1.1\r\n\r\n").status, 400);
+  CHECK_EQ(run("GET / HTTP/1.1\r\nno-colon-here\r\n\r\n").status, 400);
+}
+
+TEST(small_body_must_be_complete_before_parse) {
+  const std::string head =
+      "POST /save HTTP/1.1\r\nHost: x\r\nContent-Length: 11\r\n"
+      "Content-Type: application/x-www-form-urlencoded\r\n\r\n";
+  CHECK_EQ(run(head + "lat=1", head.size() + 5, 50).verdict, RG_WAIT);
+  CHECK_EQ(run(head + "lat=1", head.size() + 5, kLim.deadlineMs).status, 408);
+  ReqGateResult r = run(head + "lat=1&lon=2");
+  CHECK_EQ(r.verdict, RG_PASS);
+  CHECK_EQ(r.contentLength, (size_t)11);
+  CHECK_EQ(r.headLen, head.size());
+}
+
+// The reviewer's scenario: POST with Content-Length: 1000000, then drip.
+TEST(oversized_body_refused_before_any_byte_is_parsed) {
+  ReqGateResult r = run("POST /save HTTP/1.1\r\nContent-Length: 1000000\r\n\r\n");
+  CHECK_EQ(r.verdict, RG_REJECT);
+  CHECK_EQ(r.status, 413);
+  r = run("POST /save HTTP/1.1\r\nContent-Length: 4097\r\n\r\n");
+  CHECK_EQ(r.status, 413);
+  r = run("POST /save HTTP/1.1\r\ncontent-length: 99999999999999\r\n\r\n");
+  CHECK_EQ(r.status, 413);
+  // 2^32 + 5: on the 32-bit target a length that wrapped would read as 5.
+  r = run("POST /save HTTP/1.1\r\nContent-Length: 4294967301\r\n\r\n");
+  CHECK_EQ(r.status, 413);
+}
+
+TEST(content_length_must_be_one_clean_number) {
+  CHECK_EQ(run("POST /save HTTP/1.1\r\nContent-Length: 12abc\r\n\r\n").status, 400);
+  CHECK_EQ(run("POST /save HTTP/1.1\r\nContent-Length: -1\r\n\r\n").status, 400);
+  CHECK_EQ(run("POST /save HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab")
+               .status, 400);
+  // WebServer cannot read a chunked request body, so it would have waited on it.
+  CHECK_EQ(run("POST /save HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").status, 501);
+}
+
+TEST(upload_passes_after_head_and_reports_auth) {
+  const std::string head =
+      "POST /update HTTP/1.1\r\nHost: x\r\nAuthorization: Basic YWRtaW46cGFzc3dvcmQ=\r\n"
+      "Content-Type: multipart/form-data; boundary=zz\r\nContent-Length: 1700000\r\n\r\n";
+  ReqGateResult r = run(head, head.size());
+  CHECK_EQ(r.verdict, RG_PASS);
+  CHECK(r.upload);
+  CHECK_EQ(std::string(head.data() + r.authOff, r.authLen),
+           std::string("Basic YWRtaW46cGFzc3dvcmQ="));
+  r = run("POST /update?x=1 HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n");
+  CHECK_EQ(r.status, 413);                              // bigger than the app slot
+  r = run("GET /update HTTP/1.1\r\n\r\n");
+  CHECK(!r.upload);                                     // only a body method uploads
+  r = run("POST /updates HTTP/1.1\r\nContent-Length: 1\r\n\r\nx");
+  CHECK(!r.upload);
+}
+
+TEST(get_ignores_body_length) {
+  // The core never reads a GET body, so the gate must not wait for one.
+  ReqGateResult r = run("GET / HTTP/1.1\r\nContent-Length: 50\r\n\r\n");
+  CHECK_EQ(r.verdict, RG_PASS);
+}
+
+TEST(basic_auth_matching) {
+  CHECK(basicAuthMatches("Basic YWRtaW46cGFzc3dvcmQ=", 26, "admin", "password"));
+  CHECK(basicAuthMatches("basic YWRtaW46cGFzc3dvcmQ=", 26, "admin", "password"));
+  CHECK(!basicAuthMatches("Basic YWRtaW46cGFzc3dvcmQ=", 26, "admin", "passwore"));
+  CHECK(!basicAuthMatches("Basic YWRtaW46cGFzc3dvcmQ", 25, "admin", "password"));
+  CHECK(!basicAuthMatches("Bearer YWRtaW46cGFzc3dvcmQ=", 27, "admin", "password"));
+  CHECK(!basicAuthMatches("", 0, "admin", "password"));
+  CHECK(!basicAuthMatches(nullptr, 0, "admin", "password"));
+  // 1, 2 and 3 byte tails exercise every base64 padding case.
+  CHECK(basicAuthMatches("Basic YWRtaW46YWJjZA==", 22, "admin", "abcd"));
+  CHECK(basicAuthMatches("Basic YWRtaW46YWJjZGU=", 22, "admin", "abcde"));
+  CHECK(basicAuthMatches("Basic YWRtaW46YWJjZGVm", 22, "admin", "abcdef"));
+}

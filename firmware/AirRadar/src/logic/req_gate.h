@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Franco Raso
+// req_gate.h — decide whether a peeked HTTP request may be handed to WebServer.
+//
+// The core's WebServer parses the request synchronously inside loop(): every
+// readStringUntil() and body read waits up to HTTP_MAX_POST_WAIT (5 s) per
+// idle gap, and the gap restarts on every byte. A client that drips one byte
+// every few seconds held LVGL, touch and the feeder for as long as it liked,
+// password or not, because authed() only runs after the parse (review S4).
+//
+// The fix keeps the stock parser and changes WHEN it runs: the server peeks
+// at the socket without consuming anything, and only once the head -- and for
+// a bounded body, the body too -- is already sitting in the receive buffer is
+// the request handed over, so the parse never waits. This function is the
+// decision; svc/web_gate.cpp does the peeking.
+//
+// Plain C++17, no Arduino types.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+struct ReqGateLimits {
+  size_t      lineMax;     // request line, CRLF included
+  size_t      headMax;     // whole head through the blank line (= peek size)
+  unsigned    headerMax;   // header lines
+  size_t      bodyMax;     // Content-Length cap, except on uploadPath
+  size_t      uploadMax;   // Content-Length cap on uploadPath
+  uint32_t    deadlineMs;  // head (+ bounded body) must arrive within this
+  const char* uploadPath;  // the one route whose body streams (multipart OTA)
+};
+
+enum ReqGateVerdict { RG_WAIT, RG_PASS, RG_REJECT };
+
+struct ReqGateResult {
+  ReqGateVerdict verdict;
+  int    status;          // HTTP status to send on RG_REJECT
+  size_t headLen;         // bytes through the blank line (RG_PASS)
+  size_t contentLength;
+  bool   upload;          // a body method on uploadPath
+  size_t authOff, authLen;  // Authorization value within the peek (0,0 = none)
+};
+
+// peek/n: the bytes at the front of the socket, never consumed. avail: every
+// byte the socket currently holds (FIONREAD), which can exceed n when a body
+// follows the head. elapsedMs: since accept().
+//
+// lwIP's MSG_PEEK returns at most the first queued segment, so the head must
+// arrive in one segment (MSS 1436). Browsers, curl and the common HTTP
+// libraries send it in one write; a head split across segments is refused
+// with 431 rather than waited on.
+ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
+                             uint32_t elapsedMs, const ReqGateLimits& lim);
+
+// "Basic <base64(user:pass)>" against the expected credentials, scheme
+// case-insensitive, compared in constant time over the encoded form.
+bool basicAuthMatches(const char* hdr, size_t len, const char* user, const char* pass);

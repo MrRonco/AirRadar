@@ -19,6 +19,7 @@
 #include <Update.h>
 #include <ArduinoJson.h>
 #include "web.h"
+#include "web_gate.h"
 #include "../core/units.h"
 #include "../core/timezones.h"
 #include "../ui/spark.h"
@@ -36,7 +37,8 @@
 #include "../logic/validate.h"
 #include "../logic/web_policy.h"
 
-static WebServer server(80);
+// Requests are parsed only once they have fully arrived (web_gate.h, S4).
+static GatedWebServer server(80);
 static bool s_serverUp = false;
 
 // ---------- file-local constants (no magic numbers) ----------
@@ -1075,7 +1077,12 @@ static void handleScreenBmp() {
       rowbuf[x * 3 + 1] = (uint8_t)((g6 << 2) | (g6 >> 4));
       rowbuf[x * 3 + 2] = (uint8_t)((r5 << 3) | (r5 >> 2));
     }
-    c.write(rowbuf, kBmpRowBytes);
+    // A client that stops reading must not hold loop() for 480 rows of the
+    // socket's write timeout (review C14): a short write ends the stream.
+    if (c.write(rowbuf, kBmpRowBytes) != (size_t)kBmpRowBytes) {
+      Serial.println("[web] screen.bmp client stalled - aborting");
+      return;
+    }
   }
 }
 
@@ -1356,8 +1363,17 @@ static void handleNotFound() {
   server.send(404, "text/plain", "Not found");
 }
 
+// Decided on the peeked head of POST /update, before the multipart parser
+// reads a byte of the body: without it an unauthenticated client could still
+// stream megabytes through loop() before the upload callback said no.
+static int uploadPreAuth(const char* auth, size_t len) {
+  if (!passwordSet()) return 403;                       // S1 policy
+  return basicAuthMatches(auth, len, "admin", g_set.panelPass.c_str()) ? 0 : 401;
+}
+
 void webBegin() {
   if (s_serverUp) return;
+  server.setUploadAuth(uploadPreAuth);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);
   server.on("/wifi", HTTP_POST, handleWifi);
