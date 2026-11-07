@@ -77,7 +77,7 @@ lv_obj_t* mkTitle(lv_obj_t* parent, const char* upperText) {
 lv_obj_t* mkGroup(lv_obj_t* col, const char* title) {
   lv_obj_t* g = lv_obj_create(col);
   lv_obj_remove_style_all(g);
-  lv_obj_set_width(g, 364);
+  lv_obj_set_width(g, SET_CARD_W);
   lv_obj_set_height(g, LV_SIZE_CONTENT);
   lv_obj_set_style_bg_color(g, C_SURF, 0);
   lv_obj_set_style_bg_opa(g, LV_OPA_COVER, 0);   // same fill as the main cards
@@ -149,14 +149,14 @@ lv_obj_t* mkRow(lv_obj_t* group, const char* key, bool divider) {
 lv_obj_t* mkChevronValue(lv_obj_t* row, const char* val) {
   lv_obj_t* box = lv_obj_create(row);
   lv_obj_remove_style_all(box);
-  lv_obj_set_size(box, 222, 24);
+  lv_obj_set_size(box, SET_VAL_W, 24);
   lv_obj_set_flex_flow(box, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
                         LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(box, 7, 0);
   lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_t* v = lv_label_create(box);
-  lv_obj_set_width(v, 200);
+  lv_obj_set_width(v, SET_VAL_LBL_W);
   lv_label_set_text(v, val);
   lv_obj_set_style_text_font(v, F_MONO13, 0);
   lv_obj_set_style_text_color(v, C_IVORY2, 0);
