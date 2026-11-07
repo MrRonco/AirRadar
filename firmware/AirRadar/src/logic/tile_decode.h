@@ -56,4 +56,15 @@ TileDecodeResult tileDecodeJpeg(const uint8_t* buf, size_t len, size_t maxLen, u
                                 uint16_t* slot, size_t stride, void* pool, size_t poolLen,
                                 JpegCheck* why, int* jdr);
 
+// One decoder output rectangle -- RGB888 in rows, (right-left+1) x
+// (bottom-top+1) pixels -- into the slot as swap565, inclusive bounds as
+// TJpgDec reports them. jpeg_check has already pinned the frame to
+// edge x edge, so every rectangle a correct decoder produces lies inside the
+// tile; one that does not is refused, writing nothing, which stops the decode
+// instead of writing into a neighbouring tile or past the mosaic. 32-bit
+// bounds, as JRECT carries them: nothing is narrowed before the test. Public
+// so the tests can drive the check directly.
+bool tileWriteRect(uint16_t* slot, size_t stride, uint16_t edge, const uint8_t* rgb,
+                   uint32_t left, uint32_t right, uint32_t top, uint32_t bottom);
+
 const char* tileDecodeName(TileDecodeResult r);

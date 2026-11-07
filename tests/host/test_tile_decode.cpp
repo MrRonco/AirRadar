@@ -274,6 +274,33 @@ TEST(tile_decode_pool_must_be_word_aligned) {
            (int)TDEC_OK);
 }
 
+// The output callback's own bounds check, driven directly: a valid decode
+// never produces a rectangle outside the tile, so nothing else reaches it
+// (the code review's mutant that deleted the right/bottom test survived the
+// whole suite). Slot (1,0) of the 3x2 mosaic: a rectangle one pixel past the
+// right edge would land in slot (2,0), one past the bottom in slot (1,1).
+TEST(tile_write_rect_refuses_anything_outside_the_tile) {
+  Mosaic m;
+  uint8_t rgb[16 * 16 * 3];
+  memset(rgb, 0xFF, sizeof(rgb));
+  const uint16_t e = kEdge;
+  struct R { uint32_t l, r, t, b; };
+  // ...including bounds that would wrap to 0 in 16 bits (JRECT is 32-bit).
+  const uint32_t w = 0x10000;
+  for (const R& r : {R{e - 8u, e, 0, 7}, R{0, 7, e - 8u, e}, R{e - 1u, e + 14u, e - 1u, e + 14u},
+                     R{e, e, 0, 0}, R{0, 0, e, e}, R{8, 7, 0, 7}, R{0, 7, 8, 7}, R{w, w, 0, 0},
+                     R{0, 0, w, w}}) {
+    CHECK(!tileWriteRect(m.slot(1, 0), kStride, kEdge, rgb, r.l, r.r, r.t, r.b));
+  }
+  CHECK(m.untouched());
+  // The last pixel of the tile is inside: written, and nothing else.
+  CHECK(tileWriteRect(m.slot(1, 0), kStride, kEdge, rgb, e - 1, e - 1, e - 1, e - 1));
+  size_t changed = 0;
+  for (size_t i = 0; i < m.px.size(); i++) changed += m.px[i] != kCanary;
+  CHECK_EQ(changed, (size_t)1);
+  CHECK_EQ(m.slot(1, 0)[(size_t)(e - 1) * kStride + (e - 1)], (uint16_t)0xFFFF);
+}
+
 TEST(tile_decode_names) {
   CHECK(strcmp(tileDecodeName(TDEC_OK), "ok") == 0);
   CHECK(strcmp(tileDecodeName(TDEC_INVALID), "invalid") == 0);

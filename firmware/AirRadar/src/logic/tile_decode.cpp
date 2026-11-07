@@ -11,7 +11,7 @@ struct Ctx {
   size_t         len, pos;
   uint16_t*      slot;
   size_t         stride;
-  uint32_t       edge;
+  uint16_t       edge;
 };
 
 // The decoder's input: bytes from the body, or a skip when out is null.
@@ -24,25 +24,30 @@ uint32_t tileIn(void* dev, uint8_t* out, uint32_t n) {
   return (uint32_t)k;
 }
 
-// One decoded MCU, RGB888 in rows, into the slot as swap565. jpeg_check has
-// already pinned the frame to edge x edge, so every rectangle lies inside the
-// tile; a decoder bug that produced one outside it stops the decode (0 ->
-// JDR_INTR) instead of writing into a neighbouring tile or past the mosaic.
+// The decoder's output callback: one MCU's rectangle, through tileWriteRect.
+// Returning 0 stops the decode (JDR_INTR).
 uint32_t tileOut(void* dev, void* bitmap, JRECT* r) {
   const Ctx* c = (const Ctx*)dev;
-  if (r->left > r->right || r->top > r->bottom || r->right >= c->edge || r->bottom >= c->edge)
-    return 0;
-  const uint8_t* p = (const uint8_t*)bitmap;
-  for (uint32_t y = r->top; y <= r->bottom; y++) {
-    uint16_t* row = c->slot + (size_t)y * c->stride;
-    for (uint32_t x = r->left; x <= r->right; x++, p += 3) {
+  return tileWriteRect(c->slot, c->stride, c->edge, (const uint8_t*)bitmap, r->left, r->right,
+                       r->top, r->bottom)
+             ? 1
+             : 0;
+}
+}  // namespace
+
+bool tileWriteRect(uint16_t* slot, size_t stride, uint16_t edge, const uint8_t* rgb,
+                   uint32_t left, uint32_t right, uint32_t top, uint32_t bottom) {
+  if (left > right || top > bottom || right >= edge || bottom >= edge) return false;
+  const uint8_t* p = rgb;
+  for (uint32_t y = top; y <= bottom; y++) {
+    uint16_t* row = slot + (size_t)y * stride;
+    for (uint32_t x = left; x <= right; x++, p += 3) {
       const uint16_t v = (uint16_t)(((p[0] & 0xF8) << 8) | ((p[1] & 0xFC) << 3) | (p[2] >> 3));
       row[x] = (uint16_t)((v >> 8) | (v << 8));
     }
   }
-  return 1;
+  return true;
 }
-}  // namespace
 
 TileDecodeResult tileDecodeJpeg(const uint8_t* buf, size_t len, size_t maxLen, uint16_t edge,
                                 uint16_t* slot, size_t stride, void* pool, size_t poolLen,
