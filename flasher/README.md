@@ -3,10 +3,32 @@
 One-click browser install for the ESP32-S3, hosted on GitHub Pages.
 
 ## What's here
-- `index.html` — the install page (loads ESP Web Tools, styled to match AirRadar).
+- `index.html` — the install page. It has a strict `<meta>` CSP: scripts, styles and
+  fetches from this origin only.
+- `style.css`, `hashes.js` — its styles, and the script that shows each image's SHA-256.
+- `vendor/esp-web-tools-10.4.0/` — ESP Web Tools, vendored unmodified with its own
+  `SHA256SUMS` and `LICENSE`. Nothing is loaded from unpkg or any other CDN: this page
+  holds Web Serial access to the visitor's board, so whatever it runs can rewrite that
+  board. Provenance and the update procedure are in
+  [`../THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md).
 - `manifest.json` — points ESP Web Tools at the firmware image.
 - `airradar-merged.bin` — full first-install image (bootloader+partitions+boot_app0+app).
 - `airradar-ota.bin` — app-only image for over-the-air updates via `/update`.
+- `*.bin.sha256` — `sha256sum`-format hashes of the two images. ESP Web Tools does not
+  check them (its manifest has no hash field); they let anyone compare what Pages serves
+  with the GitHub release. `tools/policy-check.sh` fails if they disagree with the files.
+
+## Testing
+
+```bash
+cd tests/web && npm ci && npx playwright install chromium-headless-shell && npm test
+```
+
+Serves the repo root locally and loads `/flasher/` headless: ESP Web Tools registers and
+renders its button, the erase warning is shown, the hashes shown are the files' hashes,
+the no-port and install dialogs open (against a fake, silent serial port), the manifest
+is fetched with 200, there are **no CSP violations and no request leaves the origin**.
+Web Serial itself cannot be exercised headless, so a real flash stays an HIL item.
 
 ## Hosting on GitHub Pages
 
@@ -51,6 +73,9 @@ proves more. A quick version sanity check on the OTA image:
 python3 -c "import re;print(sorted(set(re.findall(rb'7\\.\\d+\\.\\d+', open('flasher/airradar-ota.bin','rb').read()))))"
 ```
 
+`tools/release-build.sh` does the build, the merge, the component check, the OTA
+signature and the `.sha256` files in one step; see `../firmware/BUILD.md`.
+
 Keep `manifest.json`'s `version` and the footer in `index.html` in step with `AR_VERSION`
 in `firmware/AirRadar/src/config.h`, or the install page advertises a version it is not
 shipping.
@@ -71,6 +96,9 @@ They also statically link:
 - **LovyanGFX** — BSD-2-Clause (its clause 2 requires the notice travel with binary distributions)
 - **LVGL, ArduinoJson, PubSubClient** — MIT
 - **Inter, JetBrains Mono, Montserrat** glyph data — SIL OFL 1.1
+
+The page itself serves ESP Web Tools and what it bundles (Apache-2.0, BSD-3-Clause, MIT,
+Zlib, 0BSD), listed in the notices file.
 
 Full texts are in [`../LICENSES/`](../LICENSES/); the summary is
 [`../THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md). If you redistribute these

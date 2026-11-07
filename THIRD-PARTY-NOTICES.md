@@ -36,6 +36,36 @@ relink AirRadar against a modified core is in
 
 ---
 
+## Web flasher (served from GitHub Pages)
+
+[`flasher/vendor/esp-web-tools-10.4.0/`](flasher/vendor/esp-web-tools-10.4.0/) is
+the unmodified `dist/web` tree of the npm package
+[`esp-web-tools`](https://github.com/esphome/esp-web-tools) **10.4.0** (npm
+integrity `sha512-3pwkeFFm5Fj7UQo8SJNYK5RXrtNCpq6X9QoI6bMT4GBZWgrJqjn0YvM9ihG74BtMoSFYXfmDtkehuxe50PTMPQ==`),
+vendored so the page that holds Web Serial access to a visitor's board runs no
+code from a third-party origin. `SHA256SUMS` in that folder pins every file, and
+`tools/policy-check.sh` fails if one changes. The bundle is minified and
+carries no notices of its own, so its contents are listed here, with the
+version ranges `esp-web-tools` 10.4.0 declares:
+
+| Component | Licence | Text |
+|---|---|---|
+| esp-web-tools 10.4.0 (ESPHome / Nabu Casa) | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt), and `LICENSE` beside the bundle |
+| esptool-js ^0.6.0 (Espressif), including its stub flasher images | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
+| improv-wifi-serial-sdk 2.8.0 | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
+| @material/web ^2.2.0 (Google LLC) | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
+| lit ^3.2.1, lit-html, lit-element, @lit/reactive-element, @lit/context (Google LLC) | BSD-3-Clause | [`BSD-3-Clause-Lit.txt`](LICENSES/BSD-3-Clause-Lit.txt) |
+| pako ^2.1.0 | MIT AND Zlib | [`MIT-Zlib-pako.txt`](LICENSES/MIT-Zlib-pako.txt) |
+| atob-lite ^2.0.0 | MIT | [`MIT-atob-lite.txt`](LICENSES/MIT-atob-lite.txt) |
+| tslib ^2.8.1 (Microsoft) | 0BSD | [`0BSD-tslib.txt`](LICENSES/0BSD-tslib.txt) |
+
+To update it, take a release at least 14 days old, check the tarball against
+the npm integrity value, copy `package/dist/web/*.js` and `package/LICENSE` into
+a new `esp-web-tools-<version>/` folder, regenerate `SHA256SUMS`, and re-run the
+flasher test described in [`flasher/README.md`](flasher/README.md).
+
+---
+
 ## Fonts
 
 The `font_*.c` files under `firmware/AirRadar/src/ui/` are glyph data generated
