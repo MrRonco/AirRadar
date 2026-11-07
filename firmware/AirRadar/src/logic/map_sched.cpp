@@ -195,12 +195,17 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
   //     R2-C1: except when that file is the kept one already on screen --
   //     re-reading it would be 768 KB of flash and a full map repaint per
   //     retry (rule 8) for the same pixels; what is wanted is the network.
+  //     R3-C3: but the KEY check is not part of that skip. It is a compare
+  //     (it wipes only on a real move), and skipping it with the reload left
+  //     /mp/key naming the old home after a sub-kHomeEps move, so the next
+  //     boot wiped every file, the newly verified one included.
+  const bool canLoad = s.refreshWanted && !port.taskInFlight() && !port.taskStitched() &&
+                       !s.writeBusy && env.mapEn && env.fsOk;
+  if (canLoad) port.cacheValidateKey();
   const bool showingKept = s.frontLegacy && s.haveImage && s.appliedRange == env.rangeKm &&
                            fabs(s.appliedLat - env.homeLat) <= kHomeEps &&
                            fabs(s.appliedLon - env.homeLon) <= kHomeEps;
-  if (s.refreshWanted && !showingKept && !port.taskInFlight() && !port.taskStitched() &&
-      !s.writeBusy && env.mapEn && env.fsOk) {
-    port.cacheValidateKey();
+  if (canLoad && !showingKept) {
     const MapLoad got = port.cacheLoadFront(env.rangeKm);
     if (got != MAPL_MISS) {
       s.refreshWanted = false;
