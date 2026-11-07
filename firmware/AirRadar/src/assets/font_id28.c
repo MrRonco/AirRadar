@@ -5,7 +5,7 @@
 /*******************************************************************************
  * Size: 28 px
  * Bpp: 4
- * Opts: --font inter/extras/ttf/Inter-Medium.ttf --size 28 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h -r 0x20,0x2D,0x2E,0x30-0x39,0x41-0x5A,0xB0,0xB7 -o /Users/user/Documents/Development/Claude/AirRadar/firmware/AirRadar/src/assets/font_id28.c
+ * Opts: --font inter/extras/ttf/Inter-Medium.ttf --size 28 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h -r 0x20,0x2D,0x2E,0x30-0x39,0x41-0x5A,0xB0,0xB7 -o firmware/AirRadar/src/assets/font_id28.c
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

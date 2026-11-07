@@ -27,6 +27,7 @@
 #include "../firmware/AirRadar/src/ui/ui.h"
 #include "../firmware/AirRadar/src/net/maptiles.h"
 #include "fakemap.h"
+#include "demo_home.h"
 
 static SDL_Window*   s_win = nullptr;
 static SDL_Renderer* s_ren = nullptr;
@@ -106,6 +107,7 @@ int main(int argc, char** argv) {
   int tintNum = 0;
   bool imperial = false;
   int  scrollY = 0;              // 0 = leave fakemap.cpp's own default alone
+  const char* mapFile = nullptr;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if (!strcmp(argv[i], "--scenario") && i + 1 < argc) s_scenario = atoi(argv[++i]);
@@ -123,6 +125,12 @@ int main(int argc, char** argv) {
     // ~630 px tall, which is how two new rows got added without anyone being
     // able to look at them.
     else if (!strcmp(argv[i], "--scroll") && i + 1 < argc) scrollY = atoi(argv[++i]);
+    // --map FILE swaps the synthetic ground for a real one: an 800x480
+    // little-endian RGB565 dump written by firmware/tools/tintpreview.py
+    // --rgb565, i.e. real CARTO tiles through maptiles.cpp's own tint and lens.
+    // For publishable images, where a made-up coastline would undersell what
+    // the panel actually draws; keep the synthetic ground for layout work.
+    else if (!strcmp(argv[i], "--map") && i + 1 < argc) mapFile = argv[++i];
   }
 
   if (SDL_Init(shot ? 0 : SDL_INIT_VIDEO) != 0) {
@@ -149,17 +157,21 @@ int main(int argc, char** argv) {
 
   // Real firmware, from here down.
   settingsLoad();
-  // Deliberately a round, obviously-synthetic location. Preferences is an
-  // in-memory map here, so nothing real is ever loaded: no SSID, no feeder
-  // host, no device IP. A harness screenshot is publishable as-is, which the
-  // device's own /screen.bmp is not — every settings capture off the panel has
-  // to be redacted by hand.
-  g_set.homeLat = 51.4700; g_set.homeLon = -0.4543;
+  // A public, well-known place -- London Heathrow's reference point -- and
+  // never anywhere near a real installation. Preferences is an in-memory map
+  // here, so nothing real is ever loaded: no SSID, no feeder host, no device
+  // IP. A harness screenshot is publishable as-is, which the device's own
+  // /screen.bmp is not: its clock, traffic and distances are enough to
+  // trilaterate the receiver from public ADS-B history. The README images are
+  // rendered here for that reason, and tools/policy-check.sh fails if this
+  // ever moves off AR_DEMO_LAT/LON in desktop/demo_home.h.
+  g_set.homeLat = AR_DEMO_LAT; g_set.homeLon = AR_DEMO_LON;
   g_set.rangeKm = 250;
   g_wifiUp = true;
   themeInit();
   mapBegin();          // same order as the firmware's setup()
   if (tintNum > 0) fakeMapSetTint(tintNum, 10);
+  if (mapFile && !fakeMapLoadRaw(mapFile)) return 1;
   if (imperial) g_set.units = AR_UNITS_IMPERIAL;
   uiInit();
   scenarioApply(s_scenario);
@@ -192,6 +204,13 @@ int main(int argc, char** argv) {
     }
     uiTick(millis());
     lv_timer_handler();
+    // --screen map writes the base-map layer alone -- ground, tint, coverage
+    // lens and the bezel engraved into it -- with no LVGL chrome on top.
+    if (!strcmp(screen, "map")) {
+      const uint16_t* m = fakeMapBuf();
+      if (!m) { fprintf(stderr, "no map buffer\n"); return 1; }
+      memcpy(s_fb, m, sizeof(s_fb));
+    }
     const bool ok = writeBmp(shot);
     printf("%s %s (%s / %s)\n", ok ? "wrote" : "FAILED", shot, screen, scenarioName(s_scenario));
     return ok ? 0 : 1;

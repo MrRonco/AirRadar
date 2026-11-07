@@ -36,7 +36,7 @@ Here a scenario is a keypress and nothing can be bricked.
 
 | | |
 |---|---|
-| `1`–`8` | pick a scenario |
+| `1`–`9` | pick a scenario |
 | `space` | next scenario |
 | `m` / `g` / `/` | main · settings · legend |
 | `s` | write `shot.bmp` |
@@ -52,6 +52,8 @@ Mouse is touch. Clicking the range chevrons, the gear and the `?` all work.
 ./airradar-ui --shot out.bmp --scenario 3
 ./airradar-ui --shot out.bmp --imperial            # the other unit system
 ./airradar-ui --shot out.bmp --screen settings --scroll 170
+./airradar-ui --shot out.bmp --screen map          # the base-map layer alone
+./airradar-ui --shot out.bmp --map ground.rgb565   # a real ground instead
 make shots                                         # every scenario -> shots/
 ```
 
@@ -80,6 +82,7 @@ Each one is an edge, not a pretty picture — layout bugs live at the extremes.
 | 6 | coasting / stale | translucent glyphs, COASTING count, CLOUD fallback dot |
 | 7 | no NTP | `SYNCING` in the clock's own place, rather than a plausible-looking wrong time |
 | 8 | pinned target left the ring | the card and the disc disagreeing — no blip, but a populated Selected card |
+| 9 | showcase | not an edge: a busy sky, coasting marks and a full Selected card, for the README images |
 
 Scenario 4 is the one that earns the tool. It renders in one keypress every
 value that has historically broken a layout here: the `-3072` fpm that clipped
@@ -139,6 +142,34 @@ The same sources feed both. What differs is only the platform underneath:
 - `main.cpp` — SDL window, LVGL display and pointer drivers, BMP writer.
 
 Because `Preferences` is in-memory and never loaded from a device, harness
-screenshots contain no SSID, no feeder host, no device IP and a round synthetic
-home location. They are publishable as-is, unlike captures off the panel, which
-have to be redacted by hand.
+screenshots contain no SSID, no feeder host and no device IP, and home is the
+demo location in `demo_home.h` (London Heathrow). The traffic is invented
+around it. They are publishable as-is; captures off the panel are not, and no
+amount of hand redaction fixes that, because the real traffic, the clock and
+the distances are enough to find the receiver.
+
+## The README images
+
+Every image under `docs/img/` comes from here. Convert the BMPs to PNG with
+nothing but pixels in them (no text or time chunks); `tools/policy-check.sh`
+checks that.
+
+```
+./airradar-ui --shot panel.bmp --scenario 8                          # panel.png
+./airradar-ui --shot panel-emergency.bmp --scenario 2                # panel-emergency.png
+./airradar-ui --shot legend.bmp --screen legend                      # legend.png
+./airradar-ui --shot panel-settings.bmp --screen settings --scroll 200
+./airradar-ui --shot map-fullbleed.bmp --screen map                  # map-fullbleed.png
+```
+
+`web-console.png` is the console page compiled from `svc/web.cpp`'s own
+`htmlAppend*()` builders with placeholder settings, opened in a headless
+browser at `http://airradar.local/` with every request intercepted:
+`/api/state` returns scenario 8's traffic and `/screen.bmp` returns
+`panel.bmp`. Nothing is fetched from a device or the network.
+
+`--map` takes the 800x480 RGB565 dump that
+`firmware/tools/tintpreview.py --rgb565` writes, for a real ground instead of
+the synthetic one. It needs CARTO tiles, and CARTO's raster basemaps now
+answer keyless requests with an "API KEY REQUIRED" placeholder tile, so the
+current images use the synthetic ground.

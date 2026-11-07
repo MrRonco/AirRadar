@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Franco Raso
+#
+# policy-check.sh -- repo-policy gate. Run locally before a commit and in CI.
+#
+#   tools/policy-check.sh [--require-private]
+#
+# Fails on anything this public repo must never carry. It prints the check,
+# file and line of every hit, NEVER the matched text: a gate that echoed what
+# it found would publish it in a CI log.
+#
+#   private-ip      RFC 1918 addresses in tracked text (dotted, and the
+#                   IPAddress(a, b, c, d) comma form), outside ALLOW_PRIVATE
+#   host-path       /Users/<name>, /home/<name>, C:\Users\<name> in tracked text
+#   private-id      any entry of the out-of-repo identifier list (below)
+#   flasher-cdn     a third-party origin in a flasher <script>/<link>, or a CDN
+#                   name anywhere in the flasher's own HTML/JS
+#   flasher-csp     flasher/index.html without a CSP meta tag, or a CSP that
+#                   allows inline or eval'd script
+#   flasher-vendor  a vendored file missing from, or differing from, SHA256SUMS
+#   flasher-hash    flasher/*.bin.sha256 not matching the image beside it
+#   bin-strings     a host path (or private identifier) in flasher/*.bin
+#   png-meta        a docs/img PNG with any chunk beyond pixels, or bytes after IEND
+#   leaked-blob     a tracked file whose blob is a known leaked capture
+#   demo-home       the harness or tintpreview.py moved off desktop/demo_home.h,
+#                   or a firmware default stopped being neutral
+#   internal-docs   a file that .gitignore keeps private is tracked anyway
+#
+# The private identifier list
+# ---------------------------
+# The owner's real values -- coordinates in several forms, addresses, network
+# names, the account name -- live in a file OUTSIDE the repo, named by
+# $AR_PRIVATE_IDENTIFIERS (default ~/.config/airradar/private-identifiers.txt,
+# mode 0600; in CI, a secret written to a temp file). One entry per line;
+# "re:<ERE>" is a regular expression, anything else a literal; matching is
+# case-insensitive; a tab followed by "#? note" is a comment; '#' lines are
+# skipped. Hits are reported by entry NUMBER only.
+# Without the file the check is skipped with a warning, or fails with
+# --require-private (use that in CI, where the secret must be present).
+set -uo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$REPO" || exit 2
+
+REQUIRE_PRIVATE=0
+for a in "$@"; do
+  case "$a" in
+    --require-private) REQUIRE_PRIVATE=1 ;;
+    -h|--help) sed -n '5,42p' "$0"; exit 0 ;;
+    *) echo "policy-check: unknown argument $a" >&2; exit 2 ;;
+  esac
+done
+
+# Private addresses that are allowed because they are documented placeholders.
+# Empty on purpose: the docs use RFC 5737 ranges (192.0.2.0/24, 198.51.100.0/24,
+# 203.0.113.0/24), which are not private and need no exception. Adding an entry
+# here needs a reviewed reason.
+ALLOW_PRIVATE=()
+
+# Blob-id prefixes of captures the leak hunt (2026-11-06) found to carry real
+# data. If one of these is ever re-added, by a revert or a cherry-pick, fail.
+LEAKED_BLOBS=(4a4e0c3e 7d412903 f4458cb0 e005a7f3 c1582b6b 0ec22696 c34f1391
+  b494cd2d ab42a00b 5a71e3d3 677c7c0f 72913af2 2b3ef587 fa2f2009 d2c911f3
+  47e94946 641e8939 f139f1f8 df000a6c 9478119f 75d33b3b 7aa09c78 179c0d2b
+  91bde4a6 4d656c9d 6b3aea6c)
+
+csp_verdict() {
+  python3 - "$1" <<'PY'
+import re, sys
+html = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r'<meta\s+http-equiv=(["\'])Content-Security-Policy\1\s+content=(["\'])(.*?)\2', html, re.I | re.S)
+if not m: print("missing"); sys.exit()
+d = {}
+for part in m.group(3).split(";"):
+    w = part.split()
+    if w: d[w[0].lower()] = w[1:]
+script = d.get("script-src", d.get("default-src"))
+if script is None: print("no script-src or default-src")
+elif any(t in ("'unsafe-inline'", "'unsafe-eval'", "*", "data:", "http:", "https:") for t in script): print("script-src too loose")
+elif any(t.startswith(("http", "//")) for t in script): print("script-src names a remote origin")
+elif d.get("default-src") != ["'none'"]: print("default-src is not 'none'")
+else: print("ok")
+PY
+}
+
+png_verdict() {
+  python3 - "$@" <<'PY'
+import struct, sys
+OK = {b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"}
+for path in sys.argv[1:]:
+    d = open(path, "rb").read()
+    if d[:8] != b"\x89PNG\r\n\x1a\n":
+        print(f"{path}: not a PNG"); continue
+    i, extra = 8, set()
+    while i + 8 <= len(d):
+        n, = struct.unpack(">I", d[i:i + 4]); t = d[i + 4:i + 8]; i += 12 + n
+        if t not in OK: extra.add(t.decode("latin1"))
+        if t == b"IEND": break
+    if extra: print(f"{path}: chunks {sorted(extra)} (strip them)")
+    if i != len(d): print(f"{path}: {len(d) - i} bytes after IEND")
+PY
+}
+
+FAILS=0
+fail() { echo "FAIL [$1] $2"; FAILS=$((FAILS + 1)); }
+note() { echo "     $*"; }
+
+# Tracked text files, minus the vendored bundle and the lockfile. The bundle is
+# third-party code pinned by SHA256SUMS (checked below) and is mostly base64
+# stub-flasher images, where a short identifier pattern matches by coincidence;
+# the lockfile holds registry URLs only. git grep -I skips binaries by itself.
+EXCL=(':!flasher/vendor/*' ':!tests/web/package-lock.json')
+
+# grep_hits CHECK GITGREP-ARGS... -> one FAIL per file:line, no matched text
+grep_hits() {
+  local check=$1; shift
+  local hit
+  while IFS= read -r hit; do
+    [ -n "$hit" ] && fail "$check" "$hit"
+  done < <(git grep -nI "$@" 2>/dev/null | cut -d: -f1,2)
+}
+
+# ---- private-ip ---------------------------------------------------------------
+PRIV='(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3})([^0-9]|$)'
+S='[[:space:]]*'   # POSIX ERE has no \s, and git grep -E is POSIX ERE
+PRIVC="IPAddress\\($S(10$S,|172$S,$S(1[6-9]|2[0-9]|3[01])$S,|192$S,${S}168$S,)"
+while IFS= read -r hit; do
+  [ -z "$hit" ] && continue
+  loc=$(echo "$hit" | cut -d: -f1,2); line=$(echo "$hit" | cut -d: -f3-)
+  allowed=0
+  for a in "${ALLOW_PRIVATE[@]+"${ALLOW_PRIVATE[@]}"}"; do
+    stripped=${line//"$a"/}
+    if ! echo "$stripped" | grep -qE "$PRIV"; then allowed=1; fi
+  done
+  [ $allowed -eq 1 ] || fail private-ip "$loc"
+done < <(git grep -nIE "$PRIV" -- . "${EXCL[@]}" 2>/dev/null)
+grep_hits private-ip -E "$PRIVC" -- . "${EXCL[@]}"
+
+# ---- host-path ------------------------------------------------------------------
+# A concrete account name after the prefix. "/Users/" alone, or a "/Users/*"
+# glob in documentation, names no one and passes.
+grep_hits host-path -E '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+' -- . "${EXCL[@]}"
+grep_hits host-path -E '[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+' -- . "${EXCL[@]}"
+
+# ---- private-id -------------------------------------------------------------------
+IDS=${AR_PRIVATE_IDENTIFIERS:-$HOME/.config/airradar/private-identifiers.txt}
+TAB=$(printf '\t')
+PATTERNS=()
+if [ -f "$IDS" ]; then
+  case "$(cd "$(dirname "$IDS")" && pwd)/" in
+    "$REPO"/*) fail private-id "the identifier list is inside the repo; move it out before anything else" ;;
+  esac
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    PATTERNS+=("${line%%"$TAB"#\?*}")
+  done < "$IDS"
+  note "private-id: ${#PATTERNS[@]} entries from the identifier list"
+  n=0
+  for p in "${PATTERNS[@]}"; do
+    n=$((n + 1))
+    if [[ $p == re:* ]]; then args=(-iE -e "${p#re:}"); else args=(-iF -e "$p"); fi
+    while IFS= read -r hit; do
+      [ -n "$hit" ] && fail private-id "$hit (entry #$n)"
+    done < <(git grep -nI "${args[@]}" -- . "${EXCL[@]}" 2>/dev/null | cut -d: -f1,2)
+  done
+elif [ $REQUIRE_PRIVATE -eq 1 ]; then
+  fail private-id "no identifier list at \$AR_PRIVATE_IDENTIFIERS ($IDS)"
+else
+  note "WARNING private-id SKIPPED: no identifier list at $IDS"
+fi
+
+# ---- flasher ----------------------------------------------------------------------
+FL_OWN=$(git ls-files 'flasher/*.html' 'flasher/*.js' 'flasher/*.css' | grep -v '^flasher/vendor/' || true)
+for f in $FL_OWN; do
+  while IFS= read -r ln; do
+    [ -n "$ln" ] && fail flasher-cdn "$f:$ln"
+  done < <(grep -niE '<(script|link)[^>]*(src|href)=["'"'"']?(https?:)?//' "$f" | cut -d: -f1)
+  while IFS= read -r ln; do
+    [ -n "$ln" ] && fail flasher-cdn "$f:$ln"
+  done < <(grep -niE 'unpkg|jsdelivr|cdnjs|esm\.sh|skypack|googleapis|cdn\.' "$f" | cut -d: -f1)
+done
+
+if [ -f flasher/index.html ]; then
+  csp=$(csp_verdict flasher/index.html)
+  [ "$csp" = ok ] || fail flasher-csp "flasher/index.html: $csp"
+fi
+
+VD=$(ls -d flasher/vendor/*/ 2>/dev/null || true)
+for d in $VD; do
+  if [ ! -f "$d/SHA256SUMS" ]; then fail flasher-vendor "${d}SHA256SUMS missing"; continue; fi
+  ( cd "$d" && shasum -a 256 -c --quiet SHA256SUMS >/dev/null 2>&1 ) || fail flasher-vendor "${d}: files differ from SHA256SUMS"
+  for f in $(cd "$d" && git ls-files . | grep -v '^SHA256SUMS$'); do
+    grep -q "  $f\$" "$d/SHA256SUMS" || fail flasher-vendor "$d$f is not listed in SHA256SUMS"
+  done
+done
+
+for b in flasher/*.bin; do
+  [ -f "$b" ] || continue
+  if [ ! -f "$b.sha256" ]; then
+    fail flasher-hash "$b.sha256 missing"
+  else
+    want=$(awk '{print $1; exit}' "$b.sha256")
+    have=$(shasum -a 256 "$b" | awk '{print $1}')
+    [ "$want" = "$have" ] || fail flasher-hash "$b.sha256 does not match $b"
+  fi
+  n=$(strings -a -n 5 "$b" | grep -cE '(^|[^A-Za-z0-9_.~-])/(Users|home)/[A-Za-z0-9._-]+|/private/tmp/' || true)
+  [ "$n" -eq 0 ] || fail bin-strings "$b: $n string(s) with a host path (rebuild with tools/release-build.sh)"
+  if [ ${#PATTERNS[@]} -gt 0 ]; then
+    n=0
+    for p in "${PATTERNS[@]}"; do
+      n=$((n + 1))
+      if [[ $p == re:* ]]; then g=(-iE -e "${p#re:}"); else g=(-iF -e "$p"); fi
+      strings -a -n 4 "$b" | grep -q "${g[@]}" && fail bin-strings "$b: private identifier (entry #$n)"
+    done
+  fi
+done
+
+# ---- png-meta -----------------------------------------------------------------------
+while IFS= read -r msg; do
+  [ -n "$msg" ] && fail png-meta "$msg"
+done < <(png_verdict $(git ls-files '*.png' | sort -u))
+
+# ---- leaked-blob ----------------------------------------------------------------------
+while read -r _ blob _ path; do
+  for b in "${LEAKED_BLOBS[@]}"; do
+    [ "${blob:0:8}" = "$b" ] && fail leaked-blob "$path is a known leaked capture"
+  done
+done < <(git ls-files -s)
+
+# ---- demo-home -------------------------------------------------------------------------
+DLAT=$(sed -n 's/^#define AR_DEMO_LAT *\([-0-9.]*\).*/\1/p' desktop/demo_home.h 2>/dev/null)
+DLON=$(sed -n 's/^#define AR_DEMO_LON *\([-0-9.]*\).*/\1/p' desktop/demo_home.h 2>/dev/null)
+if [ -z "$DLAT" ] || [ -z "$DLON" ]; then
+  fail demo-home "desktop/demo_home.h does not define AR_DEMO_LAT/LON"
+else
+  grep -q 'g_set.homeLat = AR_DEMO_LAT; g_set.homeLon = AR_DEMO_LON;' desktop/main.cpp \
+    || fail demo-home "desktop/main.cpp does not set home from AR_DEMO_LAT/LON"
+  n=$(grep -nE 'homeLat *= *-?[0-9]|homeLon *= *-?[0-9]' desktop/*.cpp | cut -d: -f1,2)
+  for h in $n; do fail demo-home "$h sets a literal home"; done
+  while IFS= read -r ln; do
+    loc=$(echo "$ln" | cut -d: -f1,2)
+    lat=$(echo "$ln" | sed -nE 's/.*--lat +(-?[0-9.]+).*/\1/p')
+    lon=$(echo "$ln" | sed -nE 's/.*--lon +(-?[0-9.]+).*/\1/p')
+    [ "$lat" = "$DLAT" ] && [ "$lon" = "$DLON" ] \
+      || fail demo-home "$loc: a --lat/--lon example is not the demo location"
+  done < <(grep -nHE -- '--lat +-?[0-9]' firmware/tools/*.py)
+fi
+CFG=firmware/AirRadar/src/config.h
+grep -qE '^#define AR_DEFAULT_LAT +0\.0' "$CFG" || fail demo-home "$CFG: AR_DEFAULT_LAT is not 0.0"
+grep -qE '^#define AR_DEFAULT_LON +0\.0' "$CFG" || fail demo-home "$CFG: AR_DEFAULT_LON is not 0.0"
+grep -qE '^#define AR_DEFAULT_TZ +"UTC0"' "$CFG" || fail demo-home "$CFG: AR_DEFAULT_TZ is not UTC0"
+grep -qE '^#define AR_DEFAULT_FEED +"http://adsb\.local[:/]' "$CFG" || fail demo-home "$CFG: AR_DEFAULT_FEED is not adsb.local"
+
+
+# ---- internal-docs -----------------------------------------------------------------------
+for p in UI_UX_REVIEW.md docs/mockups docs/V6_PLAN.md docs/V6_1_PLAN.md .playwright-mcp; do
+  [ -n "$(git ls-files -- "$p")" ] && fail internal-docs "$p is tracked"
+done
+
+# ---------------------------------------------------------------------------------------------
+if [ $FAILS -eq 0 ]; then echo "policy-check: clean"; exit 0; fi
+echo "policy-check: $FAILS failure(s)"
+exit 1

@@ -9,17 +9,21 @@ draws the sky above your house on a 7-inch panel.
 
 [![firmware](https://img.shields.io/badge/firmware-v7.2.6-6fc7d8?style=flat-square)](docs/HISTORY.md) [![platform](https://img.shields.io/badge/ESP32--S3-16MB%20%2F%208MB%20PSRAM-9b8ce0?style=flat-square)](docs/HARDWARE.md) [![ui](https://img.shields.io/badge/LVGL-8.3.11-ffc061?style=flat-square)](https://lvgl.io) [![data](https://img.shields.io/badge/API%20keys%20required-none-6fc7d8?style=flat-square)](#data-sources) [![install](https://img.shields.io/badge/install-one--click%20web%20flasher-9b8ce0?style=flat-square)](https://mrronco.github.io/AirRadar/flasher/) [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-ffc061?style=flat-square)](LICENSE)
 
-<img src="docs/img/panel.png" width="820" alt="AirRadar main screen: a full-bleed dark base map under a coverage disc ringed by a graduated bearing bezel, twenty aircraft with their callsigns, three of them greyed and prefixed with a tilde to mark dead-reckoned positions, a full hour of traffic history as a sparkline in the left card, and an airliner pinned in the right-hand card with its logo, its route and a live instrument grid">
+<img src="docs/img/panel.png" width="820" alt="AirRadar main screen: a dark base map under a coverage disc ringed by a graduated bearing bezel, twenty aircraft around London Heathrow with their callsigns, low arrivals in amber clustered near the centre, a coasting callsign prefixed with a tilde, a full hour of traffic history as a sparkline in the left card, and a Qantas 787-9 pinned in the right-hand card with its Perth to London route and a live instrument grid">
 
-<sub>Live capture off the device via <code>GET /screen.bmp</code> — the actual framebuffer, not a
-mockup, and not a rendering of one. Twenty aircraft on an ordinary afternoon; the pinned target is
-a Boeing 787 eleven hours into <b>its route</b>, so the right-hand card carries its
-operator logo, route, airframe and a live instrument grid. The sparkline in the left card is a full
-hour of aircraft-in-range, one bar per minute. Three callsigns are greyed and prefixed <code>~</code>:
-those positions are dead-reckoned from the last known heading rather than reported, and the panel
-says so instead of drawing them like the rest. The row above the sparkline reads
-<code>6&nbsp;COASTING</code> rather than <code>LAST HOUR</code> — the two share the slot, and the
-count wins whenever there is one. The disc is ringed by a bearing scale graduated every 10°.</sub>
+<sub>Rendered by the firmware's own UI code in the <a href="desktop/README.md">desktop harness</a>,
+on synthetic traffic around a public demo location (London Heathrow) — a capture off a real panel
+shows its owner's sky, and a sky with a clock and distances on it is enough to find the receiver.
+Twenty aircraft on a busy afternoon; the pinned target is a Boeing 787-9 inbound on
+<b>Perth → London</b>, so the right-hand card carries its route, airframe and a live instrument
+grid, with the operator's ICAO code in its brand colour standing in for a logo. The sparkline in
+the left card is a full hour of aircraft-in-range, one bar per minute. Coasting callsigns are greyed
+and prefixed <code>~</code>: those positions are dead-reckoned from the last known heading rather
+than reported, and the panel says so instead of drawing them like the rest. The row above the
+sparkline reads <code>3&nbsp;COASTING</code> rather than <code>LAST HOUR</code> — the two share the
+slot, and the count wins whenever there is one. The disc is ringed by a bearing scale graduated
+every 10°. The ground is the harness's synthetic stand-in for the map; on the panel it is real
+cartography.</sub>
 
 </div>
 
@@ -54,25 +58,27 @@ the device. The only things you supply are Wi-Fi and coordinates.
 
 <div align="center">
 
-<img src="docs/img/map-fullbleed.png" width="700" alt="The full-bleed base map layer with the coverage lens: sharp inside the receiver radius, progressively dimmed outside it, and carrying no place names">
+<img src="docs/img/map-fullbleed.png" width="700" alt="The full-bleed base-map layer on its own: a dark blue ground, bright inside the receiver radius and dimmed outside it, with the bearing bezel's tick marks engraved around the disc edge">
 
 <sub><b>The coverage lens.</b> The map covers all 800×480, but everything outside your receiver's
 range is dimmed with a feathered falloff — so the scope still reads as a disc without drawing a
 hard edge across the geography. The tiles are CARTO <code>dark_nolabels</code>: place names at this
 zoom are not legible across a room, only textural, and the scope wants a ground rather than a map.
-This is the layer alone; the bearing bezel and the scope chrome are composited over it.</sub>
+This is the layer alone, with the bearing bezel already engraved into it; the scope chrome is
+composited over it. Rendered in the desktop harness, so the ground here is its synthetic stand-in,
+calibrated to the real tiles' brightness rather than their geography.</sub>
 
 </div>
 
 <div align="center">
 
-<img src="docs/img/panel-emergency.png" width="700" alt="The same display with an emergency: Air Canada 337 squawking 7600 drawn as a red glyph, an alert strip in the Overview card reading 7600 RADIO, and a red squawk value in the Selected card, while every other target stays violet">
+<img src="docs/img/panel-emergency.png" width="700" alt="The same display with an emergency: Air Canada 337 squawking 7600 drawn as a red glyph, an alert strip in the Overview card reading 7600 RADIO, and a red squawk value in the Selected card, while every other target keeps its altitude colour">
 
 <sub><b>The same display, something wrong.</b> A squawk of <b>7600</b> is radio failure, and it is
 the one condition that overrides the altitude palette: red glyph, red squawk value, and an alert
 strip in the Overview card. The strip says <code>7600 RADIO</code> — the number alone asks the
 reader to remember which of three codes it is, and the one moment to not require that is this one.
-Every other target stays violet, because red means emergency and nothing else, which is also why
+Every other target keeps its altitude colour, because red means emergency and nothing else, which is also why
 the airline brand tile is the only other red on the panel and why it is kept small. Note that the
 sparkline is gone: it shares this slot and yields it whenever something is wrong. Rendered in the
 desktop harness — waiting for a real 7600 is not a documentation strategy, and the alternative is
@@ -133,13 +139,13 @@ the one time you need the console urgently is the one time you are not at your d
 
 <img src="docs/img/web-console.png" width="880" alt="The AirRadar web console: a status strip of five live tiles above an open diagnostics group, a traffic table with a squawk column scrolling inside a box the same height as the panel mirror beside it, and configuration forms for radar, network and integrations">
 
-<sub>Live, with the panel mirror loaded — the mirror is the panel's actual framebuffer, not a
-re-render. The two headline tiles are <b>IN RANGE</b> and <b>COASTING</b>, which measure the same
+<sub>The console's own HTML, built from the firmware source and served locally with synthetic
+traffic at the demo location; the panel mirror shows the harness render above. The two headline tiles are <b>IN RANGE</b> and <b>COASTING</b>, which measure the same
 population; heap and TLS counters moved into <b>DIAGNOSTICS</b>, open here. Clicking a row in the
 traffic table pins that aircraft on the panel. The traffic list is the one element on the page
 whose length is set by the sky rather than by the design, so it is bounded by the height of the
-card beside it and scrolls inside that, with its header pinned. Coordinates rounded and network
-values replaced with documentation placeholders.</sub>
+card beside it and scrolls inside that, with its header pinned. Every value on it is a placeholder:
+the demo coordinates, documentation-range addresses and an example SSID.</sub>
 
 </div>
 
@@ -473,7 +479,7 @@ firmware/AirRadar/       v7 LVGL application — ~10,600 lines of C++ across 42 
 firmware/tools/          asset and font generation
 flasher/                 ESP Web Tools one-click installer (GitHub Pages)
 docs/                    hardware notes, port log, history, roadmap
-AirRadar.ino             legacy v6 single-sketch app, kept as reference
+AirRadar.ino             legacy v6 single-sketch app: reference only, never flash it
 LICENSES/                upstream licence texts for the bundled components
 CLAUDE.md                engineering contract: the rules, threading, conventions
 ```
@@ -481,6 +487,11 @@ CLAUDE.md                engineering contract: the rules, threading, conventions
 `AirRadar.ino` at the root is **v6** — the original single-file immediate-mode app. It
 is kept because it is the proven reference for the hardware bring-up and data logic that
 v7 was ported from. New work goes in `firmware/AirRadar/`.
+
+> [!CAUTION]
+> **Do not flash the root `AirRadar.ino`.** It is documentation, not firmware: its web
+> console has no authentication and no Host or Origin check, and saving any Wi-Fi setting
+> there erases the stored Wi-Fi password. Install v7 from `firmware/AirRadar/`.
 
 ---
 

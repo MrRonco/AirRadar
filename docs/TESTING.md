@@ -44,8 +44,8 @@ This is an honest snapshot. Most of the target gates do not exist yet.
 | Static analysis | None. | cppcheck and clang-tidy with a baseline. |
 | Hardware verification | This is thorough but manual. It reads `GET /screen.bmp`, `/metrics`, `/api/stalls` and `/api/heapwalk` on the owner's panel. Soaks have been measured, for example the 21-hour heap soak in v7.2. | It isn't recorded per release in a fixed form. |
 | Reviews | Two independent **design** audits ran: v7.2.4 had 40 findings and v7.2.5 had 31. | No independent **security** review. The security fixes so far (rules 14, 15, 30) were reactive: each was found after it caused a problem. |
-| Releases | The binaries are built locally, committed to `flasher/` on `main`, and also attached to the GitHub release. For v7.2.6 the release assets and the committed files have identical SHA-256. | No published checksums, no signature, no provenance. The merged-image check (rule 28) is a hand-run Python snippet in `firmware/BUILD.md` §C. Release assets don't include the licence notices, which the BSD-2 clause in LovyanGFX requires for binary distribution. |
-| Web flasher | It's served by GitHub Pages from the **root of `main`**, so merging to `main` publishes the installer immediately. | It loads `esp-web-tools@10` from unpkg: a major-version range, with no SRI and no CSP. Whatever that URL resolves to runs in the page that holds Web Serial access to the user's board. |
+| Releases | The binaries are built locally, committed to `flasher/` on `main`, and also attached to the GitHub release. For v7.2.6 the release assets and the committed files have identical SHA-256. | Since v7.3.0, `tools/release-build.sh` builds with host paths mapped out, signs the OTA image, runs the rule-28 component check and writes SHA-256 files; it still runs on the owner's Mac, not in CI, so there is no provenance. Release assets don't include the licence notices, which the BSD-2 clause in LovyanGFX requires for binary distribution. |
+| Web flasher | It's served by GitHub Pages from the **root of `main`**, so merging to `main` publishes the installer immediately. Since v7.3.0, ESP Web Tools 10.4.0 is vendored with a `SHA256SUMS`, the page has a `<meta>` CSP, the images have published SHA-256 files, and `tests/web/` checks the page headless. | The test is not yet wired into CI, and there is no axe scan yet. ESP Web Tools does not verify the image hashes itself. |
 | Credentials | Nothing is compiled in. Wi-Fi, the Web & API password and the MQTT URI (which can carry a user and password) are entered at runtime and stored in NVS. `config.h` ships neutral defaults (0,0, `UTC0`, `adsb.local`). No secrets file exists. | NVS isn't encrypted, so anyone with USB access can read the credentials. The Web & API password is optional and defaults to empty (see §7.2). |
 | Repo hygiene | No private IPv4 addresses or precise coordinate pairs were found in tracked text. The internal review document and the mockups are gitignored on purpose. | The six generated `font_*.c` files embed an **absolute host path, including a home directory**, in their `Opts:` comment. Nothing checks for any of this. |
 | Licences | `LICENSES/` holds a text for each bundled component. Fonts carry `SPDX-License-Identifier: OFL-1.1`. | `THIRD-PARTY-NOTICES.md` says the font files live under `src/ui/`; they're in `src/assets/`. `firmware/lv_conf.h`, `firmware/tools/genassets.py` and `flasher/index.html` have no SPDX header. Nothing checks any of this. |
@@ -357,7 +357,7 @@ Run settings:
 **Corpus inputs are synthetic.** A real `aircraft.json` from the owner's
 feeder is a map of the sky around the owner's home: positions cluster on the
 receiver. It is personal data, and it never enters the repo. Write seeds by
-hand, or generate them around the harness's synthetic location.
+hand, or generate them around the demo location in `desktop/demo_home.h`.
 
 ### 4.9 Web flasher
 
@@ -430,30 +430,35 @@ workflow, checks:
 
 ### 4.11 Repo-policy tests
 
-A checked-in script (`ci/policy.py`; Python is already the project's tooling
-language) fails CI on any of the following. It prints file:line, never the
-matched text.
+`tools/policy-check.sh` (since v7.3.0; run it before every commit, and in CI
+with `--require-private`) fails on any of the following. It prints file:line,
+never the matched text. `--help` lists the checks it implements today; the
+items below that it does not yet cover are still to do.
 
 - **Private and personal identifiers:**
   - private IPv4 ranges anywhere in tracked text (documentation ranges
     192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24 are allowed);
   - MAC addresses;
-  - absolute host paths (`/Users/`, `/home/`, `C:\Users\`). This fails
-    today, on the six `font_*.c` headers: regenerate them with relative
-    `-o` paths, or have `genassets.py` normalise the comment;
+  - absolute host paths (`/Users/`, `/home/`, `C:\Users\` followed by a
+    name), in tracked text and in `strings` of `flasher/*.bin`;
   - coordinate pairs with three or more decimals outside an allowlist (the
-    harness's round synthetic home is fine);
+    demo location in `desktop/demo_home.h` is fine);
   - real hostnames other than the public services the firmware talks to.
 - **A private identifier list kept outside the repo.** The owner's real
   location, network names, hostnames and addresses are supplied to CI as a
-  secret, and as a local file outside the working tree for local runs.
-  That's what lets the check exist without itself publishing what it looks
-  for.
+  secret, and as a local file outside the working tree for local runs
+  (`$AR_PRIVATE_IDENTIFIERS`, default `~/.config/airradar/private-identifiers.txt`,
+  mode 0600). That's what lets the check exist without itself publishing what
+  it looks for. Hits are reported by entry number.
+- **Known leaked captures stay out.** The blob ids of every capture the
+  2026-11-06 leak hunt found are listed in the script, so a revert or
+  cherry-pick cannot bring one back.
 - **Neutral defaults stay neutral:**
   - `AR_DEFAULT_LAT`/`LON` are `0.0`;
   - `AR_DEFAULT_TZ` is `UTC0`;
   - `AR_DEFAULT_FEED` points at `adsb.local`;
-  - the harness sets only its synthetic location.
+  - the harness sets only the demo location, and `tintpreview.py`'s
+    examples use the same pair.
 - **Credentials never exist at build time.** No tracked file may define a
   Wi-Fi SSID or password, MQTT credentials or a Web & API password. If a
   bring-up convenience header is ever introduced (for example `secrets.h`),
@@ -461,8 +466,9 @@ matched text.
 - **Internal documents stay internal.** `UI_UX_REVIEW.md`, `docs/mockups/`
   and the superseded plans are never tracked (the `.gitignore` entries
   remain, and the test asserts it).
-- **Images:** files under `docs/img/` carry no EXIF or other metadata (GPS
-  in particular). What they show is the leak hunt's job (§7.3).
+- **Images:** every tracked PNG carries only pixel chunks (no `tEXt`,
+  `iTXt`, `zTXt`, `tIME`, `eXIf`) and nothing after `IEND`. What they show is
+  the leak hunt's job (§7.3).
 - **Docs match the build:**
   - the library and core pins in `BUILD.md`, `README.md` and
     `THIRD-PARTY-NOTICES.md` equal `ci/pins.env`;
@@ -470,8 +476,11 @@ matched text.
   - the font codepoint ranges in `CLAUDE.md` match the `Opts:` line of each
     `font_*.c`;
   - the verify doc matches the release workflow (§5).
-- **Flasher hygiene:** no `src=` or `href=` to a third-party origin in
-  `flasher/*.html` once ESP Web Tools is vendored.
+- **Flasher hygiene:** no `src=` or `href=` to a third-party origin and no
+  CDN name in the flasher's own files; a CSP meta tag with `default-src
+  'none'` and no inline or eval'd script; the vendored bundle matches its
+  `SHA256SUMS`; each `flasher/*.bin.sha256` matches its image.
+- **Share links:** no Amazon short-link or referral parameter in Markdown.
 
 ### 4.12 Licences and notices
 
@@ -515,8 +524,8 @@ matched text.
 |---|---|---|---|
 | Lint | actionlint, shellcheck, ruff | PR, push | 1 |
 | Secret scan | gitleaks | PR, push (full history once) | 1 |
-| Repo policy, docs sync, version consistency | `ci/policy.py` | PR, push | 1 |
-| Licences and notices | `ci/policy.py` | PR, push | 1 |
+| Repo policy, docs sync, version consistency | `tools/policy-check.sh --require-private` | PR, push | 1 |
+| Licences and notices | `tools/policy-check.sh` (to extend) | PR, push | 1 |
 | Target compile and warnings baseline | arduino-cli | PR, push | 1 |
 | Size budgets | `xtensa-esp32s3-elf-size` | PR, push | 1 |
 | Merged-image and manifest test | script | PR, push, release | 1 |
@@ -707,15 +716,19 @@ fixture, an HIL record), a separate pass checks for personal data. It covers
 all text, fixtures and image metadata, and **what the screenshots actually
 show**:
 
-- **A device capture shows the home area.** `/screen.bmp` renders the
-  CARTO ground around the owner's location, with the bearing bezel centred
-  on it, so a panel screenshot is a map of where the owner lives. Prefer
-  harness captures, which are synthetic. If a device capture is needed,
-  it's checked for the map, the settings values, the clock's time zone and
-  the feeder name.
-- **Console screenshots** show IPs, the feeder host, the SSID and
-  coordinates. Use documentation placeholders, as `README.md` already
-  describes.
+- **Never publish a device capture.** `/screen.bmp` renders the CARTO
+  ground around the owner's location, with the bearing bezel centred on it,
+  so a panel screenshot is a map of where the owner lives. Worse, it carries
+  real traffic, a date and a time, and per-aircraft distances: anyone with
+  public ADS-B history can look up those callsigns at that minute and
+  intersect the distance circles at the receiver. Redacting the map does not
+  help. Every `docs/img/` image is a harness render on synthetic traffic at
+  the demo location (`desktop/demo_home.h`), and `desktop/README.md` has the
+  commands.
+- **Console screenshots** are rendered from the firmware's own page builders
+  with placeholder values and a mocked `/api/state`, never captured off the
+  device. Coordinates in any capture are the demo location, never rounded
+  real ones: two decimals is still about half a kilometre.
 - **Feeder captures and logs** reveal the receiver location from aircraft
   positions alone.
 - **Metadata:** EXIF/GPS, and absolute paths in generated files (the
@@ -845,7 +858,7 @@ its gates blocking on `main`.
 | Phase | Content | Effort | Exit |
 |---|---|---|---|
 | **0** | This document and the `CLAUDE.md` section. The owner decides on: the OTA password/signature question (§5.1), the vendoring of ESP Web Tools, and Pages from the branch vs from Actions. | done / 0.5 | Decisions recorded |
-| **1** | CI foundation: the workflow skeleton (SHA-pinned actions, minimal permissions); actionlint, shellcheck, ruff; gitleaks (full history once); `ci/pins.env` plus the arduino-cli compile with the warnings baseline; size budgets; the merged-image and manifest test; `ci/policy.py` (identifiers, neutral defaults, untracked internal docs, version consistency, pins sync, licences and SPDX); fixing what the policy test finds (the `font_*.c` paths, the notices path, three SPDX headers); the harness built on Linux with a headless render of every scenario as a smoke test, plus the `make shots` fix. | 3–4 | All of the above green and blocking |
+| **1** | CI foundation: the workflow skeleton (SHA-pinned actions, minimal permissions); actionlint, shellcheck, ruff; gitleaks (full history once); `ci/pins.env` plus the arduino-cli compile with the warnings baseline; size budgets; the merged-image and manifest test; `tools/policy-check.sh`, started in v7.3.0 (identifiers, neutral defaults, untracked internal docs, version consistency, pins sync, licences and SPDX); fixing what the policy test finds (the `font_*.c` paths, the notices path, three SPDX headers); the harness built on Linux with a headless render of every scenario as a smoke test, plus the `make shots` fix. | 3–4 | All of the above green and blocking |
 | **2** | The logic layer and unit tests: extract the §3.1 candidates, starting with the `web.cpp` validators, `mqttParseUri` and the feeder parser; doctest; ASan + UBSan; the 32-bit build; the coverage gate at 80% per file; the §3.3 regression tests. TDD applies to all new code from here on. | 4–6 | Coverage gate blocking |
 | **3** | The deterministic harness and baselines: a frozen clock, the pinned container, baselines for every scenario, screen and unit system, the regeneration workflow input, and repaint budgets. | 2–3 | Baselines and repaint budgets blocking |
 | **4** | Flasher and analysis: vendor ESP Web Tools, add the CSP; Playwright smoke, axe, phone widths and the CSP-violation test; cppcheck and clang-tidy with baselines. | 2–3 | Gates blocking; the flasher makes no third-party requests |

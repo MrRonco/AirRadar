@@ -23,9 +23,13 @@
 // judged against it -- "is the map too loud", "can I still see it" -- was
 // being judged against the wrong picture.
 //
-// The constants below are measured off a 5x3 z8 dark_nolabels mosaic at the
-// synthetic home. Re-measure if AR_TILE_STYLE ever changes again.
+// The constants below are measured off a 5x3 z8 dark_nolabels mosaic of mixed
+// land and water. Re-measure if AR_TILE_STYLE ever changes again.
+//
+// fakeMapLoadRaw() is the other way in: a real ground rendered by
+// firmware/tools/tintpreview.py --rgb565, for images that will be published.
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include "Arduino.h"
@@ -56,6 +60,8 @@ static uint16_t*    s_buf = nullptr;
 static lv_img_dsc_t s_dsc;
 static uint32_t     s_gen = 0;
 static int          s_lumNum = 11, s_lumDen = 10;   // TINT_LUM_NUM/DEN under test
+static uint16_t*    s_raw = nullptr;   // a loaded real ground, kept so a rebuild
+                                        //  re-engraves the bezel on the same map
 
 // Deterministic value noise — same field every run, so a layout change is the
 // only thing that can differ between two screenshots.
@@ -89,6 +95,12 @@ void fakeMapBuild() {
     s_dsc.data      = (const uint8_t*)s_buf;
   }
   const int   cx = MAP_W / 2, cy = MAP_H / 2;
+  if (s_raw) {
+    memcpy(s_buf, s_raw, (size_t)MAP_W * MAP_H * 2);
+    bezelRasterise(s_buf, MAP_W, MAP_H, cx, cy, SCOPE_R);
+    s_gen++;
+    return;
+  }
   const float rIn = (float)(SCOPE_R - MAP_DIM_FEATHER);
   const float rOut = (float)(SCOPE_R + MAP_DIM_FEATHER);
 
@@ -133,6 +145,29 @@ void fakeMapBuild() {
   }
   bezelRasterise(s_buf, MAP_W, MAP_H, cx, cy, SCOPE_R);
   s_gen++;
+}
+
+// Loads an 800x480 little-endian RGB565 dump. The tint and the coverage lens
+// are already in it (tintpreview.py runs maptiles.cpp's arithmetic); only the
+// bezel is added here, which is the same order the map task uses on the device.
+bool fakeMapLoadRaw(const char* path) {
+  const size_t bytes = (size_t)MAP_W * MAP_H * 2;
+  FILE* f = fopen(path, "rb");
+  if (!f) { fprintf(stderr, "--map: cannot open %s\n", path); return false; }
+  uint16_t* raw = (uint16_t*)malloc(bytes);
+  const size_t got = raw ? fread(raw, 1, bytes, f) : 0;
+  const bool extra = fgetc(f) != EOF;
+  fclose(f);
+  if (got != bytes || extra) {
+    fprintf(stderr, "--map: %s is not a %dx%d RGB565 dump (%zu bytes)\n",
+            path, MAP_W, MAP_H, got);
+    free(raw);
+    return false;
+  }
+  free(s_raw);
+  s_raw = raw;
+  fakeMapBuild();
+  return s_buf != nullptr;
 }
 
 uint16_t*           fakeMapBuf()   { return s_buf; }
