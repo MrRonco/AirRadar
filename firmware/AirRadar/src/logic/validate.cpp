@@ -288,3 +288,35 @@ FeedUrlAction feedUrlDecide(const char* stored, const char* submitted) {
   }
   return httpUrlValid(sub) ? FEED_URL_SET : FEED_URL_INVALID;
 }
+
+bool feedUrlFromPanel(const char* entered, char* out, size_t cap) {
+  if (!out || !cap) return false;
+  out[0] = 0;
+  if (!entered) return false;
+  const char *b, *e;
+  trimView(entered, &b, &e);
+  const size_t n = (size_t)(e - b);
+  if (n == 0) return false;
+  const bool hasScheme = (n >= 7 && !strncmp(b, "http://", 7)) ||
+                         (n >= 8 && !strncmp(b, "https://", 8));
+  const char* prefix = hasScheme ? "" : "http://";   // bare host/IP entries are fine
+  const size_t total = strlen(prefix) + n;
+  if (total > AR_URL_MAX || total + 1 > cap) return false;
+  char buf[AR_URL_MAX + 1];
+  memcpy(buf, prefix, strlen(prefix));
+  memcpy(buf + strlen(prefix), b, n);
+  buf[total] = 0;
+  if (!httpUrlValid(buf)) return false;
+  memcpy(out, buf, total + 1);
+  return true;
+}
+
+MqttUriAction mqttUriDecidePanel(const char* entered) {
+  if (!entered) return MQTT_URI_CLEAR;
+  const char *b, *e;
+  trimView(entered, &b, &e);
+  if (b == e) return MQTT_URI_CLEAR;
+  // No stored value to compare against: on the panel an unchanged entry is
+  // simply set again.
+  return mqttUriDecide(nullptr, entered);
+}

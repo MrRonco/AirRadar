@@ -88,3 +88,14 @@ PanelPassAction panelPassDecidePanel(const char* entered);
 void httpUrlRedact(const char* url, char* out, size_t cap);   // userinfo removed
 enum FeedUrlAction { FEED_URL_KEEP, FEED_URL_SET, FEED_URL_INVALID };
 FeedUrlAction feedUrlDecide(const char* stored, const char* submitted);
+
+// The touchscreen's entries (review R2-S11). They skipped every check above:
+// a 200-character feeder URL was stored and then silently cut to 160 by the
+// feeder job. The panel is trusted -- physical access -- so these are about
+// mistakes, not attacks, and keep the panel's own conventions.
+// Feeder: trimmed, a bare host gets "http://", then httpUrlValid. False for
+// an empty or invalid entry; `out` then holds "".
+bool feedUrlFromPanel(const char* entered, char* out, size_t cap);
+// MQTT: the editor opens on the stored URI, so an emptied field (or "-")
+// clears; anything else must be a valid mqtt:// URI.
+MqttUriAction mqttUriDecidePanel(const char* entered);
