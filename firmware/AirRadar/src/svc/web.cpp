@@ -33,6 +33,7 @@
 #include "../net/feeder.h"
 #include "../net/enrich.h"
 #include "../net/maptiles.h"
+#include "../net/fscache.h"
 #include "../ui/theme.h"
 #include "../hal/hal_display.h"
 #include "../logic/auth_throttle.h"
@@ -1372,6 +1373,12 @@ static void handleMetrics() {
   s += F("# TYPE airradar_map_status gauge\n");
   snprintf(l, sizeof(l), "airradar_map_status{reason=\"%s\"} 1\n",
            mapStatusReason()); s += l;
+  // The cache partition (/mp, /lg, /rt). fs_ok 0 means no map, logo or route
+  // cache this boot; the label says why ("unmountable" needs a manual erase,
+  // see firmware/BUILD.md). A fixed firmware token, like the reasons above.
+  s += F("# TYPE airradar_fs_ok gauge\n");
+  snprintf(l, sizeof(l), "airradar_fs_ok{state=\"%s\"} %d\n",
+           fsCacheState(), fsCacheOk() ? 1 : 0); s += l;
   s += F("# TYPE airradar_tracks_evicted counter\n");
   snprintf(l, sizeof(l), "airradar_tracks_evicted %lu\n",
            (unsigned long)tracksEvictedCount()); s += l;
