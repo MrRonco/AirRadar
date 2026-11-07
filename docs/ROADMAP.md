@@ -62,9 +62,11 @@ down; none blocks the release.
   bounds what an *unauthenticated* client can cost, but the stock server is still
   underneath:
   - an authenticated `/update` still holds `loop()` while it uploads, so the
-    panel pauses for the length of the upload. It no longer goes through the
-    stock parser, though: the gate reads its body itself, and a stalled or
-    malformed upload ends within 5 s of its last byte and 2 minutes overall;
+    panel pauses for the length of the upload. It shows a one-time
+    *UPDATING FIRMWARE* card while it does, so the pause is not mistaken for a
+    hang. It no longer goes through the stock parser, though: the gate reads its
+    body itself, and a stalled or malformed upload ends within 5 s of its last
+    byte and 2 minutes overall;
   - a client that reads its response slowly is cut off after 1.5 s (10 s for
     `/screen.bmp`, which needs a password). It can still request again at once,
     so a client that never reads holds `loop()` for about 1.5 s per request and

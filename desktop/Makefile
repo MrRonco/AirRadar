@@ -32,7 +32,7 @@ LDLIBS   = $(SDL_LIBS)
 # Firmware sources that are pure UI or pure logic. Anything that touches the
 # network, flash or the panel is faked in fakes.cpp instead.
 FW_CXX = $(SRC)/ui/ui_nav.cpp $(SRC)/ui/ui_cards.cpp $(SRC)/ui/ui_scope.cpp \
-         $(SRC)/ui/ui_help.cpp $(SRC)/ui/ui_settings.cpp $(SRC)/ui/theme.cpp \
+         $(SRC)/ui/ui_help.cpp $(SRC)/ui/ui_notice.cpp $(SRC)/ui/ui_settings.cpp $(SRC)/ui/theme.cpp \
          $(SRC)/ui/brandcolor.cpp $(SRC)/ui/bezel.cpp $(SRC)/ui/spark.cpp \
          $(SRC)/core/state.cpp $(SRC)/core/tracks.cpp $(SRC)/core/units.cpp \
          $(SRC)/logic/validate.cpp \
@@ -71,6 +71,7 @@ $(BUILD)/lv/%.c.o: $(LVGL)/%.c
 shots: $(BIN)
 	@mkdir -p shots
 	@for i in 0 1 2 3 4 5 6 7 8; do ./$(BIN) --shot shots/scn$$i.bmp --scenario $$i; done
+	@./$(BIN) --shot shots/update.bmp --screen update
 
 clean:
 	@rm -rf $(BUILD) $(BIN) shots shot.bmp
