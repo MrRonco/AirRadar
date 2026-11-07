@@ -187,6 +187,14 @@
 // The scope wants a GROUND, not a map. Same tile server, same cache path.
 #define AR_TILE_STYLE  "dark_nolabels"
 #define AR_TILE_ATTRIB "(C) OSM - CARTO"
+// The map cache's recipe (rule 24): everything the cached pixels depend on
+// besides the place -- provider, style, tone, tint, lens, bezel, resample.
+// Bump it whenever any of them changes; an older file then fails its own
+// trailer, is still shown until replaced (logic/cache_rec), and is refetched
+// and overwritten in place, with no wipe.
+// 1 = dark_all @1.6  2 = nolabels @1.1  3 = +bezel  4 = + per-file trailer
+// 5 = Esri World Dark Gray Base, tone remap (v7.3.0)
+#define AR_MAP_RECIPE 5
 
 // ============================================================
 //  NVS (Preferences) — namespace + keys.  v5/v6 keys kept for upgrades.

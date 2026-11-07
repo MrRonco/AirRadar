@@ -127,9 +127,19 @@ bool mapKeyAllowsLegacy(const char* keyText, double homeLat, double homeLon) {
 MapCacheUse mapCacheClassify(size_t fileSize, size_t pixelBytes, const uint8_t* trailer,
                              uint32_t recipe, int rangeKm, double lat, double lon,
                              bool legacyAllowed) {
-  if (fileSize == pixelBytes + kMapTrailerBytes)
-    return trailer && mapTrailerMatches(trailer, recipe, rangeKm, lat, lon) ? MAPC_USE
-                                                                            : MAPC_REJECT;
+  if (fileSize == pixelBytes + kMapTrailerBytes) {
+    if (!trailer) return MAPC_REJECT;
+    if (mapTrailerMatches(trailer, recipe, rangeKm, lat, lon)) return MAPC_USE;
+    // An intact trailer from an OLDER recipe that proves this range and place:
+    // the style is stale, the map is not foreign. Kept like a v7.2.x file.
+    // The recipe is re-encoded into the comparison, so the CRC and every
+    // other field must still match exactly.
+    const uint32_t old = getLe32(trailer + 4);
+    if (old >= kMapFirstTrailerRecipe && old < recipe &&
+        mapTrailerMatches(trailer, old, rangeKm, lat, lon))
+      return MAPC_USE_LEGACY;
+    return MAPC_REJECT;
+  }
   // Exactly the pixels and nothing after them is the v7.2.x shape. The
   // range it shows is unproven (the C2 race could have written another
   // range's pixels), which the owner accepted over showing no map at all.

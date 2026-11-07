@@ -136,13 +136,9 @@ static void cachePath(int km, char* out, size_t cap) {
 // The trailer must cover everything the CACHED PIXELS depend on, not just
 // where they are (rule 24): changing the tile style or the tint ramp with a
 // place-only check leaves a device showing the old map forever -- the fetch
-// never runs, so there is nothing to notice. Bump AR_MAP_RECIPE whenever the
-// style, the tint or the resample changes; an old file then fails its own
-// trailer and is refetched and overwritten in place, with no wipe.
-// 4 = per-file trailer. rc1 also wiped every v7.2.x file at boot for it,
+// never runs, so there is nothing to notice. AR_MAP_RECIPE (config.h) names
+// the recipe. rc1 also wiped every v7.2.x file at boot for the trailer,
 // which on a placeholder provider meant no map at all; R2-C1 keeps them.
-#define AR_MAP_RECIPE 4   // 1 = dark_all @1.6  2 = nolabels @1.1  3 = +bezel
-                          // 4 = + per-file trailer (C2)
 static_assert(AR_MAP_RECIPE >= kMapFirstTrailerRecipe, "files must carry a trailer");
 
 static void cacheKeyNow(char* out, size_t cap) {
@@ -231,7 +227,7 @@ static MapLoad cacheLoad(int km, uint16_t* dst) {
     return MAPL_MISS;
   }
   if (use == MAPC_USE_LEGACY) {
-    Serial.printf("[map] cache hit r%d (kept from v7.2, refetch pending)\n", km);
+    Serial.printf("[map] cache hit r%d (kept: older recipe or v7.2, refetch pending)\n", km);
     return MAPL_LEGACY;
   }
   Serial.printf("[map] cache hit r%d (no network)\n", km);

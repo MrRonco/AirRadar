@@ -54,8 +54,10 @@ bool mapKeyAllowsLegacy(const char* keyText, double homeLat, double homeLon);
 enum MapCacheUse : uint8_t {
   MAPC_REJECT,      // not shown, not deleted (a delete is a flash write)
   MAPC_USE,         // trailer proves recipe, range and place
-  MAPC_USE_LEGACY,  // v7.2.x pixels: shown for their own range only, and
-                    // replaced in place by the first verified fetch
+  MAPC_USE_LEGACY,  // v7.2.x pixels, or a trailer from an OLDER recipe that
+                    // proves this range and place: shown for their own
+                    // range only, and replaced in place by the first
+                    // verified fetch
 };
 // fileSize: the file's size. trailer: its last kMapTrailerBytes, or null when
 // the file is too short to have them. lat must already be mapClampLat()ed.
