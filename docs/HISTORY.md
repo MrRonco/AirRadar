@@ -465,7 +465,8 @@ release has merged and soaked, and only with the owner's go-ahead.
 **What changed.** The work ran as three parallel packages in separate
 worktrees, each test-first: every fix began with a test that failed against
 v7.2.6. The decisions moved into a new host-testable layer, `src/logic/`,
-which ends at 132 tests and 25 files, each above 93% line coverage, under ASan
+which ends at 256 host tests (235 on the logic layer, 21 linking the real
+`core/` and stream code) over 31 files, each above 96% line coverage, under ASan
 and UBSan.
 
 - *The console.* A panel banner, WEB CONSOLE OPEN · SET A PASSWORD IN SETTINGS,
