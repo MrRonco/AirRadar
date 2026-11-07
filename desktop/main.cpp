@@ -180,7 +180,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--scroll") && i + 1 < argc) scrollY = atoi(argv[++i]);
     // --map FILE swaps the synthetic ground for a real one: an 800x480
     // little-endian RGB565 dump written by firmware/tools/tintpreview.py
-    // --rgb565, i.e. real CARTO tiles through maptiles.cpp's own tint and lens.
+    // --rgb565, i.e. real provider tiles through maptiles.cpp's tone, tint and lens.
     // For publishable images, where a made-up coastline would undersell what
     // the panel actually draws; keep the synthetic ground for layout work.
     else if (!strcmp(argv[i], "--map") && i + 1 < argc) mapFile = argv[++i];

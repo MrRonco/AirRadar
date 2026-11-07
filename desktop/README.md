@@ -180,6 +180,6 @@ browser at `http://airradar.local/` with every request intercepted:
 
 `--map` takes the 800x480 RGB565 dump that
 `firmware/tools/tintpreview.py --rgb565` writes, for a real ground instead of
-the synthetic one. It needs CARTO tiles, and CARTO's raster basemaps now
-answer keyless requests with an "API KEY REQUIRED" placeholder tile, so the
-current images use the synthetic ground.
+the synthetic one. It fetches the provider config.h names (Esri World Dark
+Gray Base since v7.3.0) and applies its tone remap; the published images
+still use the synthetic ground.

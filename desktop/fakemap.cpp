@@ -24,7 +24,10 @@
 // being judged against the wrong picture.
 //
 // The constants below are measured off a 5x3 z8 dark_nolabels mosaic of mixed
-// land and water. Re-measure if AR_TILE_STYLE ever changes again.
+// land and water. They are STILL the CARTO measurement: v7.3.0 moved to Esri
+// World Dark Gray Base, whose toned luma at the London demo home, z8, is
+// mean 25, land 12, water ~45, max 55 (tintpreview.py --stats). Re-calibrating
+// moves every harness baseline, so it is its own reviewed change.
 //
 // fakeMapLoadRaw() is the other way in: a real ground rendered by
 // firmware/tools/tintpreview.py --rgb565, for images that will be published.
