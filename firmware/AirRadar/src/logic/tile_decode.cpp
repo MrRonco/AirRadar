@@ -49,7 +49,10 @@ TileDecodeResult tileDecodeJpeg(const uint8_t* buf, size_t len, size_t maxLen, u
                                 JpegCheck* why, int* jdr) {
   // edge: whole 16 px MCUs only, so the decoder never takes its partial-MCU
   // squeeze (ar_tjpgd.c patch 9) -- a path the device has no use for.
-  if (!buf || !slot || !pool || stride < edge || edge == 0 || edge % kTileMcuPx)
+  // pool: word-aligned, because the decoder carves int32 and uint16 tables
+  // out of it at multiples of 4 from its start.
+  if (!buf || !slot || !pool || stride < edge || edge == 0 || edge % kTileMcuPx ||
+      (uintptr_t)pool % kTileJpegPoolAlign)
     return TDEC_BAD_ARGS;
   const JpegCheck chk = jpegCheck(buf, len, edge, edge, maxLen, nullptr);
   if (why) *why = chk;

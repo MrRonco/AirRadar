@@ -251,6 +251,29 @@ TEST(tile_decode_edge_must_be_whole_mcus) {
   CHECK(m.untouched());
 }
 
+// The decoder carves int32 quantisers, uint16 Huffman codes and an int32 IDCT
+// buffer out of the pool, each at a multiple of 4 from its start: a pool that
+// is not 4-aligned makes every one of them a misaligned access (on the
+// ESP32-S3 a LoadStoreAlignment exception, not just slow). Refused, not
+// realigned: the pool's size is the caller's arithmetic, and shrinking it
+// silently would turn a caller bug into an occasional JDR_MEM1.
+TEST(tile_decode_pool_must_be_word_aligned) {
+  const Bytes b = jpegBuild(JpegSpec());
+  Mosaic m;
+  Pool pool(kTileJpegPoolBytes + 8);
+  JpegCheck why = JPG_OK;
+  for (size_t off : {(size_t)1, (size_t)2, (size_t)3}) {
+    CHECK_EQ((int)tileDecodeJpeg(b.data(), b.size(), kCap, kEdge, m.slot(0, 0), kStride,
+                                 (uint8_t*)pool.p + off, kTileJpegPoolBytes, &why, nullptr),
+             (int)TDEC_BAD_ARGS);
+  }
+  CHECK_EQ((int)why, (int)JPG_OK);                     // refused before jpeg_check ran
+  CHECK(m.untouched());
+  CHECK_EQ((int)tileDecodeJpeg(b.data(), b.size(), kCap, kEdge, m.slot(0, 0), kStride,
+                               (uint8_t*)pool.p + 4, kTileJpegPoolBytes, nullptr, nullptr),
+           (int)TDEC_OK);
+}
+
 TEST(tile_decode_names) {
   CHECK(strcmp(tileDecodeName(TDEC_OK), "ok") == 0);
   CHECK(strcmp(tileDecodeName(TDEC_INVALID), "invalid") == 0);

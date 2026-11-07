@@ -22,6 +22,9 @@
 // (at most 1,564 B in four tables) + the 4:2:0 IDCT and MCU buffers
 // (576 + 768) = 3,992 B. A smaller pool fails cleanly with JDR_MEM1.
 static const size_t kTileJpegPoolBytes = 4096;
+// ...and its alignment: the decoder stores int32 quantisers and IDCT
+// coefficients in it. heap_caps_malloc and malloc both return more.
+static const size_t kTileJpegPoolAlign = 4;
 
 // The largest MCU jpeg_check accepts (4:2:0). A tile edge must be a whole
 // number of them.
@@ -31,13 +34,15 @@ enum TileDecodeResult : uint8_t {
   TDEC_OK = 0,
   TDEC_INVALID,   // jpeg_check refused the body: see *why
   TDEC_DECODE,    // the decoder failed (bad entropy data, pool too small)
-  TDEC_BAD_ARGS,  // null buffer, slot or pool; stride < edge; edge not whole MCUs
+  TDEC_BAD_ARGS,  // null buffer, slot or pool; stride < edge; edge not whole MCUs;
+                  // pool not kTileJpegPoolAlign-aligned
 };
 
 // buf/len: the whole body. edge: the tile's width and height in pixels, a
 // non-zero multiple of kTileMcuPx.
 // slot: the slot's top-left pixel in the mosaic; stride: mosaic width in
-// pixels. pool/poolLen: decoder memory (kTileJpegPoolBytes). maxLen: the body
+// pixels. pool/poolLen: decoder memory (kTileJpegPoolBytes, aligned to
+// kTileJpegPoolAlign). maxLen: the body
 // byte cap. why: jpeg_check's verdict, may be null; jdr: the decoder's JRESULT
 // on TDEC_DECODE, may be null. On any failure the slot may hold a partial
 // image, which the caller discards with the whole mosaic.
