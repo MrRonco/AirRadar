@@ -353,9 +353,11 @@ static void routeTaskBody() {
   bool deferred = false;
   if (httpsGetJson(url, doc, &filt, "route", &code, &deferred)) {
     JsonVariantConst fr = doc["response"]["flightroute"];
-    strlcpy(org, fr["origin"]["iata_code"]      | "", sizeof(org));
-    strlcpy(dst, fr["destination"]["iata_code"] | "", sizeof(dst));
-    strlcpy(airline, fr["airline"]["name"]      | "", sizeof(airline));
+    // S9: held to the cache's alphabets at the source, so the panel, MQTT,
+    // the API and /rt/tbl all see the same clean strings. An airport code
+    // that is not [A-Z0-9]{3,4} is shown as unknown rather than repaired.
+    routeCleanResult(fr["origin"]["iata_code"] | "", fr["destination"]["iata_code"] | "",
+                     fr["airline"]["name"] | "", org, dst, airline);
     final = true;                              // the server answered
   } else if (deferred) {
     // Lost the TLS gate — NOT an answer. Don't mark tried; the main loop

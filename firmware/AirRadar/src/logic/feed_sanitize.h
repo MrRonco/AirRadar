@@ -25,3 +25,8 @@ int  nearestOffer(NearestSet& s, float distKm);
 // Non-finite floats become 0. Position is NOT touched: an invalid position
 // means the plane is dropped (geoLatLonValid), not repaired.
 ApiPlane feedClampNumbers(const ApiPlane& p);
+
+// S9: every string field held to its alphabet (logic/text_valid.h). The hex
+// is lower-cased; a plane whose hex is invalid must already have been dropped
+// by the caller (textHexClean), since the hex is the track's identity.
+ApiPlane feedCleanStrings(const ApiPlane& in);

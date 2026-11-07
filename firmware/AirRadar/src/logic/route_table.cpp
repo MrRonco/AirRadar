@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Franco Raso
 // route_table.cpp — see route_table.h.
 #include "route_table.h"
+#include "text_valid.h"
 #include <string.h>
 
 static void copyField(char* dst, size_t cap, const char* src) {
@@ -47,9 +48,17 @@ static bool sameRecord(const RouteRec& r, const char* org, const char* dst, cons
   return !strcmp(r.org, want.org) && !strcmp(r.dst, want.dst) && !strcmp(r.air, want.air);
 }
 
+// The fields as routeCleanResult() leaves them. Store refuses anything else,
+// so the table -- and /rt/tbl -- can only ever hold clean records (S9).
+static bool fieldsValid(const char* org, const char* dst, const char* air) {
+  return textAirportValid(org) && textAirportValid(dst) &&
+         textIsFree(air ? air : "", sizeof(RouteRec::air));
+}
+
 bool routeStore(RouteTable& t, const char* key, const char* org, const char* dst,
                 const char* air, uint32_t nowMs) {
   if (!t.recs || t.cap <= 0 || !key || !key[0]) return false;
+  if (!fieldsValid(org ? org : "", dst ? dst : "", air)) return false;
   int i = routeFind(t, key);
   if (i >= 0 && sameRecord(t.recs[i], org, dst, air)) return false;
   if (i < 0) {
@@ -87,7 +96,9 @@ static bool recordValid(const RouteRec& r) {
   if (!r.cs[0]) return false;
   char key[sizeof(RouteRec::cs)];
   routeKeyFromCallsign(r.cs, key);
-  return !strcmp(key, r.cs);
+  // S9: a v7.2.6 table holds adsbdb's text unvalidated. A record today's
+  // store would refuse is dropped, not replayed; the route is fetched again.
+  return !strcmp(key, r.cs) && fieldsValid(r.org, r.dst, r.air);
 }
 
 static void terminate(RouteRec& r) {
@@ -112,4 +123,12 @@ int routeLoadSanitize(RouteTable& t, int nRead) {
   t.n = kept;
   t.dirty = false;
   return kept;
+}
+
+void routeCleanResult(const char* org, const char* dst, const char* air,
+                      char outOrg[sizeof(RouteRec::org)], char outDst[sizeof(RouteRec::dst)],
+                      char outAir[sizeof(RouteRec::air)]) {
+  copyField(outOrg, sizeof(RouteRec::org), textAirportValid(org) ? org : "");
+  copyField(outDst, sizeof(RouteRec::dst), textAirportValid(dst) ? dst : "");
+  textFreeClean(air, outAir, sizeof(RouteRec::air));
 }

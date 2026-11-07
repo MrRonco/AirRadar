@@ -26,6 +26,7 @@
 #include "feeder.h"
 #include "../logic/geo.h"
 #include "../logic/feed_sanitize.h"
+#include "../logic/text_valid.h"
 
 // ---------- file-local constants (no magic numbers) ----------
 static const uint32_t HTTP_LAN_CONNECT_MS  = 1500;   // LAN: fail fast
@@ -229,6 +230,11 @@ static bool fetchParse(Stream& s, bool local, const FeederJob& job) {
       float sp = ac["seen_pos"] | 999.0f;
       if (sp > AR_SEENPOS_SKIP_S) continue;
     }
+    // S9: the hex is the track's identity key (selection, logos, MQTT, the
+    // API). It comes off the ADS-B wire, so anything that is not an ICAO
+    // address is not an aircraft we can track: drop it, do not repair it.
+    char hexOk[8];
+    if (!textHexClean(ac["hex"] | "", hexOk)) continue;
     heard++;                                // aircraft with a live position
     const float d = haversineKm(job.homeLat, job.homeLon, lat, lon);
     if (!geoWithinRange(d, (float)job.rangeKm)) continue;   // NaN fails this
@@ -237,7 +243,9 @@ static bool fetchParse(Stream& s, bool local, const FeederJob& job) {
     if (slot < 0) continue;
     ApiPlane p;
     parsePlane(ac, p);
-    tmp[slot] = feedClampNumbers(p);        // the UI casts these to int
+    // Numbers bounded (the UI casts them to int) and strings held to their
+    // alphabets (S9) once, here, before anything downstream sees them.
+    tmp[slot] = feedCleanStrings(feedClampNumbers(p));
   }
   const int n = near.n;
 

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Franco Raso
 // feed_sanitize.cpp — see feed_sanitize.h.
 #include "feed_sanitize.h"
+#include "text_valid.h"
 #include <math.h>
 
 static const float kFullCircleDeg = 360.0f;
@@ -56,4 +57,18 @@ ApiPlane feedClampNumbers(const ApiPlane& p) {
   c.navAltFt = (p.navAltFt < 0) ? -1 : altOrUnknown(p.navAltFt);
   c.vRateFpm = clampInt(p.vRateFpm, -AR_FEED_VRATE_MAX_FPM, AR_FEED_VRATE_MAX_FPM);
   return c;
+}
+
+ApiPlane feedCleanStrings(const ApiPlane& in) {
+  ApiPlane p = in;
+  if (!textHexClean(in.hex, p.hex)) p.hex[0] = '\0';
+  textIdentClean(in.flight,   p.flight,   sizeof(p.flight));
+  textIdentClean(in.reg,      p.reg,      sizeof(p.reg));
+  textIdentClean(in.typeCode, p.typeCode, sizeof(p.typeCode));
+  textIdentClean(in.category, p.category, sizeof(p.category));
+  textSquawkClean(in.squawk,  p.squawk,   sizeof(p.squawk));
+  textFreeClean(in.desc,      p.desc,     sizeof(p.desc));
+  textFreeClean(in.ownOp,     p.ownOp,    sizeof(p.ownOp));
+  textDigitsClean(in.year,    p.year,     sizeof(p.year));
+  return p;
 }

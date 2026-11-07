@@ -51,3 +51,10 @@ void routeMarkFlushed(RouteTable& t);
 // NUL-terminated, drop records that fail validation, compact, and set t.n.
 // Returns the number kept.
 int  routeLoadSanitize(RouteTable& t, int nRead);
+
+// S9: adsbdb's answer held to the cache's alphabets before it is stored or
+// shown: an airport that is not "" or [A-Z0-9]{3,4} becomes "" (unknown), and
+// the airline keeps only textFreeClean's printable set.
+void routeCleanResult(const char* org, const char* dst, const char* air,
+                      char outOrg[sizeof(RouteRec::org)], char outDst[sizeof(RouteRec::dst)],
+                      char outAir[sizeof(RouteRec::air)]);
