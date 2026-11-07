@@ -14,6 +14,7 @@
 #include "Arduino.h"
 #include "WiFi.h"
 #include "checks.h"
+#include "demo_home.h"
 #include "../firmware/AirRadar/src/config.h"
 #include "../firmware/AirRadar/src/core/state.h"
 #include "../firmware/AirRadar/src/ui/ui.h"
@@ -586,8 +587,8 @@ const char* editorText() {
 bool checkFeeder() {
   erase();
   g_set.wifiSsid = "harness-net";
-  g_set.homeLat = 12.5;
-  g_set.homeLon = -45.25;
+  g_set.homeLat = AR_DEMO_LAT;         // policy demo-home: never a literal home
+  g_set.homeLon = AR_DEMO_LON;
   g_set.feedUrl = kCredFeed;
   uiShow(SCR_SETTINGS);
   ticks(1);
