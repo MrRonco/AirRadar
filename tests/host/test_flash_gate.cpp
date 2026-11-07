@@ -52,3 +52,69 @@ TEST(flash_gate_spaces_the_three_writers) {
   // every non-map op is at least `guard` after the previous op of any kind
   for (int i = 24; i < n; i++) CHECK(ops[i] - ops[i - 1] >= guard);
 }
+
+// R3-C2: the loop takes `now` once at the top of a pass, and the map notes
+// millis() later in the same pass. A note ahead of the caller's `now` is a
+// write that has only just happened -- busy, not 49 days ago.
+TEST(flash_gate_note_ahead_of_now_is_busy) {
+  FlashGate g;
+  flashGateInit(g);
+  flashGateNote(g, 10003);
+  CHECK(!flashGateQuiet(g, 10000, 5000));
+  CHECK(!flashGateQuiet(g, 15002, 5000));
+  CHECK(flashGateQuiet(g, 15003, 5000));
+  // Across the millis() wrap as well.
+  flashGateNote(g, 0x00000002u);
+  CHECK(!flashGateQuiet(g, 0xFFFFFFF0u, 5000));
+}
+
+// A later note never moves the gate backwards: the route flush notes the
+// pass's `now`, which can be earlier than a map note taken from millis().
+TEST(flash_gate_earlier_note_does_not_rewind) {
+  FlashGate g;
+  flashGateInit(g);
+  flashGateNote(g, 20050);     // map chunk, millis()
+  flashGateNote(g, 20000);     // a writer noting the pass's earlier now
+  CHECK(!flashGateQuiet(g, 25000, 5000));
+  CHECK(flashGateQuiet(g, 25050, 5000));
+}
+
+// The loop's real sample order (AirRadar.ino): `now` at the top, the map
+// notes millis() a few ms later, then the logo and route writers test `now`.
+// No optional write may land while the map is writing, nor within the guard
+// after its last chunk. Same shape as the reviewer's sim/r3_gate.
+TEST(flash_gate_holds_in_the_loops_sample_order) {
+  FlashGate g;
+  flashGateInit(g);
+  const uint32_t guard = 5000;
+  uint32_t clock = 100000, lastMapNote = 0;
+  int routeAt = -1;
+  for (int pass = 0; pass < 200; pass++) {
+    const uint32_t now = clock;                 // top of loop()
+    clock += 3;                                 // web, feeder, enrich stages
+    if (pass < 24) { flashGateNote(g, clock); lastMapNote = clock; }  // mapLoop chunk
+    clock += 2;
+    if (routeAt < 0 && flashGateQuiet(g, now, guard)) {               // route flush
+      routeAt = pass;
+      CHECK((int32_t)(now - lastMapNote) >= (int32_t)guard);   // signed: a later note is not "old"
+      flashGateNote(g, now);
+    }
+    clock += 95;
+  }
+  CHECK(routeAt >= 24);                         // never inside the map write
+}
+
+// The signed test must not trade one wrap for another: a note more than
+// 2^31 ms (24.8 days) old reads as "ahead" in int32, and must still be quiet,
+// and a fresh note must still replace it. Only a note ahead by at most the
+// guard is a same-pass write.
+TEST(flash_gate_ancient_note_is_quiet_and_replaced) {
+  FlashGate g;
+  flashGateInit(g);
+  flashGateNote(g, 0);
+  CHECK(flashGateQuiet(g, 0x90000000u, 5000));          // ~28 days later
+  CHECK(flashGateQuiet(g, 0xFFFFE000u, 5000));          // ~49.7 days less 8 s
+  flashGateNote(g, 0x90000000u);
+  CHECK(!flashGateQuiet(g, 0x90000000u + 100u, 5000));  // the new note counts
+  CHECK(flashGateQuiet(g, 0x90000000u + 5000u, 5000));
+}
