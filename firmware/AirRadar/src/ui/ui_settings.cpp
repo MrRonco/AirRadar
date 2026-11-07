@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Franco Raso
-// ui_settings.cpp — the settings screen's shell: build, refresh, poll.
+// ui_settings.cpp — the settings screen's shell: tabs, pages, refresh, poll.
 // The groups, the editors and the Wi-Fi flow live in ui_set_*.cpp,
 // ui_wifi.cpp, ui_textedit.cpp, ui_coords.cpp and ui_picker.cpp.
 #include <WiFi.h>
@@ -18,7 +18,93 @@
 #include "../hal/hal_display.h"
 #include "ui_set_priv.h"
 
-static lv_obj_t *s_footIp;
+// ============================================================
+//  Tabs and pages
+// ============================================================
+// Four pages, each two cards, all built once at boot; a tab only hides one
+// page and shows another. The tab is kept for the rest of the boot: editors
+// and the picker come back through uiShow(SCR_SETTINGS), which says nothing
+// about where they came from, so resetting here would send someone who just
+// saved a feeder URL back to RADAR.
+static const int SET_TABS = 4;
+static const char* const kTabName[SET_TABS] = {"RADAR", "DISPLAY", "NETWORK", "SYSTEM"};
+static lv_obj_t* s_tab[SET_TABS];
+static lv_obj_t* s_bar[SET_TABS];      // the selected tab's FORM mark
+static lv_obj_t* s_page[SET_TABS];
+static int s_cur = -1;
+
+// One tab's two looks. Colour alone would mark it by hue, and the label's
+// ivory-against-dim is a lightness step only; the bar is the form.
+static void tabStyle(int i, bool on) {
+  lv_obj_set_style_text_color(lv_obj_get_child(s_tab[i], 0), on ? C_IVORY : C_DIM, 0);
+  if (on) lv_obj_clear_flag(s_bar[i], LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_add_flag(s_bar[i], LV_OBJ_FLAG_HIDDEN);
+}
+
+// Change-cached (rule 8): the open tab writes nothing at all. A switch
+// invalidates two pages' rects and two tabs' label and bar, six areas,
+// against LV_INV_BUF_SIZE 64 (rule 20). No z-order calls (rule 19).
+static void navShow(int i) {
+  if (i == s_cur || i < 0 || i >= SET_TABS) return;
+  if (s_cur >= 0) {
+    lv_obj_add_flag(s_page[s_cur], LV_OBJ_FLAG_HIDDEN);
+    tabStyle(s_cur, false);
+  }
+  lv_obj_clear_flag(s_page[i], LV_OBJ_FLAG_HIDDEN);
+  tabStyle(i, true);
+  s_cur = i;
+}
+static void tabClicked(lv_event_t* e) {
+  navShow((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static lv_obj_t* mkTab(lv_obj_t* root, int i) {
+  lv_obj_t* t = lv_obj_create(root);
+  lv_obj_remove_style_all(t);
+  lv_obj_set_pos(t, SET_TAB_X + i * SET_TAB_W, CLOSE_BTN_Y);
+  lv_obj_set_size(t, SET_TAB_W, SET_TAB_H);
+  lv_obj_clear_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_clear_flag(t, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+  lv_obj_t* l = lv_label_create(t);              // child 0: the name
+  lv_label_set_text(l, kTabName[i]);
+  lv_obj_set_style_text_font(l, F_UI15, 0);
+  lv_obj_set_style_text_color(l, C_DIM, 0);
+  lv_obj_align(l, LV_ALIGN_CENTER, 0, -8);       // on the title's line
+  lv_obj_t* m = lv_obj_create(t);
+  lv_obj_remove_style_all(m);
+  lv_obj_set_size(m, SET_TAB_BAR_W, SET_TAB_BAR_H);
+  lv_obj_set_style_bg_color(m, C_CY, 0);
+  lv_obj_set_style_bg_opa(m, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(m, 2, 0);
+  lv_obj_align(m, LV_ALIGN_BOTTOM_MID, 0, -4);
+  lv_obj_clear_flag(m, LV_OBJ_FLAG_CLICKABLE);   // a tap on the bar is the tab's
+  lv_obj_add_flag(m, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_add_event_cb(t, tabClicked, LV_EVENT_CLICKED, (void*)(intptr_t)i);
+  s_bar[i] = m;
+  return t;
+}
+
+// A page and its two columns. Nothing scrolls: every page's cards fit the
+// 380 px, and --check tabs holds them inside it.
+static lv_obj_t* mkBox(lv_obj_t* parent, int x, int y, int w, int h) {
+  lv_obj_t* b = lv_obj_create(parent);
+  lv_obj_remove_style_all(b);
+  lv_obj_set_pos(b, x, y);
+  lv_obj_set_size(b, w, h);
+  lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_clear_flag(b, LV_OBJ_FLAG_CLICKABLE);
+  return b;
+}
+static void mkPage(lv_obj_t* root, int i, lv_obj_t** colL, lv_obj_t** colR) {
+  s_page[i] = mkBox(root, SET_PAGE_X, SET_PAGE_Y, SET_PAGE_W, SET_PAGE_H);
+  lv_obj_add_flag(s_page[i], LV_OBJ_FLAG_HIDDEN);
+  *colL = mkBox(s_page[i], 0, 0, SET_CARD_W, SET_PAGE_H);
+  *colR = mkBox(s_page[i], SET_CARD_W + SET_COL_GAP, 0, SET_CARD_W, SET_PAGE_H);
+  for (lv_obj_t* c : {*colL, *colR}) {
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(c, 10, 0);
+  }
+}
 
 void settingsRefresh() {
   refreshLocationRows();
@@ -28,13 +114,7 @@ void settingsRefresh() {
   refreshNetworkRows();
   settingsDisplayRefresh();
   settingsNetworkRefresh();
-  if (s_footIp) {
-    if (g_wifiUp) {
-      char b[40];
-      snprintf(b, sizeof(b), "http://%s", WiFi.localIP().toString().c_str());
-      lv_label_set_text(s_footIp, b);
-    } else lv_label_set_text(s_footIp, "offline");
-  }
+  refreshWebAccessRows();
 }
 
 // ============================================================
@@ -46,63 +126,20 @@ void settingsBuild() {
   lv_obj_t* root = uiScreenRoot(SCR_SETTINGS);
   mkTitle(root, "SETTINGS");
   mkCloseBtn(root, closeSettings);
-
-  lv_obj_t* colL = lv_obj_create(root);
-  lv_obj_t* colR = lv_obj_create(root);
-  for (lv_obj_t* c : {colL, colR}) {
-    lv_obj_remove_style_all(c);
-    lv_obj_set_size(c, 364, 352);            // stops clear of the pinned footer
-    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(c, 10, 0);
-    // Content is taller than the screen — columns scroll vertically.
-    lv_obj_add_flag(c, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(c, LV_DIR_VER);
-    // ON, not AUTO. AUTO shows the bar only *while* scrolling, so a column
-    // whose content is cut off looks like a rendering fault until you happen
-    // to drag it. The bar is the only thing on this screen saying "more below".
-    lv_obj_set_scrollbar_mode(c, LV_SCROLLBAR_MODE_ON);
-    // remove_style_all() took the theme's scrollbar with it, so MODE_ON drew
-    // nothing at all. Give the part its own paint.
-    lv_obj_set_style_bg_color(c, C_BORDER, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(c, 70, LV_PART_SCROLLBAR);
-    lv_obj_set_style_width(c, 3, LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(c, 2, LV_PART_SCROLLBAR);
-    lv_obj_set_style_pad_right(c, 2, LV_PART_SCROLLBAR);
-    lv_obj_set_style_pad_bottom(c, 8, 0);
+  lv_obj_t* col[SET_TABS][2];
+  for (int i = 0; i < SET_TABS; i++) {
+    s_tab[i] = mkTab(root, i);
+    mkPage(root, i, &col[i][0], &col[i][1]);
   }
-  lv_obj_set_pos(colL, 24, 74);
-  lv_obj_set_pos(colR, 412, 74);
-
-  setBuildLocation(colL);
-  setBuildDisplay(colL);
-  setBuildLayers(colL);
-  setBuildFilters(colR);
-  setBuildNetwork(colR);
-  setBuildSystem(colR);
-
-  // ---------- footer ----------
-  lv_obj_t* foot = lv_label_create(root);
-  lv_label_set_recolor(foot, true);
-  lv_label_set_text(foot,
-      "airradar.local  ·  v" AR_VERSION "  ·  #3fb6c8 " AR_REPO_URL "#  ·  by Franco Raso");
-  lv_obj_set_style_text_font(foot, F_MONO11, 0);
-  lv_obj_set_style_text_color(foot, C_DIM, 0);
-  lv_obj_align(foot, LV_ALIGN_BOTTOM_MID, 0, -24);
-  s_footIp = lv_label_create(root);
-  lv_label_set_text(s_footIp, "");
-  lv_obj_set_style_text_font(s_footIp, F_MONO11, 0);
-  // The address you cross the room to read was set in the colour theme.h
-  // forbids for text (1.99:1) -- while the decorative repo link beside it was
-  // perfectly legible. Emphasis swapped.
-  lv_obj_set_style_text_color(s_footIp, C_DIM, 0);
-  lv_obj_align(s_footIp, LV_ALIGN_BOTTOM_MID, 0, -7);
-  // Hairline above the pinned footer so the scrolling columns visibly end.
-  lv_obj_t* fh = lv_obj_create(root);
-  lv_obj_remove_style_all(fh);
-  lv_obj_add_style(fh, &st_hair, 0);
-  lv_obj_set_size(fh, SCR_W - 48, 1);
-  lv_obj_align(fh, LV_ALIGN_BOTTOM_MID, 0, -44);
-
+  setBuildLocation(col[0][0]);
+  setBuildFilters(col[0][1]);
+  setBuildDisplay(col[1][0]);
+  setBuildLayers(col[1][1]);
+  setBuildNetwork(col[2][0]);
+  setBuildWebAccess(col[2][1]);
+  setBuildSystem(col[3][0]);
+  setBuildAbout(col[3][1]);
+  navShow(0);                                    // the boot default: RADAR
   settingsRefresh();
 }
 

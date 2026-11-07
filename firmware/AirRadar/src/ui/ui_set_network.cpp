@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Franco Raso
-// ui_set_network.cpp — NETWORK and the web password: IP mode, feeder, MQTT, the Web & API password.
+// ui_set_network.cpp — NETWORK (Wi-Fi, IP mode, feeder, MQTT) and WEB ACCESS
+// (the Web & API password and the device address).
 // Split out of ui_settings.cpp (v7.4 roadmap item 4); loop context only.
 #include <WiFi.h>
 #include "ui.h"
@@ -19,6 +20,7 @@
 
 static lv_obj_t *s_vWifi, *s_vIpMode, *s_vFeed, *s_vPPass;
 static lv_obj_t *s_swMqtt;
+static lv_obj_t *s_vAddr;
 
 // Hint copy is ASCII only (font_body18: 0x20-0x7E, 0xB0, 0xB7)
 // and one line in EDIT_HINT_W (608 px); check_settings.cpp tests that it fits.
@@ -209,9 +211,11 @@ void setBuildNetwork(lv_obj_t* colR) {
   lv_obj_add_event_cb(r, mqttRowLong, LV_EVENT_LONG_PRESSED, NULL);
 }
 
-void setBuildSystem(lv_obj_t* colR) {
+// WEB ACCESS: the password beside the address it is typed at. Both lived
+// apart before -- the password under SYSTEM, the address in the footer.
+void setBuildWebAccess(lv_obj_t* col) {
   lv_obj_t *g, *r;
-  g = mkGroup(colR, "SYSTEM");
+  g = mkGroup(col, "WEB ACCESS");
   // B6. This guards the WEB CONSOLE and the HTTP API -- authed() in web.cpp
   // is the only reader; no ui_*.cpp ever consults g_set.panelPass. Calling it
   // "Panel password", on the panel, under SYSTEM, next to "Reboot device",
@@ -224,8 +228,16 @@ void setBuildSystem(lv_obj_t* colR) {
   s_vPPass = mkChevronValue(r, "off");
   lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(r, editPPass, LV_EVENT_CLICKED, NULL);
-  r = mkRow(g, "Reboot device", true);
-  mkChevronValue(r, "");
-  lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_add_event_cb(r, rebootRow, LV_EVENT_CLICKED, NULL);
+  // The address you cross the room to read. The widest, http://255.255.255.255,
+  // is 22 micro13 columns and fits SET_VAL_W (--check tabs measures it).
+  s_vAddr = mkReading(g, "Address", "offline", true);
+}
+
+// On every entry to settings, like the rest of settingsRefresh; it writes
+// only when the text changed (rule 8).
+void refreshWebAccessRows() {
+  char b[40];
+  if (g_wifiUp) snprintf(b, sizeof(b), "http://%s", WiFi.localIP().toString().c_str());
+  else snprintf(b, sizeof(b), "offline");
+  if (strcmp(lv_label_get_text(s_vAddr), b)) lv_label_set_text(s_vAddr, b);
 }

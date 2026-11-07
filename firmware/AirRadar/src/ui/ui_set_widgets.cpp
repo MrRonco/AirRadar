@@ -169,6 +169,21 @@ lv_obj_t* mkChevronValue(lv_obj_t* row, const char* val) {
   return v;
 }
 
+// A row that reads and does nothing: the value takes the value box's width,
+// one line high so LONG_DOT can engage, and has no chevron because there is
+// nothing to open.
+lv_obj_t* mkReading(lv_obj_t* group, const char* key, const char* val, bool divider) {
+  lv_obj_t* r = mkRow(group, key, divider);
+  lv_obj_t* v = lv_label_create(r);
+  lv_obj_set_size(v, SET_VAL_W, lv_font_get_line_height(F_MONO13));
+  lv_label_set_text(v, val);
+  lv_obj_set_style_text_font(v, F_MONO13, 0);
+  lv_obj_set_style_text_color(v, C_IVORY2, 0);
+  lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+  return v;
+}
+
 lv_obj_t* mkSwitch(lv_obj_t* row, bool on, lv_event_cb_t cb) {
   lv_obj_t* sw = lv_switch_create(row);
   lv_obj_set_size(sw, 40, 22);

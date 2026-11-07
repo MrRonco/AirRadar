@@ -13,6 +13,7 @@ lv_obj_t* mkTitle(lv_obj_t* parent, const char* upperText);
 lv_obj_t* mkGroup(lv_obj_t* col, const char* title);
 lv_obj_t* mkRow(lv_obj_t* group, const char* key, bool divider);
 lv_obj_t* mkChevronValue(lv_obj_t* row, const char* val);
+lv_obj_t* mkReading(lv_obj_t* group, const char* key, const char* val, bool divider);
 lv_obj_t* mkSwitch(lv_obj_t* row, bool on, lv_event_cb_t cb);
 bool swOn(lv_obj_t* sw);
 
@@ -30,16 +31,19 @@ void settingsDisplayRefresh();
 void setBuildDisplay(lv_obj_t* col);
 void setBuildLayers(lv_obj_t* col);
 
-// ui_set_network.cpp: NETWORK and the web password
+// ui_set_network.cpp: NETWORK and WEB ACCESS
 void refreshNetworkRows();
 void settingsNetworkRefresh();
+void refreshWebAccessRows();
 void settingsIpChainAbort();
 void setBuildNetwork(lv_obj_t* col);
-void setBuildSystem(lv_obj_t* col);
+void setBuildWebAccess(lv_obj_t* col);
 
-// ui_set_system.cpp
+// ui_set_system.cpp: SYSTEM and ABOUT
 void confirmReboot(const char* body);
 void rebootRow(lv_event_t* e);
+void setBuildSystem(lv_obj_t* col);
+void setBuildAbout(lv_obj_t* col);
 
 // ui_wifi.cpp, ui_coords.cpp
 void openWifi(lv_event_t* e);
