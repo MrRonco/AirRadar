@@ -591,8 +591,9 @@ value actually changed.
   every device that already had a map showing the old tint forever after a style
   change, with no error and no way to tell from the panel; with the record, a file that
   does not hold what its name says is ignored and refetched rather than shown. A map
-  cached by v7.2.x has no record: it is kept and shown for its own range at the same
-  home until a verified fetch overwrites it.
+  cached by v7.2.x has no record, and one from an older recipe has the wrong one: either
+  is not drawn and not deleted, and the first verified fetch of that range overwrites it
+  in place. Nothing is written to flash at boot to get there.
 - `/lg/<ICAO>` — airline logos, with a 24-slot RAM tier in front. Each file carries a
   small header and checksum, only a logo that arrived whole and decoded is ever
   written, and the folder is capped at 512 files.

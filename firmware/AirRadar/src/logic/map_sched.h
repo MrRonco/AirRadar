@@ -90,6 +90,15 @@ struct MapSched {
   // when the home moves (the cache is re-keyed and wiped).
   uint8_t  knownCached;
   int      writeKm;               // range of the write in progress
+  // Review M2/L1: the last flash load that MISSED, as {range, place}. A miss
+  // is an absent or rejected file, and only this scheduler's own writes can
+  // change that, so the same load is not tried again until the range or the
+  // place differs or a write completes. Without it a pending refresh with
+  // no Wi-Fi reopened, read and logged a rejected file on every loop pass,
+  // and a heal that missed loaded the same file twice in one pass.
+  bool     missKnown;
+  int      missKm;
+  double   missLat, missLon;
 };
 
 // The Mercator band the tile maths is valid in. Every job's latitude, and
@@ -99,6 +108,8 @@ double mapClampLat(double lat);
 void mapSchedInit(MapSched& s);
 // A verified cache hit in mapBegin() put `km` on screen before the first pass.
 void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon);
+// mapBegin()'s load of `km` missed (absent or rejected): not asked again.
+void mapSchedBootMissed(MapSched& s, int km, double lat, double lon);
 // mapRequestRefresh(): range button, location edit.
 void mapSchedRequestRefresh(MapSched& s);
 void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port);

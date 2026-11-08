@@ -660,8 +660,10 @@ void mapBegin() {
     // A cache hit means the map is on screen before Wi-Fi even associates.
     s_keyLat = g_set.homeLat; s_keyLon = g_set.homeLon;
     const MapLoad got = cacheLoad(g_set.rangeKm, s_front);
-    if (got != MAPL_MISS)   // else the self-heal refetches at once
+    if (got != MAPL_MISS)
       mapSchedBootLoaded(s_sched, g_set.rangeKm, g_set.homeLat, g_set.homeLon);
+    else                    // the scheduler fetches; it need not reopen the file
+      mapSchedBootMissed(s_sched, g_set.rangeKm, g_set.homeLat, g_set.homeLon);
   } else {
     Serial.println("[map] FATFS unavailable - map will re-fetch every boot");
   }

@@ -527,6 +527,14 @@ items below that it does not yet cover are still to do.
   the private-address, host-path and identifier rules over the messages of
   the commits in the range instead of the tree, and reports the abbreviated
   commit id and the rule. Run it over a branch before it is merged.
+- **The map cache's reject path writes nothing (`map-reject`).** R2-C1's
+  "an upgrade boot writes nothing to flash" lives in `net/maptiles.cpp`,
+  which calls FFat directly and which no host test compiles. The gate reads
+  the REJECT branch of `cacheLoad()`, `cacheHas()` and `cacheClassify()`
+  brace to brace, with comments stripped, and fails on a remove, rename,
+  write open, wipe, key write, queued write or flash note in any of them. It
+  also fails if one of those regions or the file is gone, so a rename cannot
+  switch it off.
 - **Known leaked captures stay out.** The blob ids of every capture the
   2026-11-06 leak hunt found are listed in the script, so a revert or
   cherry-pick cannot bring one back.
@@ -607,7 +615,7 @@ and the result is stated in the merge message.
 |---|---|---|---|---|
 | Lint | actionlint, shellcheck, ruff | PR, push | 1 | Not started |
 | Secret scan | gitleaks | PR, push (full history once) | 1 | By hand, per work package |
-| Repo policy, docs sync, version consistency | `tools/policy-check.sh --require-private`; the gate itself by `tests/tools/test_policy_check.sh` (fixture repos, synthetic identifiers, bash 3.2 and 5) | PR, push | 1 | **Exists** for identifiers, host paths, private IPs, flasher CDN/CSP/vendor/hashes, image metadata, leaked blobs, neutral defaults and internal docs. Docs sync and version consistency not yet |
+| Repo policy, docs sync, version consistency | `tools/policy-check.sh --require-private`; the gate itself by `tests/tools/test_policy_check.sh` (fixture repos, synthetic identifiers, bash 3.2 and 5) | PR, push | 1 | **Exists** for identifiers, host paths, private IPs, flasher CDN/CSP/vendor/hashes, image metadata, leaked blobs, neutral defaults, internal docs and the map cache's reject path. Docs sync and version consistency not yet |
 | Licences and notices | `tools/policy-check.sh` (to extend) | PR, push | 1 | Not started |
 | Target compile and warnings baseline | arduino-cli | PR, push | 1 | By hand; the warnings baseline is compared by eye |
 | Size budgets | `xtensa-esp32s3-elf-size` | PR, push | 1 | Not started |

@@ -33,6 +33,29 @@ void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon) {
   s.appliedLon = lon;
 }
 
+static void noteMiss(MapSched& s, int km, double lat, double lon) {
+  s.missKnown = true;
+  s.missKm = km;
+  s.missLat = lat;
+  s.missLon = lon;
+}
+
+void mapSchedBootMissed(MapSched& s, int km, double lat, double lon) {
+  noteMiss(s, km, lat, lon);
+}
+
+// Flash load of the wanted range, unless the same load already missed for
+// the same range and place and nothing has been written since (M2/L1).
+static MapLoad loadFront(MapSched& s, const MapEnv& env, MapPort& port) {
+  if (s.missKnown && s.missKm == env.rangeKm && s.missLat == env.homeLat &&
+      s.missLon == env.homeLon)
+    return MAPL_MISS;
+  const MapLoad got = port.cacheLoadFront(env.rangeKm);
+  if (got == MAPL_MISS) noteMiss(s, env.rangeKm, env.homeLat, env.homeLon);
+  else s.missKnown = false;
+  return got;
+}
+
 // Explicit: fetches on the next pass whatever the backoff says. Its outcome
 // still feeds the backoff, so pressing the range button cannot start a storm
 // either -- each press is one fetch.
@@ -89,7 +112,10 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
   noteHome(s, env);
   const MapWrite w = port.cachePump();
   if (w == MAPW_DONE_OK || w == MAPW_DONE_FAIL) s.writeBusy = false;
-  if (w == MAPW_DONE_OK) noteCached(s, s.writeKm);
+  if (w == MAPW_DONE_OK) {
+    noteCached(s, s.writeKm);
+    s.missKnown = false;                   // a file changed: any miss may be stale
+  }
   // C1: flash said no. Every further prefetch would download 15 tiles only for
   // the write to fail again, so stop prefetching for this boot. The shown
   // range still fetches normally; it just is not cached.
@@ -125,8 +151,7 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
     const bool mismatch = !s.haveImage || s.appliedRange != env.rangeKm || !sameHome;
     if (mismatch) {
       s.lastHealMs = nowMs;
-      const MapLoad got = (sameHome && !s.writeBusy) ? port.cacheLoadFront(env.rangeKm)
-                                                     : MAPL_MISS;
+      const MapLoad got = (sameHome && !s.writeBusy) ? loadFront(s, env, port) : MAPL_MISS;
       if (got != MAPL_MISS) {
         showFromCache(s, env);
       } else if (backoffReady(s.autoBackoff, nowMs)) {
@@ -191,7 +216,7 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
                        !s.writeBusy && env.mapEn && env.fsOk;
   if (canLoad) {
     port.cacheValidateKey();
-    if (port.cacheLoadFront(env.rangeKm) != MAPL_MISS) {
+    if (loadFront(s, env, port) != MAPL_MISS) {
       s.refreshWanted = false;
       s.retryArmed = false;
       showFromCache(s, env);
