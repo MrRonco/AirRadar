@@ -295,7 +295,10 @@ reviews.
    only once its head, and a bounded body, has fully arrived; limits are in
    `logic/req_gate.cpp`. lwIP peeks a single segment, so a head split across
    two is refused with 431. **Do not raise `AR_WEB_HEAD_MAX` above the MSS
-   (1436).** `/update` never reaches the stock parser (R3-S1, R3-S7):
+   (1436).** **Read `FIONREAD` before the peek, never after**, and never
+   judge an empty peek truncated: lwIP fills the socket from core 0, so a
+   segment landing between the two calls read as "more queued than peeked"
+   and a short `GET` got 414, 1 time in 400 (v7.3.0). `/update` never reaches the stock parser (R3-S1, R3-S7):
    `_parseForm` waits 5 s per read, and for ever on a body that opens with a
    good boundary and then says anything else, before any handler runs. The
    gate serves `POST /update` itself, with `logic/multipart` under a 5 s idle

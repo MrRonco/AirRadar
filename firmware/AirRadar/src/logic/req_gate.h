@@ -51,13 +51,20 @@ struct ReqGateResult {
 };
 
 // peek/n: the bytes at the front of the socket, never consumed. avail: every
-// byte the socket currently holds (FIONREAD), which can exceed n when a body
-// follows the head. elapsedMs: since accept().
+// byte the socket held (FIONREAD) when sampled, which can exceed n when a
+// body follows the head. elapsedMs: since accept().
 //
 // lwIP's MSG_PEEK returns at most the first queued segment, so the head must
 // arrive in one segment (MSS 1436). Browsers, curl and the common HTTP
 // libraries send it in one write; a head split across segments is refused
 // with 431 rather than waited on.
+//
+// avail MUST be sampled before the peek. lwIP fills the socket from core 0
+// while loop() peeks on core 1; sampled after, a segment landing between the
+// two calls reads as "more queued than peeked" -- a split head -- and a short
+// request was refused 414 (1 in 400 on the panel). Sampled before, an
+// arrival can only make n exceed avail, and the caller clamps avail up to n.
+// An empty peek (n == 0) is never judged truncated, whatever avail says.
 ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
                              uint32_t elapsedMs, const ReqGateLimits& lim);
 

@@ -135,7 +135,14 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
   if (n > lim.headMax) n = lim.headMax;
   // More queued than the peek returned: the peek has hit a segment boundary
   // (lwIP peeks one segment), so waiting cannot reveal more of the head.
-  const bool truncated = avail > n;
+  // That is proof only when avail was sampled BEFORE the peek, which is the
+  // caller's half of the contract (web_gate.cpp says why). An EMPTY peek is
+  // never proof, whatever the count: lwIP posts a segment to the receive
+  // mailbox before it adds it to FIONREAD's count, so a byte that was counted
+  // is a byte the peek returns. n == 0 beside avail > 0 can only be a segment
+  // that landed between the two calls -- the 414 the panel gave a 150-byte
+  // GET /api/state, 1 time in 400 -- and it waits, under the same deadline.
+  const bool truncated = n > 0 && avail > n;
 
   // 1. The request line.
   const size_t lineLim = n < lim.lineMax ? n : lim.lineMax;
