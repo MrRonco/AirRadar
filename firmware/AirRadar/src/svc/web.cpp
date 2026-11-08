@@ -308,6 +308,7 @@ static void webReboot(const String& msg) {
   h += msg;
   h += F("</body>");
   server.send(200, "text/html", h);
+  enrichRouteCacheFlushNow();       // review M2: keep the routes learned this boot
   delay(kRebootDelayMs);
   ESP.restart();
 }
@@ -934,6 +935,7 @@ static void handleForget() {
   server.send(200, "text/plain", "Forgetting WiFi, rebooting...");
   g_prefs.remove("ssid");
   g_prefs.remove("pass");
+  enrichRouteCacheFlushNow();
   delay(kRebootDelayMs);
   ESP.restart();
 }
@@ -1633,7 +1635,10 @@ static int uploadFinish(uint32_t serial, MpDriveResult res, const char* detail, 
   return code;
 }
 
+// Only after Update.end(true) has committed and the reply has gone: no FATFS
+// write ever overlaps the image being written (review M2).
 static void uploadReboot() {
+  enrichRouteCacheFlushNow();
   delay(kRebootDelayMs);
   ESP.restart();
 }

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Franco Raso
 // route_table.cpp — see route_table.h.
 #include "route_table.h"
+#include "flash_gate.h"
 #include "text_valid.h"
 #include <string.h>
 
@@ -20,6 +21,9 @@ void routeTableInit(RouteTable& t, RouteRec* storage, int cap) {
   t.lastStoreMs = 0;
   t.retryPending = false;
   t.failedAtMs = 0;
+  t.failStreak = 0;
+  t.flushedOnce = false;
+  t.lastFlushMs = 0;
 }
 
 static bool isAlnum(char c) {
@@ -87,23 +91,46 @@ bool routeStore(RouteTable& t, const char* key, const char* org, const char* dst
   return true;
 }
 
-// Unsigned differences throughout: right across the millis() wrap, as long
-// as no interval reaches 49.7 days (the longest is the 4 h bound).
-bool routeFlushDue(const RouteTable& t, uint32_t nowMs, const RouteFlushTimes& tm) {
-  if (!t.dirty) return false;
-  if (t.retryPending) {
-    // A retry is never later than the flush it replaces.
-    uint32_t retryMs = tm.retryMs;
-    if (retryMs > tm.quietMs) retryMs = tm.quietMs;
-    return nowMs - t.failedAtMs >= retryMs;
-  }
-  return nowMs - t.lastStoreMs >= tm.quietMs || nowMs - t.dirtySinceMs >= tm.maxMs;
+// Time since a stamp. Unsigned, so right across the millis() wrap as long
+// as no interval reaches 49.7 days (the longest a dirty table lives is the
+// 4 h bound or a capped retry). A stamp up to kFlashGateSkewMs AHEAD of now
+// is a same-pass millis() taken after the caller's `now` (review L1, the
+// flash_gate R3-C2 case) and counts as nothing elapsed, not as ~49.7 days.
+// lastFlushMs alone can be weeks old; one misread there holds a quiet flush
+// for at most minGapMs, once per 49.7 days without a flush.
+static uint32_t since(uint32_t nowMs, uint32_t stampMs) {
+  const int32_t ahead = (int32_t)(stampMs - nowMs);
+  if (ahead > 0 && (uint32_t)ahead <= kFlashGateSkewMs) return 0;
+  return nowMs - stampMs;
 }
 
-void routeMarkFlushed(RouteTable& t) {
+// The wait after the failStreak-th failure in a row: retryMs (clamped to the
+// quiet period, so a retry is never later than the flush it replaces), then
+// doubling, capped at the bound.
+static uint32_t retryWait(const RouteTable& t, const RouteFlushTimes& tm) {
+  uint32_t wait = tm.retryMs < tm.quietMs ? tm.retryMs : tm.quietMs;
+  for (int i = 1; i < t.failStreak && wait < tm.maxMs; i++)
+    wait = wait > tm.maxMs / 2 ? tm.maxMs : wait * 2;
+  return wait < tm.maxMs ? wait : tm.maxMs;
+}
+
+bool routeFlushDue(const RouteTable& t, uint32_t nowMs, const RouteFlushTimes& tm) {
+  if (!t.dirty) return false;
+  if (t.retryPending) return since(nowMs, t.failedAtMs) >= retryWait(t, tm);
+  if (since(nowMs, t.dirtySinceMs) >= tm.maxMs) return true;
+  const bool gapOk = !t.flushedOnce || since(nowMs, t.lastFlushMs) >= tm.minGapMs;
+  return gapOk && since(nowMs, t.lastStoreMs) >= tm.quietMs;
+}
+
+void routeMarkFlushed(RouteTable& t, uint32_t nowMs) {
   t.dirty = false;
   t.retryPending = false;
+  t.failStreak = 0;
+  t.flushedOnce = true;
+  t.lastFlushMs = nowMs;
 }
+
+bool routeFlushNowNeeded(const RouteTable& t) { return t.recs && t.dirty; }
 
 // A record is replayable only if it is what routeStore() could have written:
 // a non-empty canonical key. Anything else came from a torn write, an older
@@ -143,6 +170,7 @@ int routeLoadSanitize(RouteTable& t, int nRead) {
   t.n = kept;
   t.dirty = false;
   t.retryPending = false;
+  t.failStreak = 0;
   return kept;
 }
 
@@ -162,4 +190,5 @@ void routeFlushFailed(RouteTable& t, uint32_t nowMs) {
   t.dirty = true;
   t.retryPending = true;
   t.failedAtMs = nowMs;
+  if (t.failStreak < 255) t.failStreak++;
 }

@@ -405,6 +405,16 @@ TEST(route_failed_flush_retry_never_later_than_a_flush) {
   routeFlushFailed(t, now);                           // 240 s, capped at the 150 s bound
   CHECK(!routeFlushDue(t, now + 150000 - 1, slow));
   CHECK(routeFlushDue(t, now + 150000, slow));
+  // Even the first wait is capped at the bound when the quiet period exceeds
+  // it (config.h's static_assert rules that out; the logic does not rely on it).
+  RouteRec r2[2];
+  RouteTable u;
+  routeTableInit(u, r2, 2);
+  CHECK(routeStore(u, "TST4", "AAA", "BBB", "", 0));
+  const RouteFlushTimes odd = {200000, 150000, 600000, 60000};
+  routeFlushFailed(u, 1000);
+  CHECK(!routeFlushDue(u, 1000 + 150000 - 1, odd));
+  CHECK(routeFlushDue(u, 1000 + 150000, odd));
 }
 
 // Review I1: the contract on its own, which no firmware path reaches today

@@ -523,9 +523,14 @@ cured the deferral but made the timer a clock: every 15 minutes, all day, a
 300–345 ms `rtcache` stall with zero pixels flushed, which the owner saw on
 RC2 as the old whole-screen shake. The release keeps both halves: a save
 after 15 minutes of quiet, or 4 hours after the first unsaved route,
-whichever comes first. In steady traffic that is one stall per 4 hours, and
-a power cut loses at most 4 hours of routes, each fetched again once. A
-failed save still retries every 5 minutes, on its own timer.
+whichever comes first. In steady traffic that is one stall per 4 hours. The
+code review then found the case the steady-traffic tests could not show: a
+new route every 20 minutes is followed each time by 15 minutes of quiet,
+which brought back three shakes an hour. So the quiet save also waits an
+hour after the last good one, and a sky like that saves once an hour. A
+power cut loses at most 4 hours of routes, each fetched again once. A
+deliberate reboot saves first. A failed save retries after 5 minutes on its
+own timer, then backs off, doubling up to 4 hours.
 
 **Accepted, or still open.** None of these blocks the release, and each is
 written down so it is a decision rather than a surprise:

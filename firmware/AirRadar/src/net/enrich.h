@@ -25,6 +25,9 @@ void enrichRouteWalk(uint32_t nowMs);
 // and the TLS gate closing under heap pressure.
 void enrichRouteCacheBegin();
 void enrichRouteCacheFlush(uint32_t nowMs);
+// Write a dirty table now, whatever the schedule says: call it just before a
+// deliberate ESP.restart(). Loop context; never during an OTA write.
+void enrichRouteCacheFlushNow();
 
 // Loop-context: if a route result is ready, write it into the matching track
 // (marking routeTried) and return true so the UI can refresh.

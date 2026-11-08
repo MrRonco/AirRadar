@@ -52,10 +52,11 @@ static const char   kRouteFile[]  = "/rt/tbl";
 // When to write it: config.h AR_ROUTE_FLUSH_* (each write stalls the LCD DMA
 // ~327 ms, so as rarely as a power cut can afford).
 static const RouteFlushTimes kRouteFlush = {AR_ROUTE_FLUSH_QUIET_MS, AR_ROUTE_FLUSH_MAX_MS,
-                                            AR_ROUTE_FLUSH_RETRY_MS};
+                                            AR_ROUTE_FLUSH_RETRY_MS, AR_ROUTE_FLUSH_MIN_GAP_MS};
 static_assert(AR_ROUTE_FLUSH_RETRY_MS <= AR_ROUTE_FLUSH_QUIET_MS &&
-              AR_ROUTE_FLUSH_QUIET_MS <= AR_ROUTE_FLUSH_MAX_MS,
-              "route flush: retry <= quiet <= bound");
+              AR_ROUTE_FLUSH_QUIET_MS <= AR_ROUTE_FLUSH_MIN_GAP_MS &&
+              AR_ROUTE_FLUSH_MIN_GAP_MS <= AR_ROUTE_FLUSH_MAX_MS,
+              "route flush: retry <= quiet <= gap <= bound");
 static RouteTable   s_routes      = {};
 static bool         s_rtFsOk      = false;
 
@@ -96,20 +97,16 @@ void enrichRouteCacheBegin() {
 // survive a reboot, so flushing it every minute bought nothing and cost a
 // visible stall every minute.
 //
-// So it is written after 15 min with no new route (AR_ROUTE_FLUSH_QUIET_MS),
-// or 4 h after the first unsaved one (AR_ROUTE_FLUSH_MAX_MS), whichever comes
-// first. In steady traffic a new route arrives every few route-walk passes,
-// so only the bound fires: one stall per 4 h. v7.2.6 had the quiet period
-// alone, and a busy day never saved; v7.3.0 rc2 timed the 15 min from the
-// first store (C6), and stalled every 15 min all day. Loop context, like
-// every store, so the array cannot shift under the write and no record can
-// be torn.
-void enrichRouteCacheFlush(uint32_t nowMs) {
-  if (!s_rtFsOk || !s_routes.recs) return;
-  if (!routeFlushDue(s_routes, nowMs, kRouteFlush)) return;
-  // Not within AR_FS_WRITE_GUARD_MS of another flash write (R2-C8): stays
-  // due, and a later pass takes it once the bus has been quiet.
-  if (!fsFlashQuiet(nowMs)) return;
+// So it is written after 15 min with no new route (AR_ROUTE_FLUSH_QUIET_MS)
+// and at least an hour after the last good write (AR_ROUTE_FLUSH_MIN_GAP_MS),
+// or 4 h after the first unsaved route (AR_ROUTE_FLUSH_MAX_MS), whichever
+// comes first. In steady traffic a new route arrives every few route-walk
+// passes, so only the bound fires: one stall per 4 h; sparse traffic gets at
+// most one an hour. v7.2.6 had the quiet period alone, and a busy day never
+// saved; v7.3.0 rc2 timed the 15 min from the first store (C6), and stalled
+// every 15 min all day. Loop context, like every store, so the array cannot
+// shift under the write and no record can be torn.
+static void routeCacheWrite(uint32_t nowMs) {
   const size_t bytes = (size_t)s_routes.n * sizeof(RouteRec);
   bool ok = false;
   File f = FFat.open(kRouteFile, FILE_WRITE);
@@ -119,13 +116,36 @@ void enrichRouteCacheFlush(uint32_t nowMs) {
   }
   fsFlashNote(nowMs);             // an open that failed may still have touched FAT
   if (ok) {
-    routeMarkFlushed(s_routes);
+    routeMarkFlushed(s_routes, nowMs);
   } else {
-    // Kept dirty and retried in AR_ROUTE_FLUSH_RETRY_MS -- not at loop rate,
-    // and not dropped until some unrelated store re-dirtied the table (R2-C8).
+    // Kept dirty and retried in AR_ROUTE_FLUSH_RETRY_MS, doubling while it
+    // keeps failing -- never at loop rate, and not dropped until some
+    // unrelated store re-dirtied the table (R2-C8, review L2).
     Serial.println("[route] cache flush failed - retry pending");
     routeFlushFailed(s_routes, nowMs);
   }
+}
+
+void enrichRouteCacheFlush(uint32_t nowMs) {
+  if (!s_rtFsOk || !s_routes.recs) return;
+  if (!routeFlushDue(s_routes, nowMs, kRouteFlush)) return;
+  // Not within AR_FS_WRITE_GUARD_MS of another flash write (R2-C8): stays
+  // due, and a later pass takes it once the bus has been quiet.
+  if (!fsFlashQuiet(nowMs)) return;
+  routeCacheWrite(nowMs);
+}
+
+// Review M2: a deliberate reboot would otherwise discard up to 4 h of routes.
+// Loop context (the panel's Reboot button and the web handlers both run
+// inside loop()). Ignores the quiet period, the gap and the bound, and does
+// NOT wait for fsFlashQuiet(): that guard keeps two shakes apart for someone
+// watching, the screen is about to go dark anyway, and waiting would freeze
+// the loop for up to AR_FS_WRITE_GUARD_MS before the restart. The write is
+// still noted. Never call it while an OTA image is being written.
+void enrichRouteCacheFlushNow() {
+  if (!s_rtFsOk || !routeFlushNowNeeded(s_routes)) return;
+  Serial.println("[route] writing the cache before a restart");
+  routeCacheWrite(millis());
 }
 
 
@@ -504,6 +524,9 @@ bool enrichApplyRoute() {
   portEXIT_CRITICAL(&g_dataMux);
   // Store before the track lookup: the answer is about the callsign, and is
   // worth keeping even if the aircraft dropped while it was being fetched.
+  // millis(), later in the pass than the flush stage's `now`: routeFlushDue
+  // reads a stamp up to kFlashGateSkewMs ahead as no time elapsed (review L1),
+  // so the stage order is not what keeps this right.
   if (store && final) routeStore(s_routes, key, org, dst, airline, millis());
   Track* t = tracksFindByHex(hex);
   if (!t) return false;                        // track dropped while fetching
