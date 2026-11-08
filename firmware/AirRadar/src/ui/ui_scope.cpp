@@ -150,7 +150,7 @@ static const float kRsvY[kRsvN] = { (float)(SCOPE_R - RING_LBL_FULL_OFF),
 struct Blip {
   bool      used;
   char      hex[8];
-  lv_obj_t* holder;     // animated container; nullptr until first use
+  lv_obj_t* holder;     // animated container; all created once, in scopeBuild
   lv_obj_t* glow;
   lv_obj_t* jet;
   lv_obj_t* lbl;
@@ -174,16 +174,18 @@ static Blip s_blips[AR_MAX_TRACKS];
 static lv_obj_t* s_clip         = nullptr;   // circular clip container
 static lv_obj_t* s_mapImg       = nullptr;
 static lv_obj_t* s_attrib       = nullptr;   // tile provider credit, map layer only
-static bool      s_issRaisePending = false;  // z-order fix deferred out of blipBuild
-// B10. Blips are created LAZILY, so every newly seen aircraft lands above the
-// range numerals and can sit on one -- the selection ring bisecting "250" was
-// the observed case, and the 250 km ring is where cloud-radius traffic first
-// appears, so it is the most likely one to be sat on. The numerals are the
-// scale; chrome that explains the picture has to stay on top of the picture.
-// Raised on the same deferred one-shot the ISS already uses, never inside
-// blipCreateObjects -- lv_obj_move_foreground() invalidates the WHOLE parent
-// and the parent here is the 424 px disc (rule 19).
-static bool      s_numRaisePending = true;
+// Z-order inside s_clip is fixed at build and NEVER changes at runtime:
+// chrome, rose, the whole blip pool, the range numerals, the ISS. B10: the
+// numerals are the scale, and chrome that explains the picture has to stay on
+// top of the picture -- the selection ring bisecting "250" was the observed
+// case. Rule 19: every lv_obj_move_foreground / lv_obj_move_to_index ends in
+// lv_obj_invalidate(PARENT), and the parent here is the 424 px disc, so a
+// runtime raise is a 434 x 434 = 188,356 px repaint. The pool used to be
+// created lazily, which put each new holder ABOVE the numerals and the ISS and
+// needed a deferred raise after every new pool high: that was the random
+// whole-disc refresh in /api/stalls. Creating all AR_MAX_TRACKS holders in
+// scopeBuild, between the rose and the numerals, makes the order right from
+// the first frame and leaves nothing to reorder.
 static lv_obj_t* s_rangeLblMid  = nullptr;
 static lv_obj_t* s_rangeLblIn   = nullptr;
 static lv_obj_t* s_rangeLblFull = nullptr;
@@ -311,22 +313,12 @@ static void blipCreateObjects(Blip& b) {
   lv_obj_set_pos(b.lbl, HOLDER_CX + LBL_GAP, CLUSTER_PAD + LBL_OFF_Y);
   lv_obj_set_size(b.lbl, LBL_W, LBL_H);        // fixed box: no SIZE_CONTENT growth
   lv_label_set_long_mode(b.lbl, LV_LABEL_LONG_CLIP);
-
-  // ISS must stay the topmost scope layer even after a late holder is created,
-  // but DO NOT reorder here. lv_obj_move_foreground -> lv_obj_move_to_index
-  // ends with lv_obj_invalidate(PARENT), and the parent is s_clip -- the whole
-  // 424x424 disc. Doing it per blip meant every newly seen aircraft repainted
-  // the entire scope plus, via the count/nearest change, the Overview card:
-  // ~200,000 px, 52% of the screen, ~120 ms. That was the intermittent glitch.
-  // Defer it instead; scopeUpdateIss performs one raise, and only when the ISS
-  // is actually on screen, which is a few passes a day rather than every time
-  // a new aircraft appears.
-  s_issRaisePending = true;
-  s_numRaisePending = true;
+  // Never reorder here or anywhere after build (see the z-order note above).
 }
 
 // Find the slot already bound to hex, else bind the first free one.
 // Returns slot index or -1 when the pool is full. isNew = freshly bound.
+// Every slot's objects already exist (scopeBuild), hidden until blipPlace.
 static int blipAcquire(const char* hex, bool& isNew) {
   int freeSlot = -1;
   for (int i = 0; i < AR_MAX_TRACKS; i++) {
@@ -338,7 +330,6 @@ static int blipAcquire(const char* hex, bool& isNew) {
   }
   if (freeSlot < 0) return -1;
   Blip& b = s_blips[freeSlot];
-  if (!b.holder) blipCreateObjects(b);
   b.used = true;
   snprintf(b.hex, sizeof(b.hex), "%s", hex);
   isNew = true;
@@ -632,6 +623,23 @@ static void scopeBuildIss() {
   lv_obj_add_flag(s_issLbl, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void scopeBuildRose() {
+  // S1: the compass rose. "N" used to hang alone ABOVE the disc, an orphan
+  // with no siblings and no scale -- the panel could show you that something
+  // was north-east but never that it was on 038. It joins the three others
+  // INSIDE the ring now, on the crosshair, at one radius: four marks reading
+  // as one system with the engraved bearing scale (ui/bezel.cpp) rather than
+  // one mark reading as a leftover. There is no room outside the disc anyway
+  // -- the cards leave 4 px on each flank.
+  static const char* kRose[4] = {"N", "E", "S", "W"};
+  static const int   kRoseDX[4] = {0, 1, 0, -1};
+  static const int   kRoseDY[4] = {-1, 0, 1, 0};
+  for (int i = 0; i < 4; i++) {
+    lv_obj_t* l = makeMicroLabel(s_clip, kRose[i], C_DIM);
+    lv_obj_align(l, LV_ALIGN_CENTER, kRoseDX[i] * ROSE_R, kRoseDY[i] * ROSE_R);
+  }
+}
+
 void scopeBuild(lv_obj_t* parent) {
   memset(s_blips, 0, sizeof(s_blips));
   s_lastMapGen = 0;
@@ -679,25 +687,15 @@ void scopeBuild(lv_obj_t* parent) {
   lv_obj_add_event_cb(s_clip, scopeEventCb, LV_EVENT_CLICKED, nullptr);
   lv_obj_add_event_cb(s_clip, scopeEventCb, LV_EVENT_GESTURE, nullptr);
 
+  // Bottom to top, and final (see the z-order note at the top): chrome, rose,
+  // the whole blip pool (hidden), numerals, ISS. 40 x 6 objects in PSRAM,
+  // the state a shipped panel reached anyway at a 40-aircraft high.
   scopeBuildRingsAndCross();
+  scopeBuildRose();
+  for (int i = 0; i < AR_MAX_TRACKS; i++) blipCreateObjects(s_blips[i]);
   scopeBuildRangeLabels();
   scopeUpdateRangeLabels();
   scopeBuildIss();
-
-  // S1: the compass rose. "N" used to hang alone ABOVE the disc, an orphan
-  // with no siblings and no scale -- the panel could show you that something
-  // was north-east but never that it was on 038. It joins the three others
-  // INSIDE the ring now, on the crosshair, at one radius: four marks reading
-  // as one system with the engraved bearing scale (ui/bezel.cpp) rather than
-  // one mark reading as a leftover. There is no room outside the disc anyway
-  // -- the cards leave 4 px on each flank.
-  static const char* kRose[4] = {"N", "E", "S", "W"};
-  static const int   kRoseDX[4] = {0, 1, 0, -1};
-  static const int   kRoseDY[4] = {-1, 0, 1, 0};
-  for (int i = 0; i < 4; i++) {
-    lv_obj_t* l = makeMicroLabel(s_clip, kRose[i], C_DIM);
-    lv_obj_align(l, LV_ALIGN_CENTER, kRoseDX[i] * ROSE_R, kRoseDY[i] * ROSE_R);
-  }
 }
 
 // ============================================================
@@ -722,25 +720,12 @@ static void scopeUpdateIss() {
   }
   setHidden(s_issImg, !show);
   setHidden(s_issLbl, !show);
-  // Restore z-order at most once per update, and only while visible -- raising
-  // a hidden object costs a full-disc invalidate and buys nothing.
-  if (show && s_issRaisePending) {
-    lv_obj_move_foreground(s_issImg);
-    lv_obj_move_foreground(s_issLbl);
-    s_issRaisePending = false;
-  }
+  // Already the top of s_clip since build; no raise (rule 19).
 }
 
 void scopeUpdate(uint32_t nowMs) {
   if (!s_clip) return;
   scopeUpdateRangeLabels();
-
-  if (s_numRaisePending) {
-    s_numRaisePending = false;
-    lv_obj_move_foreground(s_rangeLblFull);
-    lv_obj_move_foreground(s_rangeLblMid);
-    lv_obj_move_foreground(s_rangeLblIn);
-  }
 
   bool seen[AR_MAX_TRACKS] = {false};
 

@@ -31,6 +31,7 @@
 #include "check_credit.h"
 #include "check_cloud_credit.h"
 #include "check_ota_notice.h"
+#include "check_disc_raise.h"
 #include "demo_home.h"
 
 static SDL_Window*   s_win = nullptr;
@@ -280,6 +281,10 @@ int main(int argc, char** argv) {
   if (check && !strcmp(check, "otanotice")) {
     const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx, watchedAreas};
     return checkOtaNotice(h) ? 0 : 1;
+  }
+  if (check && !strcmp(check, "discraise")) {
+    const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx, watchedAreas};
+    return checkDiscRaise(h) ? 0 : 1;
   }
   if (check) return runCheck(check) ? 0 : 1;
   if (firstRun && !runFirstRunTo(firstRun)) return 1;
