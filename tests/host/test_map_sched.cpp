@@ -27,7 +27,11 @@ struct FakePort : MapPort {
   std::vector<MapJob> jobs;
   std::vector<Write> writes;       // completed writes only
   std::set<int> files;             // ranges on flash (complete files)
-  std::set<int> legacyFiles;       // R2-C1: v7.2.x files, no trailer
+  // Files on flash that net/maptiles' cacheClassify rejects: a v7.2.x file
+  // with no trailer, or an older recipe's. Never loaded, never deleted;
+  // a write of that range overwrites one in place.
+  std::set<int> staleFiles;
+  int staleOpens = 0;               // loads that found one and refused it
   // model
   bool inFlight = false, stitched = false, failed = false;
   uint32_t doneAt = 0;
@@ -66,12 +70,14 @@ struct FakePort : MapPort {
   bool tlsGateOpen() override { return gateOpen && !inFlight; }
   bool cacheHas(int km) override { cacheHasCalls++; return files.count(km) != 0; }
   MapLoad cacheLoadFront(int km) override {
-    const bool legacy = legacyFiles.count(km) != 0;
-    if (!files.count(km) && !legacy) return MAPL_MISS;
+    if (!files.count(km)) {
+      staleOpens += staleFiles.count(km) != 0;
+      return MAPL_MISS;
+    }
     if (writing && wrSrc == MAP_BUF_FRONT) frontTouchedWhileWriting = true;
     loads++;
     frontKm = km;
-    return legacy ? MAPL_LEGACY : MAPL_OK;
+    return MAPL_OK;
   }
   // R3-C3: modelled like net/maptiles' cacheValidateKey -- the key names the
   // home the files were built for; a move wipes them and re-keys.
@@ -82,7 +88,7 @@ struct FakePort : MapPort {
     validateCalls++;
     if (keyLat == homeLat && keyLon == homeLon) return;
     files.clear();
-    legacyFiles.clear();
+    staleFiles.clear();
     wipes++;
     keyLat = homeLat;
     keyLon = homeLon;
@@ -102,7 +108,7 @@ struct FakePort : MapPort {
     if (writeFails) return MAPW_DONE_FAIL;
     writes.push_back({wrKm, wrSrc == MAP_BUF_FRONT ? frontKm : backKm});
     files.insert(wrKm);
-    legacyFiles.erase(wrKm);       // overwritten in place, now with a trailer
+    staleFiles.erase(wrKm);        // overwritten in place, now verified
     return MAPW_DONE_OK;
   }
   void swapBuffers() override {
@@ -136,7 +142,7 @@ void bootWithCurrentCached(MapSched& s, FakePort& p, const MapEnv& e) {
   mapSchedInit(s);
   p.files.insert(e.rangeKm);
   p.frontKm = e.rangeKm;
-  mapSchedBootLoaded(s, e.rangeKm, e.homeLat, e.homeLon, false);
+  mapSchedBootLoaded(s, e.rangeKm, e.homeLat, e.homeLon);
 }
 
 }  // namespace
@@ -363,7 +369,9 @@ TEST(map_prefetch_does_not_poll_flash_when_all_cached) {
   CHECK_EQ(p.spawns, 0);
 }
 
-// ---- R2-C1: a kept v7.2.x map is shown, then replaced in place ----
+// ---- v7.3.0: an older map on flash is never drawn ----
+// The kept-map half of R2-C1 is gone (no pre-7.3.0 build is in use): a file
+// cacheClassify rejects is a miss, and the ordinary fetch replaces it.
 
 static int displayFetches(const FakePort& p, int km) {
   int n = 0;
@@ -371,89 +379,78 @@ static int displayFetches(const FakePort& p, int km) {
   return n;
 }
 
-// The upgrade the owner chose: all four v7.2.6 files kept. The shown one gets
-// a verified fetch of its own (a prefetch skips the shown range, so nothing
-// else would ever replace it), and the other three are prefetched because a
-// legacy file never counts as cached.
-TEST(map_legacy_boot_shown_then_replaced_in_place) {
+// The upgrade: all four ranges on flash from an older recipe. mapBegin()'s
+// boot load misses (nothing is shown, mapSchedBootLoaded is not called), and
+// through half an hour of provider failures nothing touches flash -- no
+// write, no wipe -- and no credit is drawn, because there is no map. Once
+// the provider answers, every range is overwritten in place, each file
+// holding its own range's pixels, and the cache is never wiped.
+TEST(map_upgrade_old_files_not_drawn_then_replaced_in_place) {
   MapSched s;
   FakePort p;
   const MapEnv e = env(100);
   mapSchedInit(s);
-  p.legacyFiles = {50, 100, 150, 250};
-  p.frontKm = 100;
-  mapSchedBootLoaded(s, 100, e.homeLat, e.homeLon, true);
+  p.staleFiles = {50, 100, 150, 250};
+  CHECK_EQ((int)p.cacheLoadFront(100), (int)MAPL_MISS);   // what mapBegin() sees
+  run(s, p, e, 30 * 60000, 50);
+  CHECK(p.spawns >= 1);
+  CHECK(p.staleOpens >= 1);
+  CHECK_EQ(p.loads, 0);
+  CHECK(p.writes.empty());
+  CHECK_EQ(p.wipes, 0);
+  CHECK_EQ((int)p.staleFiles.size(), 4);
+  CHECK(!s.haveImage);
+  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_NONE);
+  p.jobs.clear();                                // count from here on
   p.cdnUp = true;
-  run(s, p, e, 5 * 60000);
-  CHECK_EQ(displayFetches(p, 100), 1);
-  CHECK(p.legacyFiles.empty());
+  run(s, p, e, p.now + 2 * 3600000u, 50);        // within the 1 h backoff cap
+  CHECK(p.staleFiles.empty());
   CHECK_EQ((int)p.files.size(), 4);
   for (const Write& w : p.writes) CHECK_EQ(w.fileKm, w.pixelsKm);
+  CHECK_EQ(p.wipes, 0);
   CHECK_EQ(p.frontKm, 100);
   CHECK(s.haveImage);
-  CHECK_EQ(p.loads, 0);          // the shown file is never re-read from flash
+  CHECK_EQ(displayFetches(p, 100), 1);
+  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_PROVIDER);
 }
 
-// ... and while the provider still serves nothing usable, the kept map stays
-// on screen, untouched: no flash re-read per retry (each would be a 768 KB
-// read and a full map repaint, rule 8), no write, and retries on the backoff.
-TEST(map_legacy_survives_provider_outage) {
-  MapSched s;
-  FakePort p;
-  const MapEnv e = env(100);
-  mapSchedInit(s);
-  p.legacyFiles = {100};
-  p.frontKm = 100;
-  mapSchedBootLoaded(s, 100, e.homeLat, e.homeLon, true);
-  run(s, p, e, 10 * 60000);
-  std::printf("    R2-C1 outage: %d spawns, %d display, %d loads in 10 min\n", p.spawns,
-              displayFetches(p, 100), p.loads);
-  CHECK(displayFetches(p, 100) >= 1);
-  CHECK(p.spawns <= 6);
-  CHECK_EQ(p.loads, 0);
-  CHECK_EQ(s.generation, 1u);
-  CHECK(p.writes.empty());
-  CHECK_EQ(p.frontKm, 100);
-  CHECK(s.haveImage);
-}
-
-// A range change onto a kept file shows it at once, with no network -- and it
-// is then verified like the boot one.
-TEST(map_legacy_range_change_shown_offline_then_verified) {
+// A range change onto an old file, offline: the old file is not drawn. The
+// verified map of the previous range stays up until the new range is fetched.
+TEST(map_range_change_onto_old_file_fetches_instead) {
   MapSched s;
   FakePort p;
   MapEnv e = env(100);
   bootWithCurrentCached(s, p, e);
-  p.legacyFiles = {50};
+  p.staleFiles = {50};
   e.rangeKm = 50;
   e.wifiUp = false;
   mapSchedRequestRefresh(s);
   run(s, p, e, 2000);
-  CHECK_EQ(p.frontKm, 50);
-  CHECK_EQ(s.appliedRange, 50);
+  CHECK_EQ(p.frontKm, 100);
+  CHECK_EQ(s.appliedRange, 100);
+  CHECK_EQ(p.loads, 0);
+  CHECK(p.staleOpens >= 1);
   CHECK_EQ(p.spawns, 0);
   e.wifiUp = true;
   p.cdnUp = true;
   run(s, p, e, 5 * 60000);
   CHECK_EQ(displayFetches(p, 50), 1);
-  CHECK(p.legacyFiles.empty());
+  CHECK(p.staleFiles.empty());
   CHECK(p.files.count(50) == 1);
+  CHECK_EQ(p.frontKm, 50);
 }
 
-// R3-C3: a kept map is on screen (provider down, so it stays) and the home
-// moves by less than showingKept's tolerance. The reload is rightly skipped,
-// but the key check went with it: /mp/key kept naming the old home, the old
-// files stayed "legacy-allowed", and the next boot wiped everything,
-// including the verified file fetched for the new home.
-TEST(map_small_home_move_on_kept_map_still_rekeys) {
+// R3-C3: a refresh after a home move smaller than kHomeEps must still run the
+// key check, or /mp/key keeps naming the old home and the next boot wipes
+// every file, the newly verified one included.
+TEST(map_small_home_move_still_rekeys) {
   MapSched s;
   FakePort p;
   MapEnv e = env(100);
-  mapSchedInit(s);
-  p.legacyFiles = {50, 100, 150, 250};
-  p.frontKm = 100;
-  mapSchedBootLoaded(s, 100, e.homeLat, e.homeLon, true);
-  run(s, p, e, 60000);                       // provider down: kept map stays
+  bootWithCurrentCached(s, p, e);
+  static const int steps[] = AR_RANGE_STEPS;
+  for (int km : steps) p.files.insert(km);
+  run(s, p, e, 60000);
   CHECK_EQ(p.wipes, 0);
   e.homeLat += 0.005;                        // ~550 m, inside kHomeEps
   p.homeLat = e.homeLat;
@@ -462,7 +459,6 @@ TEST(map_small_home_move_on_kept_map_still_rekeys) {
   CHECK(p.validateCalls >= 1);
   CHECK_EQ(p.wipes, 1);
   CHECK(p.keyLat == e.homeLat);              // the key names the new home
-  CHECK(p.legacyFiles.empty());              // old-home files are not kept as legacy
   CHECK_EQ(p.frontKm, 100);                  // still on screen until replaced
   CHECK(s.haveImage);
   p.cdnUp = true;
@@ -472,75 +468,22 @@ TEST(map_small_home_move_on_kept_map_still_rekeys) {
   CHECK_EQ(p.wipes, 1);                      // and never wiped again
 }
 
-// v7.3.0: the provider switch makes every CARTO-recipe file "kept" (cache_rec
-// classifies an older-recipe trailer as MAPL_LEGACY). On a device that cached
-// CARTO's placeholder, that file must survive any number of failed Esri
-// fetches -- a refused tile, a refused mosaic and an unreachable host all end
-// the task as failed -- and be overwritten in place, never wiped, once one
-// verifies. Nothing touches flash until then.
-TEST(map_old_recipe_file_never_wiped_by_failures_then_replaced) {
-  MapSched s;
-  FakePort p;
-  const MapEnv e = env(100);
-  mapSchedInit(s);
-  p.legacyFiles = {50, 100, 150, 250};
-  p.frontKm = 100;
-  mapSchedBootLoaded(s, 100, e.homeLat, e.homeLon, true);
-  run(s, p, e, 30 * 60000, 50);                  // half an hour of failures
-  CHECK(p.spawns >= 1);
-  CHECK(p.writes.empty());
-  CHECK_EQ(p.wipes, 0);
-  CHECK_EQ((int)p.legacyFiles.size(), 4);
-  CHECK(p.files.empty());
-  CHECK_EQ(p.frontKm, 100);
-  CHECK(s.haveImage);
-  p.cdnUp = true;                                // the provider answers
-  run(s, p, e, p.now + 2 * 3600000u, 50);        // within the 1 h backoff cap
-  CHECK(p.legacyFiles.empty());
-  CHECK_EQ((int)p.files.size(), 4);
-  for (const Write& w : p.writes) CHECK_EQ(w.fileKm, w.pixelsKm);
-  CHECK_EQ(p.wipes, 0);
-  CHECK_EQ(p.frontKm, 100);
-}
-
-// C-L1: the panel credits whoever made the pixels on screen. A kept file is
-// from an older recipe -- every one of those is CARTO's -- so until the first
-// verified fetch replaces it, crediting the configured provider would put
-// Esri's name on CARTO's map. No image, no credit.
+// C-L1: the panel credits whoever made the pixels on screen, which is now
+// only ever the configured provider. No image, no credit.
 TEST(map_credit_follows_the_front_image) {
   MapSched s;
   FakePort p;
   MapEnv e = env(100);
   mapSchedInit(s);
   CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_NONE);
-  p.legacyFiles = {50, 100};
-  p.frontKm = 100;
-  mapSchedBootLoaded(s, 100, e.homeLat, e.homeLon, true);
-  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_LEGACY);
-  run(s, p, e, 60000);                       // provider down: still the kept map
-  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_LEGACY);
-  p.cdnUp = true;
-  run(s, p, e, 5 * 60000);                   // the verified fetch replaces it
-  CHECK_EQ(p.frontKm, 100);
-  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_PROVIDER);
-}
-
-TEST(map_credit_on_range_change_and_verified_boot) {
-  MapSched s;
-  FakePort p;
-  MapEnv e = env(100);
-  bootWithCurrentCached(s, p, e);            // a recipe-5 file at boot
-  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_PROVIDER);
-  p.legacyFiles = {50};                      // a range change onto a kept file,
-  e.rangeKm = 50;                            // offline
-  e.wifiUp = false;
-  mapSchedRequestRefresh(s);
-  run(s, p, e, 2000);
-  CHECK_EQ(p.frontKm, 50);
-  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_LEGACY);
-  e.wifiUp = true;
+  run(s, p, e, 60000);                       // provider down: still nothing
+  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_NONE);
   p.cdnUp = true;
   run(s, p, e, 5 * 60000);
+  CHECK_EQ(p.frontKm, 100);
   CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_PROVIDER);
+  MapSched b;
+  mapSchedInit(b);
+  mapSchedBootLoaded(b, 100, e.homeLat, e.homeLon);   // a verified boot file
+  CHECK_EQ((int)mapSchedCredit(b), (int)MAPCR_PROVIDER);
 }
-

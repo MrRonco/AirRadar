@@ -342,6 +342,45 @@ void checkTabSwitchCost() {
   expect(again == 0 && areas == 0, "re-tapping the open tab costs 0 px and 0 areas (rule 8)");
 }
 
+// The base map's whole credit, moved off the panel's scope into ABOUT. Pass
+// values, worked out before the build (rule 27): the card gives its children
+// 334 px (rule 26), 41 micro13 columns, so the 78-character copyrightText
+// wraps at a word to 37 + 40 columns -- exactly two 13 px lines, 26 px -- and
+// its licence line is one, 13 px. Both end inside the card's content box.
+// The label must WRAP: LONG_DOT would rewrite the text to fit, and a height
+// that is not a whole number of lines means LVGL clipped one.
+const int kMicroLineH = 13;
+const int kCardPadH = 14, kCardPadV = 10, kCardBorder = 1;
+void checkAboutLine(lv_obj_t* about, const char* text, int lines, const char* what) {
+  lv_obj_t* l = labelUnder(about, text, [](lv_obj_t*) { return true; });
+  char msg[128];
+  if (!l) {
+    snprintf(msg, sizeof(msg), "ABOUT carries %s", what);
+    expect(false, msg);
+    return;
+  }
+  const lv_area_t a = box(l), c = box(about);
+  const int h = a.y2 - a.y1 + 1;
+  printf("        %s: %d,%d-%d,%d, %d px high in a card ending at row %d\n", what, a.x1, a.y1,
+         a.x2, a.y2, h, c.y2);
+  snprintf(msg, sizeof(msg), "ABOUT: %s is %d whole line(s), %d px, wrapped not dotted", what,
+           lines, lines * kMicroLineH);
+  expect(h == lines * kMicroLineH && lv_label_get_long_mode(l) == LV_LABEL_LONG_WRAP &&
+             !strcmp(lv_label_get_text(l), text),
+         msg);
+  snprintf(msg, sizeof(msg), "ABOUT: %s is inside the card's content box", what);
+  expect(a.x1 >= c.x1 + kCardBorder + kCardPadH && a.x2 <= c.x2 - kCardBorder - kCardPadH &&
+             a.y2 <= c.y2 - kCardBorder - kCardPadV,
+         msg);
+}
+void checkAboutCredit() {
+  lv_obj_t* about = card("ABOUT");
+  lv_obj_update_layout(scr(SCR_SETTINGS));
+  checkAboutLine(about, AR_TILE_ATTRIB_FULL, 2, "the base map's whole credit");
+  checkAboutLine(about, AR_TILE_DATA_LICENCE, 1, "the OpenStreetMap licence");
+  expect(about && box(about).y2 <= kPageY2, "ABOUT still ends inside the page (row 463)");
+}
+
 bool checkTabs() {
   erase();
   g_set.wifiSsid = "harness-net";
@@ -380,6 +419,7 @@ bool checkTabs() {
              !strcmp(rowValue(card("ABOUT"), "GitHub"), "MrRonco/AirRadar") &&
              !strcmp(rowValue(card("ABOUT"), "Made by"), "Franco Raso"),
          "ABOUT: version, name, GitHub and author, undotted");
+  checkAboutCredit();
 
   checkTabSwitchCost();
 
