@@ -66,6 +66,110 @@ TEST(head_split_across_segments_is_refused_not_waited_on) {
   CHECK_EQ(r.status, 414);
 }
 
+// --- the peek/FIONREAD race (v7.3.0 HIL) -----------------------------------------
+// lwIP's tcpip thread runs on core 0 and loop() on core 1, so a segment can
+// land between the gate's peek and its FIONREAD. The gate peeked first: the
+// peek found nothing (EAGAIN, n = 0), the request arrived, FIONREAD counted
+// it, and "more queued than peeked" read as a head cut at a segment boundary
+// -- 414 for a 150-byte GET /api/state, 1 time in 400 on the panel. Zero
+// peeked bytes are never evidence of truncation: lwIP posts a segment to the
+// receive mailbox BEFORE it counts it, so any byte FIONREAD has seen is one a
+// later peek returns. An empty peek beside a non-zero count is a race, and
+// the only honest answer is to wait (or 408 at the deadline).
+static const std::string kStateGet =
+    "GET /api/state HTTP/1.1\r\nHost: airradar.local\r\n"
+    "Authorization: Basic YWRtaW46cGFzc3dvcmQ=\r\nConnection: close\r\n\r\n";
+
+TEST(empty_peek_is_never_judged_truncated) {
+  ReqGateResult r = reqGateInspect(kStateGet.data(), 0, kStateGet.size(), 1, kLim);
+  CHECK_EQ(r.verdict, RG_WAIT);                          // was 414
+  for (size_t avail : {(size_t)1, (size_t)150, kLim.lineMax, kLim.lineMax + 1, kLim.headMax,
+                       kLim.headMax * 4, (size_t)-2}) {
+    r = reqGateInspect(kStateGet.data(), 0, avail, kLim.deadlineMs - 1, kLim);
+    CHECK_EQ(r.verdict, RG_WAIT);
+    r = reqGateInspect(kStateGet.data(), 0, avail, kLim.deadlineMs, kLim);
+    CHECK_EQ(r.verdict, RG_REJECT);                      // still bounded by the deadline
+    CHECK_EQ(r.status, 408);
+  }
+}
+
+// The reproduction's shape: a request that arrives in ONE segment. Whatever
+// the timing, the peek sees none of it or all of it, and FIONREAD (sampled
+// before or after, clamped or not) sees anything from 0 to all of it. None of
+// those readings may refuse it.
+TEST(one_segment_request_is_never_refused_at_any_timing) {
+  const size_t len = kStateGet.size();
+  for (size_t avail = 0; avail <= len + 1; avail++) {
+    for (uint32_t t : {0u, 4u, kLim.deadlineMs - 1}) {
+      ReqGateResult r = reqGateInspect(kStateGet.data(), 0, avail, t, kLim);
+      CHECK_EQ(r.verdict, RG_WAIT);
+      r = reqGateInspect(kStateGet.data(), len, avail, t, kLim);
+      CHECK_EQ(r.verdict, RG_PASS);
+    }
+  }
+}
+
+// With FIONREAD sampled BEFORE the peek (web_gate.cpp), a segment landing in
+// between can only make n exceed avail, which the caller clamps to avail = n:
+// a partial line or head then WAITS for the next pass.
+TEST(partial_peek_with_matching_count_waits) {
+  const std::string line = "GET /api/sta";
+  CHECK_EQ(run(line, line.size(), 4).verdict, RG_WAIT);
+  CHECK_EQ(run(line, line.size(), kLim.deadlineMs).status, 408);
+  const std::string head = "GET /api/state HTTP/1.1\r\nHost: airradar.local\r\nX-A";
+  CHECK_EQ(run(head, head.size(), 4).verdict, RG_WAIT);
+  CHECK_EQ(run(head, head.size(), kLim.deadlineMs).status, 408);
+}
+
+// What must NOT change: a peek that holds bytes, with more queued behind it,
+// is a head split across segments. lwIP pins the peek to the first queued
+// pbuf (sockets.c: "@todo: do we need to support peeking more than one
+// pbuf?"), so waiting can never show the rest -- refused at once, by any
+// size of excess, exactly as before. Under the old order this shape could
+// also be a race, but only one pass early: the next pass reads the same
+// pinned segment and the same longer queue, and reaches the same verdict.
+TEST(nonempty_truncated_peek_is_still_refused) {
+  const std::string line = "GET /api/sta";
+  for (size_t extra : {(size_t)1, (size_t)140, (size_t)4000}) {
+    ReqGateResult r = run(line, line.size() + extra, 4);
+    CHECK_EQ(r.verdict, RG_REJECT);
+    CHECK_EQ(r.status, 414);
+    const std::string head = "GET /api/state HTTP/1.1\r\nHost: airradar.local\r\nX-A";
+    r = run(head, head.size() + extra, 4);
+    CHECK_EQ(r.verdict, RG_REJECT);
+    CHECK_EQ(r.status, 431);
+  }
+  // The slow drip: one byte a segment. The second byte refuses the first.
+  ReqGateResult r = reqGateInspect("G", 1, 2, 0, kLim);
+  CHECK_EQ(r.status, 414);
+  r = reqGateInspect("GET / HTTP/1.1\r\nH", 17, 18, 0, kLim);
+  CHECK_EQ(r.status, 431);
+}
+
+// And the limits themselves, independent of any FIONREAD reading: a line at
+// lineMax with no CRLF is 414, a full peek buffer with no blank line is 431,
+// and neither waits for the deadline.
+TEST(oversize_line_and_head_refused_whatever_the_count) {
+  const std::string longLine = "GET /" + std::string(kLim.lineMax - 5, 'a');
+  CHECK_EQ(longLine.size(), kLim.lineMax);
+  for (size_t avail : {(size_t)0, longLine.size(), longLine.size() + 1}) {
+    ReqGateResult r = reqGateInspect(longLine.data(), longLine.size(), avail, 0, kLim);
+    CHECK_EQ(r.verdict, RG_REJECT);
+    CHECK_EQ(r.status, 414);
+  }
+  const std::string almost = longLine.substr(0, kLim.lineMax - 1);
+  CHECK_EQ(reqGateInspect(almost.data(), almost.size(), almost.size(), 0, kLim).verdict,
+           RG_WAIT);                                     // one short of the cap: not yet
+  std::string full = "GET / HTTP/1.1\r\nX-Pad: ";
+  full += std::string(kLim.headMax - full.size(), 'b');
+  CHECK_EQ(full.size(), kLim.headMax);
+  for (size_t avail : {(size_t)0, full.size(), full.size() + 1}) {
+    ReqGateResult r = reqGateInspect(full.data(), full.size(), avail, 0, kLim);
+    CHECK_EQ(r.verdict, RG_REJECT);
+    CHECK_EQ(r.status, 431);
+  }
+}
+
 TEST(malformed_request_line_is_refused) {
   CHECK_EQ(run("garbage\r\n\r\n").status, 400);
   CHECK_EQ(run("GET noslash HTTP/1.1\r\n\r\n").status, 400);
