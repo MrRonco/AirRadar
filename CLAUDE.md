@@ -133,8 +133,18 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    ~200,000 px, 52% of the screen, ~120 ms. That was the intermittent glitch
    that survived three wrong hypotheses. Worse, the ISS is hidden except for a
    few passes a day, so almost every one of those repaints reordered an
-   invisible object. Defer z-order changes out of per-item creation, and only
-   perform them when the object is actually visible.
+   invisible object. **(v7.3.0) Deferring the raise was not enough.** The
+   pool was still created lazily, so each new holder landed above the range
+   numerals and the ISS, and a deferred one-shot raised them again after
+   every new pool high. That is the random **188,356 px** refresh (bbox
+   `183,23-616,456`, `n=8` in `/api/stalls`), most frequent soon after boot,
+   plus a second one per new holder while the ISS was up. Now nothing in
+   `s_clip` changes z-order at runtime: `scopeBuild()` creates all
+   `AR_MAX_TRACKS` holders, hidden, between the rose and the numerals, so the
+   order is final from the first frame. That costs ~1.1 KB of PSRAM per
+   holder, ~45 KB in all, and no internal heap. **Set z-order by creation
+   order at build; never reorder a child of a large parent at runtime.**
+   `desktop --check discraise` pins the order and the repaint.
 20. **(v7.2) `LV_INV_BUF_SIZE` overflow repaints the entire screen.** Exceed it
    in one refresh period and LVGL discards every pending area and invalidates
    the whole display (`lv_refr.c:256`). The default is 32; nine blips plus ~20
@@ -454,7 +464,9 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
   on dead reckoning; >60 s → dropped.
 - **Selection is by ICAO hex** (`g_selHex`), so it survives refreshes and clears
   only when the track drops. `tracksRebuildOrder()` maintains the distance-sorted
-  index. The selected target draws last so its label wins overlaps.
+  index. The selected target's callsign is placed first by the declutter
+  pass, so it wins label overlaps. It does not draw last: z-order is fixed at
+  build (rule 19).
 - **First run** (`ui/ui_firstrun.cpp`; every decision in `logic/first_run`).
   Wi-Fi → location → optional Web & API password → optional feeder URL → main,
   reusing the settings screens' own editors. `firstRunStart()` picks the step

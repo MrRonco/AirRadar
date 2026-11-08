@@ -191,7 +191,7 @@ test, it becomes one, so the lesson can't be lost.
 | 17: `vTaskDelete(NULL)` skips destructors | A policy check: in a function that calls `vTaskDelete(NULL)`, the enclosing scope must not declare a non-trivially-destructible local (start with `DynamicJsonDocument`, `String`, `HTTPClient`). A grep-level script first; clang-tidy later. |
 | 18 and 29: counters and comparable counts | Every metric published on `/metrics` must be written somewhere (a policy check over `web.cpp` and the metric sources), and the `OF n` disclosure test compares the same population. |
 | 20: `LV_INV_BUF_SIZE` overflow | Harness: the crowded scenario must never produce a full-screen flush after the first frame (§4.7). |
-| 8 and 19: change-cache every write; z-order invalidates the parent | Harness: a static scenario must flush **zero** pixels on later ticks (§4.7). |
+| 8 and 19: change-cache every write; z-order invalidates the parent | Harness: a static scenario must flush **zero** pixels on later ticks (§4.7). For the scope, paid by `desktop --check discraise`: the z-order is fixed at build, no new aircraft or ISS pass invalidates the whole disc, and nothing changing flushes 0 px inside it. |
 | 24: the cache covers the recipe | Changing `AR_MAP_RECIPE` must fail every file's trailer, and so must a style or tint constant (assert they all feed it). The key decides only the place (`test_cache_rec.cpp`). |
 | 26: the content box subtracts the border | A harness assertion: `lv_obj_get_content_width()` of each card equals `CONTENT_W` in `ui_cards.cpp`. Comparing the constant with its own formula would prove nothing (rule 27); comparing it with what LVGL actually lays out does. |
 | 28: the merged image uses `--flash-mode keep` | Image test: byte 2 of the merged image is `0x02`, and each component is byte-identical to the build output (§4.9). |
@@ -867,7 +867,10 @@ change:
   - one in-progress flag per task kind.
 - **Rendering:**
   - every dynamic LVGL write is change-cached, flags included (rule 8);
-  - no `lv_obj_move_foreground()` per item (rule 19);
+  - no runtime z-order change (`lv_obj_move_foreground()`,
+    `lv_obj_move_to_index()`) under a large parent; z-order comes from
+    creation order at build. The only runtime raises are the legend and
+    the OTA notice, which repaint the whole screen anyway (rule 19);
   - a blip holder bounds its children (rule 12).
 - **Flash writes:** frequency, not size, is the cost (rule 22). Any new
   write path states its rate.
