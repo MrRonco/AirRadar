@@ -30,6 +30,7 @@
 #include "fakemap.h"
 #include "check_credit.h"
 #include "check_cloud_credit.h"
+#include "check_ota_notice.h"
 #include "demo_home.h"
 
 static SDL_Window*   s_win = nullptr;
@@ -118,43 +119,6 @@ static bool writeBmp(const char* path) {
   delete[] row;
   fclose(f);
   return true;
-}
-
-// --screen update: the OTA notice's contract (R4-C2). /update holds loop()
-// for up to AR_WEB_UPLOAD_TOTAL_MS, so nothing repaints after the notice is
-// shown: it must be on the panel when the call RETURNS, and it must be the
-// only thing drawn. Showing it again must flush nothing (change-cached), and
-// hiding it must not flush inside the call -- that repaint is the next tick's.
-static bool checkUpdateNotice() {
-  int bad = 0;
-  auto expect = [&bad](bool ok, const char* what) {
-    printf("  %s  %s\n", ok ? "ok  " : "FAIL", what);
-    if (!ok) bad++;
-  };
-  // lv_refr_now, not lv_timer_handler: the latter skips the refresh until
-  // the refresh period has elapsed, which would make every "flushes nothing"
-  // below pass vacuously.
-  lv_refr_now(nullptr);                 // nothing left pending
-  flushReset();
-  uiUpdateNotice(true);
-  const long shownPx = s_flushPx;
-  const lv_area_t box = s_flushBox;
-  printf("  shown: %ld px, bbox %d,%d-%d,%d\n", shownPx, box.x1, box.y1, box.x2, box.y2);
-  expect(shownPx > 0, "the notice is flushed before the call returns");
-  expect(shownPx < (long)SCR_W * SCR_H / 4, "and it is the only thing flushed");
-  expect(box.x1 > 0 && box.y1 > 0 && box.x2 < SCR_W - 1 && box.y2 < SCR_H - 1,
-         "its bounding box is a card, not the screen");
-  flushReset();
-  uiUpdateNotice(true);
-  lv_refr_now(nullptr);
-  expect(s_flushPx == 0, "showing it again repaints nothing");
-  flushReset();
-  uiUpdateNotice(false);
-  expect(s_flushPx == 0, "hiding it flushes nothing inside the call");
-  lv_refr_now(nullptr);
-  expect(s_flushPx > 0, "the next refresh repaints what it covered");
-  uiUpdateNotice(true);                 // leave it up for the screenshot
-  return bad == 0;
 }
 
 // The whole screen, now: what a check needs between two states.
@@ -303,6 +267,10 @@ int main(int argc, char** argv) {
     const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx};
     return checkCloudCredit(h) ? 0 : 1;
   }
+  if (check && !strcmp(check, "otanotice")) {
+    const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx};
+    return checkOtaNotice(h) ? 0 : 1;
+  }
   if (check) return runCheck(check) ? 0 : 1;
   if (firstRun && !runFirstRunTo(firstRun)) return 1;
 
@@ -324,9 +292,15 @@ int main(int argc, char** argv) {
     }
     uiTick(millis());
     lv_timer_handler();
-    if (!strcmp(screen, "update") && !checkUpdateNotice()) {
-      fprintf(stderr, "update notice check FAILED\n");
-      return 1;
+    // --screen update runs the notice's contract (check_ota_notice.cpp),
+    // then leaves the notice up for the screenshot.
+    if (!strcmp(screen, "update")) {
+      const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx};
+      if (!checkOtaNotice(h)) {
+        fprintf(stderr, "update notice check FAILED\n");
+        return 1;
+      }
+      uiUpdateNotice(true);
     }
     if (!strcmp(screen, "credit") && !checkCredit(s_fb, redrawAll)) {
       fprintf(stderr, "credit check FAILED\n");
