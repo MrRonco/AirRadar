@@ -458,8 +458,27 @@
 // writers (route flush, logo save/evict) wait until no flash operation has
 // happened for this long, so two stalls never land back to back.
 #define AR_FS_WRITE_GUARD_MS    5000
+// The route table (/rt/tbl) is flushed once AR_ROUTE_FLUSH_QUIET_MS have
+// passed with no new route learned AND AR_ROUTE_FLUSH_MIN_GAP_MS since the
+// last successful flush (none yet after boot), or AR_ROUTE_FLUSH_MAX_MS after
+// the first unsaved route, whichever comes first (logic/route_table). Each
+// flush is a 300-345 ms bus stall with zero pixels flushed, and the whole
+// screen shakes (rule 22). Steady traffic (a new route every few
+// AR_POLL_ROUTE_MS) never goes quiet, so the table is written once per 4 h,
+// not once per 15 min (v7.3.0 rc2 timed the 15 min from the first store).
+// Sparse traffic (new routes more than 15 min apart) is held to one write per
+// hour by the gap (review M1). The cost is the worst case: a power cut loses
+// up to 4 h of route discoveries, each fetched again once over TLS; a
+// deliberate reboot writes first (enrichRouteCacheFlushNow). The bound is what
+// v7.2.6 lacked: a busy day deferred its save indefinitely.
+#define AR_ROUTE_FLUSH_QUIET_MS   (15UL * 60UL * 1000UL)
+#define AR_ROUTE_FLUSH_MIN_GAP_MS (60UL * 60UL * 1000UL)
+#define AR_ROUTE_FLUSH_MAX_MS     (4UL * 60UL * 60UL * 1000UL)
 // A route flush that could not be written is retried after this, not marked
 // clean (rc1 then lost every route until an unrelated store re-dirtied it).
+// Timed from the failure alone: neither the quiet period, the gap nor the
+// 4 h bound moves it. Each further failure in a row doubles it, up to the
+// 4 h bound, so a dead partition is not a stall every 5 min forever.
 #define AR_ROUTE_FLUSH_RETRY_MS (5UL * 60UL * 1000UL)
 #define AR_FEED_LOCAL_BODY_MS   8000
 #define AR_FEED_CLOUD_BODY_MS   15000

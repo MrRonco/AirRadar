@@ -166,8 +166,16 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    Consequences: **chunking a small write makes it worse** (five 2 KB writes
    cost more than one 9 KB write — this was tried and reverted; the map chunks
    only because its write is 750 KB, where size genuinely dominates), and the
-   only lever at small sizes is **frequency**. Route cache is now 15 min, logo
-   saves one per 45 s, and since v7.3.0 no writer *starts* within
+   only lever at small sizes is **frequency**. The route cache is written
+   after 15 min with **no new route** and an hour after the last good write,
+   or 4 h after the first unsaved route, whichever comes first
+   (`AR_ROUTE_FLUSH_*`): continuous traffic once per 4 h, sparse traffic at
+   most once an hour, and a deliberate reboot writes first. Timing the
+   15 min from the *first* store (v7.3.0 rc2) was a shake every 15 min all
+   day, and the quiet period alone still shook after every route that came
+   more than 15 min after the last: a timer's semantics are its cost here,
+   not just its period. Logo saves one per 45 s, and
+   since v7.3.0 no writer *starts* within
    `AR_FS_WRITE_GUARD_MS` (5 s) of any other flash write — `fsFlashQuiet()`
    in `net/fscache`. The map waits at its open; its later chunks are one
    write and never wait, but are noted, so the others keep clear of them.
@@ -590,9 +598,17 @@ README lists the sources; these are the details that matter in the code.
   `/lg` is capped at `AR_LOGO_FS_MAX` (512); when full, one 45 s gap evicts and
   the next saves, so it is still one FATFS operation per gap (rule 22).
 - **Route cache** — 192 entries mirrored to FATFS `/rt/tbl`, flushed 15 min
-  after the first unflushed change (rule 22). A flush that fails stays dirty
-  and is retried after `AR_ROUTE_FLUSH_RETRY_MS`. A record that today's
-  validation would not write is dropped at load and fetched again.
+  after the last new route (but not within an hour of the last good write)
+  or 4 h after the first unsaved one, whichever is first (rule 22;
+  `logic/route_table`). A flush that fails stays dirty and is retried
+  `AR_ROUTE_FLUSH_RETRY_MS` after the failure, doubling while it keeps
+  failing, up to 4 h; no other timer moves the retry. The panel's Reboot and
+  every web restart call `enrichRouteCacheFlushNow()` first; OTA does so
+  only after `Update.end()` has committed, never during the upload. A
+  record that today's validation would not write is dropped at load and
+  fetched again. `/rt/tbl` is raw `RouteRec`s with no header, so **if
+  `RouteRec` ever changes layout, change the cache path or add a key**
+  (rule 24): an old file would otherwise load as valid-looking records.
 - **Cache partition** — mounted once per boot by `net/fscache.cpp` for all three
   caches; formatted only when the raw partition is erased (rule 38).
 - **TLS discipline (non-negotiable):** one secure connection at a time via

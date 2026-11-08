@@ -94,6 +94,7 @@ void enrichRequestRoute(const char*, const char*) {}
 void enrichRouteWalk(uint32_t) {}
 void enrichRouteCacheBegin() {}
 void enrichRouteCacheFlush(uint32_t) {}
+void enrichRouteCacheFlushNow() {}
 bool enrichApplyRoute() { return false; }
 void enrichKickWeather() {}
 

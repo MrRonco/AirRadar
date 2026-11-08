@@ -20,7 +20,11 @@
 static void rebootMsgboxCb(lv_event_t* e) {
   lv_obj_t* mb = lv_event_get_current_target(e);
   const char* txt = lv_msgbox_get_active_btn_text(mb);
-  if (txt && !strcmp(txt, "Reboot")) { delay(150); ESP.restart(); }
+  if (txt && !strcmp(txt, "Reboot")) {
+    enrichRouteCacheFlushNow();     // review M2: keep the routes learned this boot
+    delay(150);
+    ESP.restart();
+  }
   lv_msgbox_close(mb);
 }
 void confirmReboot(const char* body) {
