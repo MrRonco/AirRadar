@@ -39,6 +39,37 @@ void setBuildSystem(lv_obj_t* col) {
   lv_obj_add_event_cb(r, rebootRow, LV_EVENT_CLICKED, NULL);
 }
 
+// The base map's whole credit, under a key like every row's. The scope
+// carries only the short form (AR_TILE_ATTRIB_SHORT); Esri's and OSMF's
+// terms accept that because the data sources and the ODbL are findable here
+// (config.h). The credit WRAPS to the card's content width (334 px, 41
+// micro13 columns: two lines) -- never LONG_DOT, which would rewrite it --
+// and the licence sits beneath it as meta (C_MUTE). Static text, built once
+// and never written again, so nothing here repaints.
+static lv_obj_t* mkWrapped(lv_obj_t* g, const char* text, lv_color_t color) {
+  lv_obj_t* l = lv_label_create(g);
+  lv_label_set_text_static(l, text);
+  lv_obj_set_style_text_font(l, F_MONO13, 0);
+  lv_obj_set_style_text_color(l, color, 0);
+  lv_obj_set_width(l, LV_PCT(100));
+  lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+  return l;
+}
+static void mkMapCredit(lv_obj_t* g) {
+  lv_obj_t* h = lv_obj_create(g);
+  lv_obj_remove_style_all(h);
+  lv_obj_add_style(h, &st_hair, 0);
+  lv_obj_set_size(h, LV_PCT(100), 1);
+  lv_obj_t* k = lv_label_create(g);
+  lv_label_set_text_static(k, "Base map");
+  lv_obj_set_style_text_font(k, F_UI15, 0);
+  lv_obj_set_style_text_color(k, C_IVORY, 0);
+  lv_obj_set_style_pad_top(k, SET_NOTE_PAD_TOP, 0);
+  lv_obj_set_style_pad_bottom(k, SET_NOTE_PAD_GAP, 0);
+  mkWrapped(g, AR_TILE_ATTRIB_FULL, C_IVORY2);
+  mkWrapped(g, AR_TILE_DATA_LICENCE, C_MUTE);
+}
+
 // ABOUT: what the footer said, as rows that read rather than act. GitHub is
 // the repository's path: the whole AR_REPO_URL is 27 micro13 columns, too
 // wide for SET_VAL_W, and "github.com/" is what the key already says.
@@ -48,4 +79,5 @@ void setBuildAbout(lv_obj_t* col) {
   mkReading(g, "Name", AR_MDNS_NAME ".local", true);
   mkReading(g, "GitHub", AR_REPO_PATH, true);
   mkReading(g, "Made by", AR_AUTHOR, true);
+  mkMapCredit(g);
 }

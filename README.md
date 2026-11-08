@@ -534,7 +534,7 @@ aircraft coast or go stale, and clears at the next good feeder poll.
 | [adsb.lol](https://www.adsb.lol) | Aircraft — fallback when the feeder is unreachable. Contains information from adsb.lol, which is made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | 8 s |
 | [adsbdb](https://www.adsbdb.com) | Airline name, origin → destination | Lazy, cached to flash |
 | [Open-Meteo](https://open-meteo.com) | Local conditions and wind | ~15 min |
-| [Esri World Dark Gray Base](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer) | Dark base map tiles, keyless. Credit: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community (the layer's own copyright text) — shown on the panel under the scope and in the web console footer | Once per {lat, lon, range}, cached to flash |
+| [Esri World Dark Gray Base](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer) | Dark base map tiles, keyless. Credit: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community (the layer's own copyright text). The panel shows "Esri · (c) OpenStreetMap" under the scope and the whole text in Settings › System › About; the web console footer shows the whole text | Once per {lat, lon, range}, cached to flash |
 | [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) | Airline logos — *optional layer, no licence granted*; fetched from a pinned commit | On demand, cached to flash |
 | open-notify | ISS overhead | 15 s |
 
@@ -551,11 +551,9 @@ which now refuses keyless requests.) Your own feeder is polled at 2 s because it
 > reads `airradar_map_status{reason="provider_placeholder"}`. It retries with a
 > backoff that grows to once an hour; meanwhile the scope draws on a plain dark ground.
 >
-> **Upgraded devices keep their map until the new one arrives.** A map cached by an
-> earlier version is shown for its own range, as long as the home location is
-> unchanged, and replaced in place by the first verified Esri fetch. Nothing is deleted
-> at upgrade, and a failed fetch never removes it. A new install, or a device whose
-> location changes, fetches the Esri map directly.
+> **A map cached by an earlier version is not shown.** The first Esri fetch for each
+> range overwrites it in place. Until then the scope draws on the plain dark ground.
+> Nothing is deleted or written at upgrade.
 
 ---
 
@@ -852,5 +850,6 @@ worth knowing about:
 
 Map imagery the firmware draws is Esri World Dark Gray Base: Esri, HERE, Garmin, ©
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, and the GIS user
-community. The panel and the web console both show that credit, and it travels with any redistribution. The images in
+community. The web console footer and the panel's About card show that whole credit, the
+scope shows "Esri · (c) OpenStreetMap", and the credit travels with any redistribution. The images in
 `docs/img/` use the desktop harness's synthetic ground, not Esri tiles.

@@ -86,8 +86,7 @@ static const bool     kTileJpeg = AR_TILE_FORMAT == AR_TILE_FMT_JPEG;
 // when internal heap degrades. Cached blobs make the map survive reboots and
 // work with the TLS gate shut.
 //   /mp/key    "lat,lon,r<recipe>": WHERE the cache was built. Only the place
-//              decides a wipe (R2-C1); the recipe suffix now says only whether
-//              trailer-less files can be from this firmware's predecessors.
+//              decides a wipe (R2-C1); the recipe suffix is informational.
 //   /mp/r<km>  raw RGB565 (MAP_BUF_BYTES) + a trailer naming the recipe, range
 //              and place it depicts (logic/cache_rec, rule 24). /mp/key alone
 //              could not tell /mp/r50 from /mp/r150, so a wrong-scale blob
@@ -104,10 +103,6 @@ static uint8_t  s_wrTrailer[kMapTrailerBytes];   // written after the last chunk
 static File     s_wrFile;
 static bool     s_wrOpen      = false;          // R3-C6: opened on a quiet bus
 static double   s_keyLat = 999, s_keyLon = 999;  // coords the cache was built for
-// R2-C1: /mp/key came from v7.2.x at this very home, so a file with no trailer
-// is that firmware's map of it -- kept and shown rather than wiped. Cleared by
-// the first re-key: everything written after that has a trailer.
-static bool     s_legacyOk = false;
 
 // ---------- module state ----------
 // Buffers: front is read by LVGL (loop ctx); back is written by the fetch
@@ -146,9 +141,9 @@ static void cachePath(int km, char* out, size_t cap) {
 // where they are (rule 24): changing the tile style or the tint ramp with a
 // place-only check leaves a device showing the old map forever -- the fetch
 // never runs, so there is nothing to notice. AR_MAP_RECIPE (config.h) names
-// the recipe. rc1 also wiped every v7.2.x file at boot for the trailer,
-// which on a placeholder provider meant no map at all; R2-C1 keeps them.
-static_assert(AR_MAP_RECIPE >= kMapFirstTrailerRecipe, "files must carry a trailer");
+// the recipe. rc1 also wiped every v7.2.x file at boot for the trailer;
+// R2-C1 stopped that, and since v7.3.0 such a file is simply never drawn
+// (logic/cache_rec) until the next fetch of its range overwrites it.
 
 static void cacheKeyNow(char* out, size_t cap) {
   mapKeyFormat(out, cap, g_set.homeLat, g_set.homeLon, AR_MAP_RECIPE);
@@ -162,7 +157,6 @@ static void cacheWipe(const char* why) {
   char path[24];
   for (int km : steps) { cachePath(km, path, sizeof(path)); FFat.remove(path); }
   fsFlashNote(millis());
-  s_legacyOk = false;
   Serial.printf("[map] cache wiped (%s)\n", why);
 }
 
@@ -192,11 +186,11 @@ static MapCacheUse cacheClassify(File& f, int km) {
   const bool haveTrailer = size == kCacheFileBytes && f.seek(MAP_BUF_BYTES) &&
                            f.read(t, sizeof(t)) == (int)sizeof(t);
   return mapCacheClassify(size, MAP_BUF_BYTES, haveTrailer ? t : nullptr, AR_MAP_RECIPE,
-                          km, mapClampLat(g_set.homeLat), g_set.homeLon, s_legacyOk);
+                          km, mapClampLat(g_set.homeLat), g_set.homeLon);
 }
 
-// "Cached" for the prefetch means VERIFIED: a kept legacy file is not, so the
-// prefetch fetches that range and overwrites it in place (R2-C1).
+// "Cached" for the prefetch means VERIFIED: an older recipe's file is not, so
+// the prefetch fetches that range and overwrites it in place.
 static bool cacheHas(int km) {
   if (!s_fsOk) return false;
   char path[24];
@@ -221,7 +215,9 @@ static MapLoad cacheLoad(int km, uint16_t* dst) {
   const MapCacheUse use = cacheClassify(f, km);
   if (use == MAPC_REJECT) {
     // Not removed: a delete is a flash write (rule 22), and the next fetch of
-    // this range overwrites the file anyway.
+    // this range overwrites the file anyway. This is also the upgrade path:
+    // a v7.2.x or older-recipe file is closed unread, so a boot that finds
+    // one writes nothing (R2-C1) and draws nothing.
     f.close();
     Serial.printf("[map] cache r%d stale or foreign - ignored\n", km);
     return MAPL_MISS;
@@ -234,10 +230,6 @@ static MapLoad cacheLoad(int km, uint16_t* dst) {
     fsFlashNote(millis());
     Serial.printf("[map] cache r%d corrupt\n", km);
     return MAPL_MISS;
-  }
-  if (use == MAPC_USE_LEGACY) {
-    Serial.printf("[map] cache hit r%d (kept: older recipe or v7.2, refetch pending)\n", km);
-    return MAPL_LEGACY;
   }
   Serial.printf("[map] cache hit r%d (no network)\n", km);
   return MAPL_OK;
@@ -664,15 +656,12 @@ void mapBegin() {
       MapKey k;
       cacheWipe(mapKeyParse(keyOld, &k) ? "location changed" : "no usable key");
       cacheWriteKey();
-    } else {
-      s_legacyOk = mapKeyAllowsLegacy(keyOld, g_set.homeLat, g_set.homeLon);
     }
     // A cache hit means the map is on screen before Wi-Fi even associates.
     s_keyLat = g_set.homeLat; s_keyLon = g_set.homeLon;
     const MapLoad got = cacheLoad(g_set.rangeKm, s_front);
     if (got != MAPL_MISS)   // else the self-heal refetches at once
-      mapSchedBootLoaded(s_sched, g_set.rangeKm, g_set.homeLat, g_set.homeLon,
-                         got == MAPL_LEGACY);
+      mapSchedBootLoaded(s_sched, g_set.rangeKm, g_set.homeLat, g_set.homeLon);
   } else {
     Serial.println("[map] FATFS unavailable - map will re-fetch every boot");
   }

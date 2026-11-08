@@ -308,14 +308,14 @@ def selftest():
     cfg = parse_provider([
         '#define AR_TILE_HOST "h"  // the host\n',
         '#define AR_TILE_PATH "/a//b/{z}"   // comment // with slashes\n',
-        '#define AR_TILE_ATTRIB \\\n',
+        '#define AR_TILE_ATTRIB_FULL \\\n',
         '  "x\\ny"\n',
         '#define AR_TILE_TONE_NUM 26 // twenty-six\n',
         '#define AR_TILE_FORMAT AR_TILE_TONE_NUM\n',
     ])
     assert cfg["AR_TILE_PATH"] == "/a//b/{z}", cfg["AR_TILE_PATH"]
     assert cfg["AR_TILE_HOST"] == "h", cfg["AR_TILE_HOST"]
-    assert cfg["AR_TILE_ATTRIB"] == "x\\ny", cfg["AR_TILE_ATTRIB"]
+    assert cfg["AR_TILE_ATTRIB_FULL"] == "x\\ny", cfg["AR_TILE_ATTRIB_FULL"]
     assert cfg["AR_TILE_TONE_NUM"] == 26 and cfg["AR_TILE_FORMAT"] == 26, cfg
     # C-L9 (b): the no-data guard, logic/tile_guard's rule: a tile whose mean
     # swap565 luma (integer mean) is at least AR_TILE_NODATA_LUMA is the

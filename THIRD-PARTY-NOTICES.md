@@ -94,17 +94,32 @@ Base map tiles are fetched at runtime from **Esri World Dark Gray Base**
 ([`server.arcgisonline.com`](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer))
 and rendered on-device; nothing from it is stored in this repository. The
 images under `docs/` use the desktop harness's synthetic ground, not map
-tiles. Before v7.3.0 the tiles came from CARTO.
+tiles. (Before v7.3.0 they came from CARTO; the firmware no longer fetches,
+draws or credits CARTO tiles, and a map cached by an earlier version is
+never shown.)
 
 > Base map: Esri, HERE, Garmin, ©
 > [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, and the
 > GIS user community
 
-That is the layer's own copyright text, whole. The panel shows it under the
-scope (on two lines) whenever an Esri map is drawn, and the web console shows
-it in its footer. A map image kept from before v7.3.0 is CARTO's, and until
-the first Esri fetch replaces it the panel credits "(c) OpenStreetMap
-contributors (c) CARTO" instead.
+That is the layer's own copyright text, whole. The web console shows it in
+its footer, and the panel shows it in Settings › System › About with
+"OpenStreetMap data: ODbL" beneath it. Under the scope, whenever an Esri map
+is drawn, the panel shows the short form "Esri · (c) OpenStreetMap" on one
+line ("(c)": the panel's font has no copyright sign). Both providers' terms
+allow that split:
+
+- Esri's attribution guidance for static maps asks for "Esri" on or near the
+  map, unobstructed (at minimum the word "Esri" where space is limited), and
+  lets the data-source names live in an accessible UI or another accessible
+  place such as a credits page
+  ([developers.arcgis.com](https://developers.arcgis.com/documentation/esri-and-data-attribution/static-maps/)).
+- The OSMF Attribution Guidelines accept "© OpenStreetMap" in a corner of the
+  map, readable without interaction, provided the ODbL can be found
+  ([osmfoundation.org](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines)).
+
+Neither sets a size; legibility is what counts, and the panel is read from
+under a metre.
 
 OpenStreetMap data is licensed under the
 [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/). If you

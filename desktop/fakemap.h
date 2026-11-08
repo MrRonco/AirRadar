@@ -10,7 +10,3 @@ bool                fakeMapLoadRaw(const char* path);         // real ground, se
 uint16_t*           fakeMapBuf();                             // the bezel draws in here
 const lv_img_dsc_t* fakeMapImage();
 uint32_t            fakeMapGen();
-// What the fake image is credited as: the provider's (default), or a kept
-// older-recipe file's (main.cpp --legacy-map, code review C-L1).
-void                fakeMapSetLegacy(bool legacy);
-MapCredit           fakeMapCredit();

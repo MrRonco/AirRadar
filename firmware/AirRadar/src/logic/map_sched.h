@@ -39,10 +39,9 @@ struct MapEnv {
 
 enum MapBuf : uint8_t { MAP_BUF_FRONT, MAP_BUF_BACK };
 enum MapWrite : uint8_t { MAPW_IDLE, MAPW_BUSY, MAPW_DONE_OK, MAPW_DONE_FAIL };
-// What a flash load put on screen. LEGACY (R2-C1): a v7.2.x file, which has
-// no trailer to prove its range -- shown, never counted as cached, and
-// replaced by the first verified fetch.
-enum MapLoad : uint8_t { MAPL_MISS, MAPL_OK, MAPL_LEGACY };
+// What a flash load put on screen. Only a verified file loads: a file from
+// an older recipe, or with no trailer, is a MISS (logic/cache_rec).
+enum MapLoad : uint8_t { MAPL_MISS, MAPL_OK };
 
 class MapPort {
  public:
@@ -55,7 +54,7 @@ class MapPort {
   virtual void taskClear() = 0;              // clears stitched and failed
   virtual bool spawnFetch(const MapJob& job) = 0;   // false: spawn failed
   virtual bool tlsGateOpen() = 0;
-  virtual bool cacheHas(int km) = 0;         // verified files only, never LEGACY
+  virtual bool cacheHas(int km) = 0;         // verified files only
   virtual MapLoad cacheLoadFront(int km) = 0;   // cached range -> FRONT buffer
   virtual void cacheValidateKey() = 0;       // wipe + re-key if home moved
   virtual bool cacheQueueWrite(int km, MapBuf src) = 0;   // false: not queued
@@ -91,9 +90,6 @@ struct MapSched {
   // when the home moves (the cache is re-keyed and wiped).
   uint8_t  knownCached;
   int      writeKm;               // range of the write in progress
-  // R2-C1: FRONT shows a kept v7.2.x file. It stays on screen through any
-  // number of failed fetches, and the first verified stitch replaces it.
-  bool     frontLegacy;
 };
 
 // The Mercator band the tile maths is valid in. Every job's latitude, and
@@ -101,18 +97,16 @@ struct MapSched {
 double mapClampLat(double lat);
 
 void mapSchedInit(MapSched& s);
-// A cache hit in mapBegin() put `km` on screen before the first pass.
-// legacy: it was a v7.2.x file (R2-C1), so a verified fetch is still owed.
-void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon, bool legacy);
+// A verified cache hit in mapBegin() put `km` on screen before the first pass.
+void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon);
 // mapRequestRefresh(): range button, location edit.
 void mapSchedRequestRefresh(MapSched& s);
 void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port);
 
 // Whose credit the panel owes for the FRONT image (code review C-L1).
 // PROVIDER: verified pixels of the current recipe, from the configured
-// provider (AR_TILE_ATTRIB). LEGACY: a kept older-recipe file, shown until
-// the first verified fetch replaces it -- every recipe below 5 was CARTO's
-// (AR_TILE_ATTRIB_LEGACY). NONE: nothing on screen.
-enum MapCredit : uint8_t { MAPCR_NONE, MAPCR_PROVIDER, MAPCR_LEGACY };
+// provider (AR_TILE_ATTRIB_SHORT under the scope). NONE: nothing on screen.
+// Only verified pixels are ever drawn, so there is no third owner.
+enum MapCredit : uint8_t { MAPCR_NONE, MAPCR_PROVIDER };
 MapCredit mapSchedCredit(const MapSched& s);
 

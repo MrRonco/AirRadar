@@ -20,7 +20,7 @@ void mapRequestRefresh();              // call on boot / range / location change
 const lv_img_dsc_t* mapImage();
 uint32_t mapGeneration();              // bumps on every swap so UI knows to re-set src
 // Whose credit the front image needs (logic/map_sched): the configured
-// provider's, CARTO's for a kept older-recipe file, or none. Loop context.
+// provider's, or none when no map is shown. Loop context.
 MapCredit mapImageCredit();
 
 // Why the most recent fetch ended, as a short token for /metrics or

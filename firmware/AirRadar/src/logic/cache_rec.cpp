@@ -118,31 +118,12 @@ MapKeyPlan mapKeyBootPlan(const char* keyText, double homeLat, double homeLon) {
                                                                    : MAPKEY_REKEY;
 }
 
-bool mapKeyAllowsLegacy(const char* keyText, double homeLat, double homeLon) {
-  MapKey k;
-  return mapKeyParse(keyText, &k) && sameHome(k, homeLat, homeLon) &&
-         k.recipe < kMapFirstTrailerRecipe;
-}
-
 MapCacheUse mapCacheClassify(size_t fileSize, size_t pixelBytes, const uint8_t* trailer,
-                             uint32_t recipe, int rangeKm, double lat, double lon,
-                             bool legacyAllowed) {
-  if (fileSize == pixelBytes + kMapTrailerBytes) {
-    if (!trailer) return MAPC_REJECT;
-    if (mapTrailerMatches(trailer, recipe, rangeKm, lat, lon)) return MAPC_USE;
-    // An intact trailer from an OLDER recipe that proves this range and place:
-    // the style is stale, the map is not foreign. Kept like a v7.2.x file.
-    // The recipe is re-encoded into the comparison, so the CRC and every
-    // other field must still match exactly.
-    const uint32_t old = getLe32(trailer + 4);
-    if (old >= kMapFirstTrailerRecipe && old < recipe &&
-        mapTrailerMatches(trailer, old, rangeKm, lat, lon))
-      return MAPC_USE_LEGACY;
-    return MAPC_REJECT;
-  }
-  // Exactly the pixels and nothing after them is the v7.2.x shape. The
-  // range it shows is unproven (the C2 race could have written another
-  // range's pixels), which the owner accepted over showing no map at all.
-  if (fileSize == pixelBytes && legacyAllowed) return MAPC_USE_LEGACY;
-  return MAPC_REJECT;
+                             uint32_t recipe, int rangeKm, double lat, double lon) {
+  // Only a whole file with a trailer naming exactly this recipe, range and
+  // place is drawn. Anything else -- a v7.2.x file (pixels, no trailer), an
+  // older recipe's map, a truncated write -- is a miss, left for the next
+  // fetch to overwrite.
+  if (fileSize != pixelBytes + kMapTrailerBytes || !trailer) return MAPC_REJECT;
+  return mapTrailerMatches(trailer, recipe, rangeKm, lat, lon) ? MAPC_USE : MAPC_REJECT;
 }

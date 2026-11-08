@@ -174,7 +174,6 @@ static Blip s_blips[AR_MAX_TRACKS];
 static lv_obj_t* s_clip         = nullptr;   // circular clip container
 static lv_obj_t* s_mapImg       = nullptr;
 static lv_obj_t* s_attrib       = nullptr;   // tile provider credit, map layer only
-static MapCredit s_attribFor    = MAPCR_NONE;   // whose credit s_attrib holds
 static bool      s_issRaisePending = false;  // z-order fix deferred out of blipBuild
 // B10. Blips are created LAZILY, so every newly seen aircraft lands above the
 // range numerals and can sit on one -- the selection ring bisecting "250" was
@@ -210,14 +209,15 @@ static inline void setHidden(lv_obj_t* o, bool hide) {
   else      lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
-// The map credit, centred in the gutter below the disc for however many lines
-// its text has. Only ever called when the text changes.
-static void attribPlace(const char* text) {
-  int lines = 1;
-  for (const char* p = text; *p; p++) lines += *p == '\n';
+// The map credit: one line, centred in the gutter below the disc and in the
+// gap between the cards' boxes (x 180-619, whose middle is the screen's
+// today -- computed, not assumed). Called once, at build: the text is fixed.
+static void attribPlace() {
   const int gutterTop = SCOPE_Y0 + SCOPE_D;
-  const int h = lines * lv_font_get_line_height(F_MONO11);
-  lv_obj_align(s_attrib, LV_ALIGN_TOP_MID, 0, gutterTop + (SCR_H - gutterTop - h) / 2);
+  const int h = lv_font_get_line_height(F_MONO11);
+  const int gapX1 = CARD_L_X + CARD_W, gapX2 = CARD_R_X;     // [180, 620)
+  lv_obj_align(s_attrib, LV_ALIGN_TOP_MID, (gapX1 + gapX2 - SCR_W) / 2,
+               gutterTop + (SCR_H - gutterTop - h) / 2);
 }
 
 // Plain lv_objs are clickable+scrollable by default; decorations must not
@@ -645,23 +645,24 @@ void scopeBuild(lv_obj_t* parent) {
   lv_obj_add_flag(s_mapImg, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_background(s_mapImg);
 
-  // B5. AR_TILE_ATTRIB has existed in config.h since the map landed and a
+  // B5. The tile credit had existed in config.h since the map landed and a
   // full-source grep found only its own definition -- it was never drawn.
   // The tile provider's terms ask for visible attribution (Esri's since
   // v7.3.0, CARTO's before) and this project ships a public one-click
   // installer, so that is a licence problem rather than a design one.
   //
   // It goes in the 28-row gutter below the disc (rows 452-479), between the
-  // cards' boxes (x 12-179 and 620-787). Esri's whole copyrightText is two
-  // lines there (C-M1): 37 and 40 characters at 8 px, so a 320 x 26 box at
-  // x 240-559, rows 453-478 -- 60 px clear of each card. desktop's
-  // `--screen credit` checks exactly those numbers, computed from config.h.
-  // One static label, no per-frame cost, change-cached text and visibility,
-  // and 7-bit ASCII ("(c)": font_micro13 has no copyright sign).
-  s_attrib = makeMicroLabel(parent, AR_TILE_ATTRIB, C_MUTE);
+  // cards' boxes (x 12-179 and 620-787). v7.3.0: the short credit, one line
+  // (AR_TILE_ATTRIB_SHORT, 24 columns at 8 px): a 192 x 13 box at x 304-495,
+  // rows 459-471 -- 124 px clear of each card. Esri's whole copyrightText is
+  // in Settings > System > About (config.h has why that is allowed).
+  // desktop's `--screen credit` checks exactly those numbers, computed from
+  // config.h. One static label, no per-frame cost, change-cached visibility;
+  // "(c)" because font_micro13 has no copyright sign, U+00B7 because it does.
+  s_attrib = makeMicroLabel(parent, AR_TILE_ATTRIB_SHORT, C_MUTE);
   lv_obj_set_style_text_opa(s_attrib, ATTRIB_OPA, 0);
   lv_obj_set_style_text_align(s_attrib, LV_TEXT_ALIGN_CENTER, 0);
-  attribPlace(AR_TILE_ATTRIB);
+  attribPlace();
   lv_obj_add_flag(s_attrib, LV_OBJ_FLAG_HIDDEN);
 
   s_clip = lv_obj_create(parent);
@@ -886,15 +887,9 @@ void scopeApplyMapImage() {
   const bool mapShown = g_set.mapEn && haveImg;
   setHidden(s_mapImg, !mapShown);
   if (!s_attrib) return;
-  // Credit whoever made the pixels on screen (C-L1): a kept older-recipe
-  // file is CARTO's until the first verified fetch replaces it. Text changes
-  // only when the owner does -- change-cached, like every dynamic write.
+  // Credit whoever made the pixels on screen (C-L1). Only verified pixels of
+  // the configured provider are ever drawn, so the text is fixed at build and
+  // only the visibility follows the map -- change-cached (rule 8).
   const MapCredit credit = mapShown ? mapImageCredit() : MAPCR_NONE;
-  if (credit != MAPCR_NONE && credit != s_attribFor) {
-    const char* text = credit == MAPCR_LEGACY ? AR_TILE_ATTRIB_LEGACY : AR_TILE_ATTRIB;
-    lv_label_set_text_static(s_attrib, text);
-    attribPlace(text);                 // one line or two: re-centre in the gutter
-    s_attribFor = credit;
-  }
   setHidden(s_attrib, credit == MAPCR_NONE);
 }

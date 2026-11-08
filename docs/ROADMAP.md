@@ -87,10 +87,11 @@ down; none blocks the release.
 - **Base map source — resolved in v7.3.0.** CARTO's raster basemaps now need an
   API key (keyless requests get one "API KEY REQUIRED" tile). The owner chose
   **Esri World Dark Gray Base**, keyless, with a provider tone remap, decoded
-  by a vendored and patched TJpgDec. Devices upgraded from v7.2.6 keep their
-  cached map until a verified Esri fetch replaces it (R2-C1, and an older
-  recipe is kept the same way). `firmware/tools/tintpreview.py` previews it.
-  The panel and the web console carry Esri's credit.
+  by a vendored and patched TJpgDec. A map cached by an earlier version is
+  not shown: the first Esri fetch of each range overwrites it in place, and
+  nothing is written at upgrade (R2-C1). `firmware/tools/tintpreview.py`
+  previews it. The scope carries "Esri · (c) OpenStreetMap"; the About card
+  and the web console carry the layer's whole credit.
 - **Cloud aircraft source — resolved in v7.3.0.** airplanes.live began
   answering every keyless request with 403 ("Please contact us"), so the
   fallback heard nothing, on v7.2.6 as well. The owner chose **adsb.lol**:
