@@ -12,4 +12,8 @@ struct HarnessFb {
   // analogue of /api/stalls' px, narrowed to one box.
   void (*watch)(const lv_area_t& a);
   long (*watched)();                  // px flushed inside it since watch()
+  // The areas the first refresh since watch() was asked to draw, joined
+  // areas not counted: what rule 20 counts against LV_INV_BUF_SIZE. -1 if
+  // nothing has been flushed since.
+  int (*areas)();
 };

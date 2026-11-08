@@ -55,11 +55,24 @@ static void flushReset() {
 // The same count, narrowed to one box a check names (HarnessFb::watch).
 static lv_area_t s_watchBox = {0, 0, -1, -1};
 static long      s_watchPx = 0;
-static void watchBox(const lv_area_t& a) { s_watchBox = a; s_watchPx = 0; }
+static int       s_watchAreas = -1;   // see HarnessFb::areas
+static void watchBox(const lv_area_t& a) { s_watchBox = a; s_watchPx = 0; s_watchAreas = -1; }
 static long watchedPx() { return s_watchPx; }
+static int watchedAreas() { return s_watchAreas; }
+
+// The invalidated areas of the refresh now flushing, joined ones excluded.
+// Read in flush_cb because lv_refr clears the list once the refresh ends.
+static int pendingAreas() {
+  const lv_disp_t* d = lv_disp_get_default();
+  int n = 0;
+  for (int i = 0; i < d->inv_p; i++)
+    if (!d->inv_area_joined[i]) n++;
+  return n;
+}
 
 static void flush_cb(lv_disp_drv_t* drv, const lv_area_t* a, lv_color_t* px) {
   s_flushPx += (long)(a->x2 - a->x1 + 1) * (a->y2 - a->y1 + 1);
+  if (s_watchAreas < 0) s_watchAreas = pendingAreas();
   lv_area_t in;
   if (_lv_area_intersect(&in, a, &s_watchBox))
     s_watchPx += (long)(in.x2 - in.x1 + 1) * (in.y2 - in.y1 + 1);
@@ -264,11 +277,11 @@ int main(int argc, char** argv) {
   scenarioApply(s_scenario);
   uiTick(millis());
   if (check && !strcmp(check, "cloudcredit")) {
-    const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx};
+    const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx, watchedAreas};
     return checkCloudCredit(h) ? 0 : 1;
   }
   if (check && !strcmp(check, "otanotice")) {
-    const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx};
+    const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx, watchedAreas};
     return checkOtaNotice(h) ? 0 : 1;
   }
   if (check) return runCheck(check) ? 0 : 1;
@@ -295,7 +308,7 @@ int main(int argc, char** argv) {
     // --screen update runs the notice's contract (check_ota_notice.cpp),
     // then leaves the notice up for the screenshot.
     if (!strcmp(screen, "update")) {
-      const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx};
+      const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx, watchedAreas};
       if (!checkOtaNotice(h)) {
         fprintf(stderr, "update notice check FAILED\n");
         return 1;
