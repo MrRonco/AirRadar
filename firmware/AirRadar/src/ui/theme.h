@@ -10,6 +10,10 @@
 // ---------- palette ----------
 #define C_INK      lv_color_hex(0x05080d)   // page ink (deep background)
 #define C_INK_HI   lv_color_hex(0x0c1119)   // background gradient top
+// True black, for one job: the field behind the OTA notice (ui_notice.cpp).
+// Not C_INK on purpose -- that field exists so that pixels the starved panel
+// DMA fetches from the wrong place land on the darkest value it can show.
+#define C_BLACK    lv_color_hex(0x000000)
 // Card body — FLAT and opaque. This is the exact colour the settings groups
 // were already producing (C_SURF #182231 at opa 110 over C_INK), so both
 // screens now match; stating it directly also lets the settings groups go

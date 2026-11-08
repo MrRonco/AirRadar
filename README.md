@@ -477,10 +477,13 @@ none set, `/update` answers 403.
 
 While an upload is being received the panel is paused: the device reads the image
 inside its main loop, so the clock and the traffic stop moving for up to 2 minutes.
-When the firmware part starts, the panel draws one card, **UPDATING FIRMWARE**, so
-the pause does not look like a hang. The card is drawn once and not redrawn during
-the upload, because every flash write takes the memory bus away from the display
-(a redraw then would only make the screen shake). A refused upload takes the card
+When the firmware part starts, the panel goes black and draws one card, **UPDATING
+FIRMWARE**, so the pause does not look like a hang. The card is drawn once and not
+redrawn during the upload, because every flash write takes the memory bus away from
+the display (a redraw then would only make the screen shake). The rest of the screen
+is black for the same reason: while the bus is taken, the display can show pixels
+from the wrong place, and over the dashboard that looked like the whole screen
+sliding sideways in copies. Over black, a misplaced pixel is still black. A refused upload takes the card
 down again and the panel carries on; a good one leaves it up until the restart.
 
 A good upload answers *OK, rebooting*, and the panel restarts on the new version. That
