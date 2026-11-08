@@ -49,8 +49,13 @@ static const uint32_t kTlsRetryMs    = 30000;  // re-arm delay when the TLS gate
 // it. See logic/route_table.h.
 static const int    kRouteMax     = 192;
 static const char   kRouteFile[]  = "/rt/tbl";
-static const uint32_t kRouteFlushMs = 900000;    // 15 min: each write stalls the LCD
-                                                 // DMA ~327 ms, so do it rarely
+// When to write it: config.h AR_ROUTE_FLUSH_* (each write stalls the LCD DMA
+// ~327 ms, so as rarely as a power cut can afford).
+static const RouteFlushTimes kRouteFlush = {AR_ROUTE_FLUSH_QUIET_MS, AR_ROUTE_FLUSH_MAX_MS,
+                                            AR_ROUTE_FLUSH_RETRY_MS};
+static_assert(AR_ROUTE_FLUSH_RETRY_MS <= AR_ROUTE_FLUSH_QUIET_MS &&
+              AR_ROUTE_FLUSH_QUIET_MS <= AR_ROUTE_FLUSH_MAX_MS,
+              "route flush: retry <= quiet <= bound");
 static RouteTable   s_routes      = {};
 static bool         s_rtFsOk      = false;
 
@@ -74,8 +79,8 @@ void enrichRouteCacheBegin() {
   Serial.printf("[route] %d cached routes loaded (%d dropped)\n", kept, got - kept);
 }
 
-// Loop context. Batched: a flash write stalls the LCD DMA, so we do at most
-// one small write a minute rather than one per newly seen callsign.
+// Loop context. Batched: a flash write stalls the LCD DMA, so the whole table
+// goes in one write, rarely, rather than one per newly seen callsign.
 // One write, rarely -- NOT chunked. Chunking was tried and measured worse.
 //
 // Flash writes disable the cache, and flash shares the MSPI bus with PSRAM, so
@@ -89,17 +94,19 @@ void enrichRouteCacheBegin() {
 //
 // The lever that works at this size is FREQUENCY. The table exists purely to
 // survive a reboot, so flushing it every minute bought nothing and cost a
-// visible stall every minute. At 15 minutes the worst case is losing a quarter
-// hour of route discoveries to a power cut, and the glitch becomes 15x rarer.
+// visible stall every minute.
 //
-// The 15 minutes run from the FIRST unflushed change (C6). v7.2.6 re-armed
-// them on every store, so a steady stream of new callsigns deferred the flush
-// indefinitely and a reboot lost all of them. Still at most one write per
-// 15 min. Loop context, like every store, so the array cannot shift under the
-// write and no record can be torn.
+// So it is written after 15 min with no new route (AR_ROUTE_FLUSH_QUIET_MS),
+// or 4 h after the first unsaved one (AR_ROUTE_FLUSH_MAX_MS), whichever comes
+// first. In steady traffic a new route arrives every few route-walk passes,
+// so only the bound fires: one stall per 4 h. v7.2.6 had the quiet period
+// alone, and a busy day never saved; v7.3.0 rc2 timed the 15 min from the
+// first store (C6), and stalled every 15 min all day. Loop context, like
+// every store, so the array cannot shift under the write and no record can
+// be torn.
 void enrichRouteCacheFlush(uint32_t nowMs) {
   if (!s_rtFsOk || !s_routes.recs) return;
-  if (!routeFlushDue(s_routes, nowMs, kRouteFlushMs)) return;
+  if (!routeFlushDue(s_routes, nowMs, kRouteFlush)) return;
   // Not within AR_FS_WRITE_GUARD_MS of another flash write (R2-C8): stays
   // due, and a later pass takes it once the bus has been quiet.
   if (!fsFlashQuiet(nowMs)) return;
@@ -117,7 +124,7 @@ void enrichRouteCacheFlush(uint32_t nowMs) {
     // Kept dirty and retried in AR_ROUTE_FLUSH_RETRY_MS -- not at loop rate,
     // and not dropped until some unrelated store re-dirtied the table (R2-C8).
     Serial.println("[route] cache flush failed - retry pending");
-    routeFlushFailed(s_routes, nowMs, kRouteFlushMs, AR_ROUTE_FLUSH_RETRY_MS);
+    routeFlushFailed(s_routes, nowMs);
   }
 }
 

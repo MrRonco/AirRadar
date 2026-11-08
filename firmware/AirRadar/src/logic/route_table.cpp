@@ -17,6 +17,9 @@ void routeTableInit(RouteTable& t, RouteRec* storage, int cap) {
   t.n = 0;
   t.dirty = false;
   t.dirtySinceMs = 0;
+  t.lastStoreMs = 0;
+  t.retryPending = false;
+  t.failedAtMs = 0;
 }
 
 static bool isAlnum(char c) {
@@ -79,15 +82,28 @@ bool routeStore(RouteTable& t, const char* key, const char* org, const char* dst
   t.recs[i] = r;
   if (i == t.n) t.n++;
   if (!t.dirty) t.dirtySinceMs = nowMs;
+  t.lastStoreMs = nowMs;
   t.dirty = true;
   return true;
 }
 
-bool routeFlushDue(const RouteTable& t, uint32_t nowMs, uint32_t flushMs) {
-  return t.dirty && (nowMs - t.dirtySinceMs) >= flushMs;
+// Unsigned differences throughout: right across the millis() wrap, as long
+// as no interval reaches 49.7 days (the longest is the 4 h bound).
+bool routeFlushDue(const RouteTable& t, uint32_t nowMs, const RouteFlushTimes& tm) {
+  if (!t.dirty) return false;
+  if (t.retryPending) {
+    // A retry is never later than the flush it replaces.
+    uint32_t retryMs = tm.retryMs;
+    if (retryMs > tm.quietMs) retryMs = tm.quietMs;
+    return nowMs - t.failedAtMs >= retryMs;
+  }
+  return nowMs - t.lastStoreMs >= tm.quietMs || nowMs - t.dirtySinceMs >= tm.maxMs;
 }
 
-void routeMarkFlushed(RouteTable& t) { t.dirty = false; }
+void routeMarkFlushed(RouteTable& t) {
+  t.dirty = false;
+  t.retryPending = false;
+}
 
 // A record is replayable only if it is what routeStore() could have written:
 // a non-empty canonical key. Anything else came from a torn write, an older
@@ -126,6 +142,7 @@ int routeLoadSanitize(RouteTable& t, int nRead) {
   }
   t.n = kept;
   t.dirty = false;
+  t.retryPending = false;
   return kept;
 }
 
@@ -137,11 +154,12 @@ void routeCleanResult(const char* org, const char* dst, const char* air,
   textFreeClean(air, outAir, sizeof(RouteRec::air));
 }
 
-void routeFlushFailed(RouteTable& t, uint32_t nowMs, uint32_t flushMs, uint32_t retryMs) {
-  // routeFlushDue() fires when now - dirtySinceMs >= flushMs, so backdating
-  // dirtySinceMs makes the next attempt due exactly retryMs from now without
-  // a second timer. retryMs > flushMs would put it in the future; clamp.
-  if (retryMs > flushMs) retryMs = flushMs;
+void routeFlushFailed(RouteTable& t, uint32_t nowMs) {
+  // Its own timer, not a backdated dirtySinceMs: with the quiet period and
+  // the bound both in play, backdating one leaves the other free to fire on
+  // the next pass (the bound had usually passed already) or to push the
+  // retry out with every new store.
   t.dirty = true;
-  t.dirtySinceMs = nowMs - (flushMs - retryMs);
+  t.retryPending = true;
+  t.failedAtMs = nowMs;
 }

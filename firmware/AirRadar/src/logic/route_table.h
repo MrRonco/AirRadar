@@ -22,7 +22,17 @@ struct RouteTable {
   RouteRec* recs;
   int       cap, n;
   bool      dirty;
-  uint32_t  dirtySinceMs;   // first change since the last flush
+  uint32_t  dirtySinceMs;   // first change since the last flush: the max bound
+  uint32_t  lastStoreMs;    // latest change: the quiet period
+  bool      retryPending;   // the last flush could not be written
+  uint32_t  failedAtMs;     // ... at this time: the retry runs from here
+};
+
+// The flush schedule, in milliseconds. The firmware passes AR_ROUTE_FLUSH_*.
+struct RouteFlushTimes {
+  uint32_t quietMs;   // due this long after the LAST store ...
+  uint32_t maxMs;     // ... or this long after the FIRST unsaved one
+  uint32_t retryMs;   // after a failed write: this long after the failure
 };
 
 void routeTableInit(RouteTable& t, RouteRec* storage, int cap);
@@ -41,11 +51,15 @@ int  routeFind(const RouteTable& t, const char* key);   // -1 if absent
 bool routeStore(RouteTable& t, const char* key, const char* org, const char* dst,
                 const char* air, uint32_t nowMs);
 
-// Due once flushMs has passed since the FIRST unflushed change. Re-arming on
-// every store (v7.2.6) postponed the flush for as long as new callsigns kept
-// arriving, so a busy sky never persisted anything.
-bool routeFlushDue(const RouteTable& t, uint32_t nowMs, uint32_t flushMs);
-void routeMarkFlushed(RouteTable& t);
+// Due once quietMs have passed since the LAST store, or maxMs since the first
+// unsaved one, whichever comes first. Every flush is a whole-screen shake
+// (rule 22), so in steady traffic only the bound fires: once per maxMs.
+// v7.2.6 had the quiet period alone, so a busy day never saved; v7.3.0 rc2
+// timed quietMs from the FIRST store, a flush every 15 min all day long.
+// After routeFlushFailed() only the retry counts, so the passed bound cannot
+// make it a retry per loop pass and new stores cannot push it later.
+bool routeFlushDue(const RouteTable& t, uint32_t nowMs, const RouteFlushTimes& tm);
+void routeMarkFlushed(RouteTable& t);   // clean, no retry; the next store restarts both timers
 
 // After reading n raw records from flash into t.recs: drop records with a
 // field that is not NUL-terminated within its width or that fails validation,
@@ -54,9 +68,10 @@ void routeMarkFlushed(RouteTable& t);
 int  routeLoadSanitize(RouteTable& t, int nRead);
 
 // R2-C8: the flush could not be written (open failed, short write). The table
-// stays dirty and is due again retryMs from now, instead of being marked
-// clean and waiting for an unrelated store to dirty it again.
-void routeFlushFailed(RouteTable& t, uint32_t nowMs, uint32_t flushMs, uint32_t retryMs);
+// stays dirty and is due again RouteFlushTimes::retryMs after nowMs (never
+// later than quietMs would be), instead of being marked clean and waiting for
+// an unrelated store to dirty it again.
+void routeFlushFailed(RouteTable& t, uint32_t nowMs);
 
 // S9: adsbdb's answer held to the cache's alphabets before it is stored or
 // shown: an airport that is not "" or [A-Z0-9]{3,4} becomes "" (unknown), and

@@ -515,6 +515,18 @@ and shows it until a verified fetch can replace it. Any panel without one
 draws its scope on a plain dark ground, and `/metrics` says why. Which provider replaces CARTO,
 and whether that means a key, is still open.
 
+**And the shake came back, from a fix.** Moving the route table into
+`logic/` (C6) changed when it was saved. v7.2.6 wrote it after 15 minutes
+with no new route, so a busy sky deferred the save without limit; the review
+asked for the 15 minutes to run from the first unsaved route instead. That
+cured the deferral but made the timer a clock: every 15 minutes, all day, a
+300–345 ms `rtcache` stall with zero pixels flushed, which the owner saw on
+RC2 as the old whole-screen shake. The release keeps both halves: a save
+after 15 minutes of quiet, or 4 hours after the first unsaved route,
+whichever comes first. In steady traffic that is one stall per 4 hours, and
+a power cut loses at most 4 hours of routes, each fetched again once. A
+failed save still retries every 5 minutes, on its own timer.
+
 **Accepted, or still open.** None of these blocks the release, and each is
 written down so it is a decision rather than a surprise:
 
