@@ -25,13 +25,35 @@ void mapSchedInit(MapSched& s) {
   backoffInit(s.autoBackoff, AR_MAP_RETRY_MS, AR_MAP_BACKOFF_CAP_MS);
 }
 
-void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon, bool legacy) {
+void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon) {
   s.haveImage = true;
-  s.frontLegacy = legacy;
   s.generation++;
   s.appliedRange = km;
   s.appliedLat = lat;
   s.appliedLon = lon;
+}
+
+static void noteMiss(MapSched& s, int km, double lat, double lon) {
+  s.missKnown = true;
+  s.missKm = km;
+  s.missLat = lat;
+  s.missLon = lon;
+}
+
+void mapSchedBootMissed(MapSched& s, int km, double lat, double lon) {
+  noteMiss(s, km, lat, lon);
+}
+
+// Flash load of the wanted range, unless the same load already missed for
+// the same range and place and nothing has been written since (M2/L1).
+static MapLoad loadFront(MapSched& s, const MapEnv& env, MapPort& port) {
+  if (s.missKnown && s.missKm == env.rangeKm && s.missLat == env.homeLat &&
+      s.missLon == env.homeLon)
+    return MAPL_MISS;
+  const MapLoad got = port.cacheLoadFront(env.rangeKm);
+  if (got == MAPL_MISS) noteMiss(s, env.rangeKm, env.homeLat, env.homeLon);
+  else s.missKnown = false;
+  return got;
 }
 
 // Explicit: fetches on the next pass whatever the backoff says. Its outcome
@@ -78,9 +100,8 @@ static bool queueWrite(MapSched& s, MapPort& port, int km, MapBuf src) {
   return true;
 }
 
-static void showFromCache(MapSched& s, const MapEnv& env, MapLoad how) {
+static void showFromCache(MapSched& s, const MapEnv& env) {
   s.haveImage = true;
-  s.frontLegacy = (how == MAPL_LEGACY);
   s.generation++;
   s.appliedRange = env.rangeKm;
   s.appliedLat = env.homeLat;
@@ -91,7 +112,10 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
   noteHome(s, env);
   const MapWrite w = port.cachePump();
   if (w == MAPW_DONE_OK || w == MAPW_DONE_FAIL) s.writeBusy = false;
-  if (w == MAPW_DONE_OK) noteCached(s, s.writeKm);
+  if (w == MAPW_DONE_OK) {
+    noteCached(s, s.writeKm);
+    s.missKnown = false;                   // a file changed: any miss may be stale
+  }
   // C1: flash said no. Every further prefetch would download 15 tiles only for
   // the write to fail again, so stop prefetching for this boot. The shown
   // range still fetches normally; it just is not cached.
@@ -109,7 +133,6 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
     } else {
       port.swapBuffers();
       s.haveImage = true;
-      s.frontLegacy = false;               // verified pixels replace kept ones
       s.generation++;
       s.appliedRange = s.job.rangeKm;
       s.appliedLat = s.job.lat;
@@ -128,21 +151,14 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
     const bool mismatch = !s.haveImage || s.appliedRange != env.rangeKm || !sameHome;
     if (mismatch) {
       s.lastHealMs = nowMs;
-      const MapLoad got = (sameHome && !s.writeBusy) ? port.cacheLoadFront(env.rangeKm)
-                                                     : MAPL_MISS;
+      const MapLoad got = (sameHome && !s.writeBusy) ? loadFront(s, env, port) : MAPL_MISS;
       if (got != MAPL_MISS) {
-        showFromCache(s, env, got);
+        showFromCache(s, env);
       } else if (backoffReady(s.autoBackoff, nowMs)) {
         // C1: v7.2.6 re-armed a fetch here every 15 s however often the last
         // one had failed -- ~40 TLS tasks in 10 min with the CDN down.
         s.refreshWanted = true;
       }
-    } else if (s.frontLegacy && !s.retryArmed && backoffReady(s.autoBackoff, nowMs)) {
-      // R2-C1: the right map is on screen but nothing proves it. A prefetch
-      // never fetches the shown range, so without this the kept file would
-      // be shown for good. Same backoff as every automatic fetch.
-      s.lastHealMs = nowMs;
-      s.refreshWanted = true;
     }
   }
 
@@ -192,25 +208,18 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
   // 2c) Refresh: flash FIRST. A cached range needs no tiles, no TLS and no
   //     Wi-Fi, so the range button changes the map instantly even with the
   //     gate shut.
-  //     R2-C1: except when that file is the kept one already on screen --
-  //     re-reading it would be 768 KB of flash and a full map repaint per
-  //     retry (rule 8) for the same pixels; what is wanted is the network.
-  //     R3-C3: but the KEY check is not part of that skip. It is a compare
-  //     (it wipes only on a real move), and skipping it with the reload left
-  //     /mp/key naming the old home after a sub-kHomeEps move, so the next
-  //     boot wiped every file, the newly verified one included.
+  //     R3-C3: the KEY check runs on every such refresh. It is a compare (it
+  //     wipes only on a real move); skipping it after a sub-kHomeEps move
+  //     left /mp/key naming the old home, so the next boot wiped every file,
+  //     the newly verified one included.
   const bool canLoad = s.refreshWanted && !port.taskInFlight() && !port.taskStitched() &&
                        !s.writeBusy && env.mapEn && env.fsOk;
-  if (canLoad) port.cacheValidateKey();
-  const bool showingKept = s.frontLegacy && s.haveImage && s.appliedRange == env.rangeKm &&
-                           fabs(s.appliedLat - env.homeLat) <= kHomeEps &&
-                           fabs(s.appliedLon - env.homeLon) <= kHomeEps;
-  if (canLoad && !showingKept) {
-    const MapLoad got = port.cacheLoadFront(env.rangeKm);
-    if (got != MAPL_MISS) {
+  if (canLoad) {
+    port.cacheValidateKey();
+    if (loadFront(s, env, port) != MAPL_MISS) {
       s.refreshWanted = false;
       s.retryArmed = false;
-      showFromCache(s, env, got);
+      showFromCache(s, env);
       return;
     }
   }
@@ -243,7 +252,6 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
 }
 
 MapCredit mapSchedCredit(const MapSched& s) {
-  if (!s.haveImage) return MAPCR_NONE;
-  return s.frontLegacy ? MAPCR_LEGACY : MAPCR_PROVIDER;
+  return s.haveImage ? MAPCR_PROVIDER : MAPCR_NONE;
 }
 

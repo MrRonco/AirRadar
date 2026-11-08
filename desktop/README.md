@@ -54,8 +54,7 @@ Mouse is touch. Clicking the range chevrons, the gear and the `?` all work.
 ./airradar-ui --shot out.bmp --screen settings --tab network   # or radar, display, system
 ./airradar-ui --shot out.bmp --screen map          # the base-map layer alone
 ./airradar-ui --shot out.bmp --screen update       # OTA notice; runs --check otanotice first
-./airradar-ui --shot out.bmp --screen credit --scenario 8   # map credit; checks its box
-./airradar-ui --shot out.bmp --legacy-map          # credit a kept CARTO image instead
+./airradar-ui --shot out.bmp --screen credit --scenario 8   # map credit; checks its one-line box
 ./airradar-ui --shot out.bmp --map ground.rgb565   # a real ground instead
 ./airradar-ui --shot out.bmp --open-console        # no Web & API password
 ./airradar-ui --shot out.bmp --firstrun location   # a first-run step (below)
@@ -76,7 +75,7 @@ non-zero on any failed expectation:
 | `feeder` | a stored feeder URL with `user:pass`, on the settings row and the first run's step: never shown, kept when saved unchanged (review S-L4) |
 | `keys` | every settings key is `SET_KEY_W` wide, one line high, and neither dotted nor wrapped; all 26 are found |
 | `refuse` | each text editor refuses a bad value in place, keeps the editor open, and clears a refused password from its field |
-| `tabs` | the four settings tabs: 128 x 52 at x 184/312/440/568; each shows its two cards inside x 24..775, y 84..463, and no other; nothing scrolls; the selected tab marked by its bar and by colour; no row overflows its card's 334 px; nothing below the pages; WEB ACCESS and ABOUT values; a switch flushes at most 312,384 px over at most 8 areas, a re-tap 0 px (rule 8); the tab kept across a close and an editor's return |
+| `tabs` | the four settings tabs: 128 x 52 at x 184/312/440/568; each shows its two cards inside x 24..775, y 84..463, and no other; nothing scrolls; the selected tab marked by its bar and by colour; no row overflows its card's 334 px; nothing below the pages; WEB ACCESS and ABOUT values; ABOUT's whole base-map credit wrapped to two 13 px lines and its ODbL line to one, inside the card; a switch flushes at most 312,384 px over at most 8 areas, a re-tap 0 px (rule 8); the tab kept across a close and an editor's return |
 | `banner` | the open-console banner reads WEB CONSOLE OPEN · SETTINGS › NETWORK and every codepoint is in its font |
 | `otanotice` | the OTA notice: showing it flushes the whole screen, 384,000 px, inside the call, from 1 invalidated area; the card is 384 x 150 at 208,165-591,314, a box worked out from the constants and font line heights; every pixel outside that box is exactly black, also over a toast; the card's padding is C_SURF and the title's and body's rows each hold at least 200 px of ink; showing it again flushes 0 px; hiding it flushes 0 px inside the call and the next refresh restores the previous frame byte for byte |
 | `cloudcredit` | adsb.lol's ODbL credit: hidden on the local feeder, shown on the cloud at the box computed from `config.h` (12,7-179,19), its ink inside it, 3:1 contrast, 20 px clear of the open-console banner; then rule 8 -- ticks with the source held flush 0 px in that box, and each flip repaints it once |

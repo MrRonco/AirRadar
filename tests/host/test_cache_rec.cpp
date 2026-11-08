@@ -38,7 +38,10 @@ TEST(map_trailer_rejects_damage) {
   CHECK(!mapTrailerMatches(ff, 4, 100, 1.0, 2.0));
 }
 
-// ---- R2-C1: an upgrade keeps the maps a v7.2.x device already has ----
+// ---- R2-C1: an upgrade writes nothing to flash at boot ----
+// (v7.3.0 dropped the other half of R2-C1, showing an older recipe's map
+// until the first fetch replaced it: no pre-7.3.0 build is in use, so an
+// older file is simply never drawn. Not drawing it needs no write either.)
 namespace {
 const size_t kPx = 800u * 480u * 2u;     // MAP_BUF_BYTES
 const double kLat = 12.0, kLon = 34.0;   // synthetic, nowhere in particular
@@ -85,41 +88,33 @@ TEST(map_key_format_parse_roundtrip) {
   CHECK(!mapKeyParse(" 1.5,2,r3", &k));
 }
 
-TEST(map_key_legacy_only_from_trailerless_firmware_at_this_home) {
-  CHECK(mapKeyAllowsLegacy("12.000000,34.000000,r3", kLat, kLon));
-  CHECK(mapKeyAllowsLegacy("12.000000,34.000000", kLat, kLon));
-  // Written by v7.3+: every file it wrote has a trailer, so a bare one is junk.
-  CHECK(!mapKeyAllowsLegacy("12.000000,34.000000,r4", kLat, kLon));
-  CHECK(!mapKeyAllowsLegacy("12.100000,34.000000,r3", kLat, kLon));
-  CHECK(!mapKeyAllowsLegacy("garbage", kLat, kLon));
-  CHECK(!mapKeyAllowsLegacy(nullptr, kLat, kLon));
-}
-
-// The reviewer's cheapest failing test: a v7.2.6-shaped file with a matching
-// key is USE_LEGACY. Before R2-C1 the size test rejected it outright.
-TEST(map_cache_classify_keeps_v726_file) {
-  CHECK_EQ(mapCacheClassify(kPx, kPx, nullptr, 4, 100, kLat, kLon, true), MAPC_USE_LEGACY);
-  CHECK_EQ(mapCacheClassify(kPx, kPx, nullptr, 4, 100, kLat, kLon, false), MAPC_REJECT);
+// A v7.2.x file is pixels with no trailer: nothing proves its range or its
+// recipe, so it is never drawn -- whatever key came with it.
+TEST(map_cache_classify_rejects_v726_file) {
+  CHECK_EQ(mapCacheClassify(kPx, kPx, nullptr, AR_MAP_RECIPE, 100, kLat, kLon), MAPC_REJECT);
+  CHECK_EQ(mapCacheClassify(kPx, kPx, nullptr, 4, 100, kLat, kLon), MAPC_REJECT);
 }
 
 TEST(map_cache_classify_trailer_rules) {
   uint8_t t[kMapTrailerBytes];
   mapTrailerEncode(t, 4, 100, kLat, kLon);
-  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 100, kLat, kLon, false), MAPC_USE);
-  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 100, kLat, kLon, true), MAPC_USE);
-  // A trailer for another range or place is never "legacy": it proves the
-  // file is something else. (An OLDER recipe with this range and place is
-  // legacy since recipe 5: map_older_recipe_file_is_kept_until_replaced.)
-  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 50, kLat, kLon, true), MAPC_REJECT);
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 100, kLat, kLon), MAPC_USE);
+  // A trailer for another range or place proves the file is something else.
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 50, kLat, kLon), MAPC_REJECT);
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 100, kLat + 0.1, kLon),
+           MAPC_REJECT);
   // A trailer from a LATER recipe than the code (a downgrade) proves nothing
   // this firmware can vouch for.
-  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 3, 100, kLat, kLon, true), MAPC_REJECT);
-  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, nullptr, 4, 100, kLat, kLon, true),
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 3, 100, kLat, kLon), MAPC_REJECT);
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, nullptr, 4, 100, kLat, kLon),
            MAPC_REJECT);
   // Truncated (a crash mid-write) or oversized: neither shape.
-  CHECK_EQ(mapCacheClassify(kPx - 1, kPx, nullptr, 4, 100, kLat, kLon, true), MAPC_REJECT);
-  CHECK_EQ(mapCacheClassify(kPx + 1, kPx, nullptr, 4, 100, kLat, kLon, true), MAPC_REJECT);
-  CHECK_EQ(mapCacheClassify(0, kPx, nullptr, 4, 100, kLat, kLon, true), MAPC_REJECT);
+  CHECK_EQ(mapCacheClassify(kPx - 1, kPx, nullptr, 4, 100, kLat, kLon), MAPC_REJECT);
+  CHECK_EQ(mapCacheClassify(kPx + 1, kPx, nullptr, 4, 100, kLat, kLon), MAPC_REJECT);
+  CHECK_EQ(mapCacheClassify(0, kPx, nullptr, 4, 100, kLat, kLon), MAPC_REJECT);
+  // Damage anywhere in the trailer.
+  t[9] ^= 1;
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, 4, 100, kLat, kLon), MAPC_REJECT);
 }
 
 // R3-C1: a home pasted with a seventh decimal must match the key mapKeyFormat
@@ -130,9 +125,8 @@ TEST(map_key_seven_decimal_home_matches_its_own_key) {
   char key[48];
   mapKeyFormat(key, sizeof key, 5.9125485, -7.0091745, 3);   // the reviewer's case
   CHECK_EQ(mapKeyBootPlan(key, 5.9125485, -7.0091745), MAPKEY_KEEP);
-  CHECK(mapKeyAllowsLegacy(key, 5.9125485, -7.0091745));
   uint32_t s = 12345u;
-  int rekey = 0, noLegacy = 0;
+  int rekey = 0;
   for (int i = 0; i < 100000; i++) {
     s = s * 1664525u + 1013904223u;
     const double lat = ((int32_t)(s % 1700000000u) - 850000000) / 1e7;   // +-85
@@ -140,10 +134,8 @@ TEST(map_key_seven_decimal_home_matches_its_own_key) {
     const double lon = ((int64_t)(s % 3600000000u) - 1800000000) / 1e7;  // +-180
     mapKeyFormat(key, sizeof key, lat, lon, 3);
     if (mapKeyBootPlan(key, lat, lon) != MAPKEY_KEEP) rekey++;
-    if (!mapKeyAllowsLegacy(key, lat, lon)) noLegacy++;
   }
   CHECK_EQ(rekey, 0);
-  CHECK_EQ(noLegacy, 0);
 }
 
 // ...but the tolerance is the printing's half microdegree and no more: a home
@@ -154,66 +146,53 @@ TEST(map_key_tolerance_is_half_a_microdegree) {
   CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r3", 12.0000006, 34.0), MAPKEY_REKEY);
   CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r3", 12.0, 34.0000010), MAPKEY_REKEY);
   CHECK_EQ(mapKeyBootPlan("12.000000,34.000000,r3", 12.0, 33.9999994), MAPKEY_REKEY);
-  CHECK(!mapKeyAllowsLegacy("12.000000,34.000000,r3", 12.0000006, 34.0));
 }
 
-// ---- v7.3.0: the provider moved (CARTO -> Esri), so the recipe moved ----
+// ---- v7.3.0: the provider moved to Esri, so the recipe moved ----
 
 // Rule 24: the recipe must change with the pixels. A file written under the
-// CARTO recipe (4) must no longer pass as verified, or a device that cached
-// CARTO -- including CARTO's placeholder -- would never fetch the Esri map.
+// previous provider's recipe (4) must no longer pass as verified, or the
+// device would never fetch the Esri map.
 TEST(map_recipe_bumped_for_the_provider_switch) {
   CHECK(AR_MAP_RECIPE > 4);
   uint8_t t[kMapTrailerBytes];
   mapTrailerEncode(t, 4, 100, kLat, kLon);
-  CHECK(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat, kLon,
-                         false) != MAPC_USE);
+  CHECK(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat, kLon) !=
+        MAPC_USE);
   mapTrailerEncode(t, AR_MAP_RECIPE, 100, kLat, kLon);
-  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat, kLon,
-                            false),
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat, kLon),
            MAPC_USE);
 }
 
-// ... but the old file is not junk: its trailer proves the range and the
-// place, only the style is out of date. It is kept on screen exactly like a
-// v7.2.x file (R2-C1) -- shown, never counted as cached, and replaced in
-// place by the first verified fetch -- so an upgrade during a provider
-// outage still shows a map. Only the range and place it proves are honoured.
-TEST(map_older_recipe_file_is_kept_until_replaced) {
+// An older recipe's file is never drawn, even when its trailer is intact and
+// proves this exact range and place: its style is not this firmware's. It is
+// REJECT -- not shown, not deleted -- and the next fetch of that range
+// overwrites it in place. Every recipe from 1 up to the current one.
+TEST(map_older_recipe_file_is_never_used) {
   uint8_t t[kMapTrailerBytes];
-  mapTrailerEncode(t, 4, 100, kLat, kLon);
-  for (bool legacyKey : {false, true})
-    CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat, kLon,
-                              legacyKey),
-             MAPC_USE_LEGACY);
-  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 50, kLat, kLon, true),
-           MAPC_REJECT);
-  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat + 0.1, kLon,
-                            true),
-           MAPC_REJECT);
-  // A damaged old trailer is not "old", it is damaged.
-  t[9] ^= 1;
-  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat, kLon, true),
-           MAPC_REJECT);
-  // No recipe below the first trailer recipe ever wrote a trailer: a trailer
-  // claiming one is forged or corrupt.
-  mapTrailerEncode(t, kMapFirstTrailerRecipe - 1, 100, kLat, kLon);
-  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat, kLon, true),
-           MAPC_REJECT);
+  for (uint32_t r = 1; r < (uint32_t)AR_MAP_RECIPE; r++) {
+    mapTrailerEncode(t, r, 100, kLat, kLon);
+    CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat, kLon),
+             MAPC_REJECT);
+  }
   mapTrailerEncode(t, AR_MAP_RECIPE + 1, 100, kLat, kLon);
-  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat, kLon, true),
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat, kLon),
            MAPC_REJECT);
 }
 
 // Boot writes stay at zero across the bump: every key a released or RC
-// firmware wrote for this home is KEEP, and only the r3-and-older keys
-// license trailer-less files.
+// firmware wrote for this home is KEEP (no wipe, no re-key), and every file
+// those firmwares wrote is REJECT, which the boot load answers by closing the
+// file -- MAPC_REJECT is "not shown, not deleted" (cache_rec.h).
 TEST(map_recipe_bump_writes_nothing_at_boot) {
   char key[48];
+  uint8_t t[kMapTrailerBytes];
   for (uint32_t r : {0u, 3u, 4u, (uint32_t)AR_MAP_RECIPE}) {
     mapKeyFormat(key, sizeof(key), kLat, kLon, r);
     CHECK_EQ(mapKeyBootPlan(key, kLat, kLon), MAPKEY_KEEP);
   }
-  mapKeyFormat(key, sizeof(key), kLat, kLon, AR_MAP_RECIPE);
-  CHECK(!mapKeyAllowsLegacy(key, kLat, kLon));
+  CHECK_EQ(mapCacheClassify(kPx, kPx, nullptr, AR_MAP_RECIPE, 100, kLat, kLon), MAPC_REJECT);
+  mapTrailerEncode(t, 4, 100, kLat, kLon);
+  CHECK_EQ(mapCacheClassify(kPx + kMapTrailerBytes, kPx, t, AR_MAP_RECIPE, 100, kLat, kLon),
+           MAPC_REJECT);
 }

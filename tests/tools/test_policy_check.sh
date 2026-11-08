@@ -47,10 +47,53 @@ mkfixture() {
     echo '#define AR_DEFAULT_FEED "http://adsb.local:8080/data/aircraft.json"'
   } > "$d/firmware/AirRadar/src/config.h"
   echo "fixture" > "$d/README.md"
+  mkdir -p "$d/firmware/AirRadar/src/net"; mkmaptiles "$d/firmware/AirRadar/src/net/maptiles.cpp"
   mkdir -p "$d/firmware/tools"; echo "# fixture" > "$d/firmware/tools/fixture.py"
   git -C "$d" init -q
   git -C "$d" add -A
   git -C "$d" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "fixture"
+}
+# The map cache's load and reject path, shaped like net/maptiles.cpp: the
+# three regions map-reject reads, a comment that names a delete, and the one
+# legitimate remove (a corrupt read of a VERIFIED file), outside the REJECT
+# branch. Each variant injects one flash operation where the rule forbids it.
+mkmaptiles() {  # path [variant]
+  local rej="" has="" cls=""
+  case "${2:-}" in
+    reject-remove) rej='    FFat.remove(path);' ;;
+    reject-rename) rej='    FFat.rename(path, "/mp/old");' ;;
+    reject-wipe)   rej='    cacheWipe("stale");' ;;
+    has-write)     has='  File w = FFat.open(path, FILE_WRITE);' ;;
+    classify-note) cls='  fsFlashNote(millis());' ;;
+  esac
+  {
+    echo 'static MapCacheUse cacheClassify(File& f, int km) {'
+    [ -n "$cls" ] && echo "$cls"
+    echo '  return mapCacheClassify(f.size(), 1, nullptr, 5, km, 0.0, 0.0);'
+    echo '}'
+    echo 'static bool cacheHas(int km) {'
+    echo '  File f = FFat.open(path, FILE_READ);'
+    [ -n "$has" ] && echo "$has"
+    echo '  bool ok = cacheClassify(f, km) == MAPC_USE;'
+    echo '  f.close();'
+    echo '  return ok;'
+    echo '}'
+    echo 'static MapLoad cacheLoad(int km, uint16_t* dst) {'
+    echo '  File f = FFat.open(path, FILE_READ);'
+    echo '  const MapCacheUse use = cacheClassify(f, km);'
+    echo '  if (use == MAPC_REJECT) {'
+    echo '    // Not removed (no FFat.remove here): a delete is a flash write.'
+    [ -n "$rej" ] && echo "$rej"
+    echo '    f.close();'
+    echo '    return MAPL_MISS;'
+    echo '  }'
+    echo '  if (!ok) {'
+    echo '    FFat.remove(path);'
+    echo '    return MAPL_MISS;'
+    echo '  }'
+    echo '  return MAPL_OK;'
+    echo '}'
+  } > "$1"
 }
 commit_all() {  # dir, message
   git -C "$1" add -A
@@ -90,6 +133,34 @@ for SH in $BASHES; do
   AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F" --require-private
   [ $rc -eq 0 ] && grep -q "policy-check: clean" "$T/out" && ok "$tag clean fixture passes" ||
     bad "$tag clean fixture: $(grep FAIL "$T/out" | head -3)"
+
+  # -- map-reject: no flash operation on the map cache's load/reject path ----------
+  # Review M3 (map credit): R2-C1's "an upgrade boot writes nothing" lives in
+  # net/maptiles.cpp, which no host test compiles, so the gate holds it.
+  MT=firmware/AirRadar/src/net/maptiles.cpp
+  for v in reject-remove reject-rename reject-wipe has-write classify-note; do
+    F="$T/mapr-$v-$RANDOM"; mkfixture "$F"
+    mkmaptiles "$F/$MT" "$v"; commit_all "$F" "$v"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    if [ $rc -ne 0 ] && grep -q "FAIL \[map-reject\] $MT:[0-9]*: a flash operation in" "$T/out" &&
+       [ "$(grep -c "FAIL \[map-reject\]" "$T/out")" -eq 1 ]; then
+      ok "$tag map-reject fails on $v"
+    else
+      bad "$tag map-reject on $v (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    fi
+  done
+  F="$T/mapr-gone-$RANDOM"; mkfixture "$F"
+  sed 's/if (use == MAPC_REJECT) {/if (use != MAPC_USE) {/' "$F/$MT" > "$F/x" && mv "$F/x" "$F/$MT"
+  commit_all "$F" "renamed branch"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -ne 0 ] && grep -q "FAIL \[map-reject\] $MT: the REJECT branch of cacheLoad not found" "$T/out" &&
+    ok "$tag map-reject fails when a region it reads is gone" ||
+    bad "$tag map-reject with the REJECT branch renamed (rc $rc): $(grep FAIL "$T/out" | head -2)"
+  F="$T/mapr-none-$RANDOM"; mkfixture "$F"; git -C "$F" rm -q "$MT"; commit_all "$F" "no maptiles"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -ne 0 ] && grep -q "FAIL \[map-reject\] $MT is missing" "$T/out" &&
+    ok "$tag map-reject fails when maptiles.cpp is missing" ||
+    bad "$tag map-reject with no maptiles.cpp (rc $rc)"
 
   # -- L10: an identifier inside a flasher binary must fail the gate ----------------
   F="$T/l10-$RANDOM"; mkfixture "$F"

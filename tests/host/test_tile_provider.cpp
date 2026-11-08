@@ -165,39 +165,107 @@ TEST(tile_provider_is_esri_world_dark_gray_jpeg) {
   CHECK_EQ(AR_MAP_RECIPE, 5);
 }
 
-// The panel credit is drawn in font_micro13, whose ranges are 0x20-0x7E plus
-// a few extras -- no copyright sign. Anything else renders as a tofu box. It
-// is set on lines ('\n'), each of which must fit between the cards: 8 px a
-// character (JetBrains Mono at 13 px), with 20 px clear either side. And the
-// panel and web copies are one text: the panel's with its breaks as spaces
-// and "(c)" as "&copy;" is the web's, so neither can be trimmed alone.
-// Provider-independent: this reads config.h and pins nothing.
+// The base-map credit has three forms (config.h), and each has its own
+// invariant. Provider-independent: these read config.h and pin nothing.
+//
+// SHORT is the panel's, under the scope: ONE line of font_micro13 between the
+// cards. Every codepoint must be in micro13's ranges (0x20-0x7E, 0xB0, 0xB7,
+// 0x2039, 0x203A -- no copyright sign, so "(c)"), or it renders as a tofu box;
+// 8 px a column, 20 px clear of either card. It must name Esri (Esri's
+// minimum on a small map) and OpenStreetMap (OSMF's minimum form).
+//
+// FULL is the layer's whole copyrightText for the About card: 7-bit ASCII, no
+// line breaks of its own (LVGL wraps it to the card), and the same words as
+// the web's HTML: FULL with "(c)" as "&copy;" is HTML, so neither can be
+// trimmed alone.
 namespace {
-std::string panelAsHtml(const char* panel) {
+// One UTF-8 codepoint from *p, advancing it; 0xFFFFFFFF if malformed.
+uint32_t nextCp(const char*& p) {
+  const uint8_t c = (uint8_t)*p++;
+  if (c < 0x80) return c;
+  int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : -1;
+  if (more < 0) return 0xFFFFFFFFu;
+  uint32_t cp = c & (0x3F >> more);
+  for (; more > 0; more--) {
+    const uint8_t k = (uint8_t)*p;
+    if ((k & 0xC0) != 0x80) return 0xFFFFFFFFu;
+    cp = (cp << 6) | (k & 0x3F);
+    p++;
+  }
+  return cp;
+}
+bool inMicro13(uint32_t cp) {
+  return (cp >= 0x20 && cp <= 0x7E) || cp == 0xB0 || cp == 0xB7 || cp == 0x2039 ||
+         cp == 0x203A;
+}
+// Columns of a one-line micro13 text; -1 if any codepoint is not in the font.
+int micro13Cols(const char* s) {
+  int cols = 0;
+  for (const char* p = s; *p;) {
+    if (!inMicro13(nextCp(p))) return -1;
+    cols++;
+  }
+  return cols;
+}
+std::string asHtml(const char* ascii) {
   std::string out;
-  for (const char* p = panel; *p; p++) {
-    if (*p == '\n') out += ' ';
-    else if (!strncmp(p, "(c)", 3)) { out += "&copy;"; p += 2; }
+  for (const char* p = ascii; *p; p++) {
+    if (!strncmp(p, "(c)", 3)) { out += "&copy;"; p += 2; }
     else out += *p;
   }
   return out;
 }
-}  // namespace
-TEST(tile_attribution_is_panel_safe_and_one_text) {
-  const int kAdvancePx = 8, kClearPx = 20;
-  const int gutter = CARD_R_X - (CARD_L_X + CARD_W);            // 620 - 180 = 440
-  const int maxChars = (gutter - 2 * kClearPx) / kAdvancePx;    // 50
-  for (const char* a : {AR_TILE_ATTRIB, AR_TILE_ATTRIB_LEGACY}) {
-    int lines = 1, run = 0;
-    for (const char* p = a; *p; p++) {
-      if (*p == '\n') { lines++; run = 0; continue; }
-      CHECK(*p >= 0x20 && *p <= 0x7E);
-      CHECK(++run <= maxChars);
-    }
-    CHECK(lines <= 2);                       // the gutter below the disc is 28 rows
+// Greedy word wrap at `cols` columns, LVGL's rule for a LONG_WRAP label in a
+// monospaced face: lines it takes, or 0 if one word is wider than a line.
+int wrapLines(const char* s, int cols) {
+  int lines = 1, run = 0;
+  for (const char* p = s; *p;) {
+    while (*p == ' ') p++;
+    const char* w = p;
+    while (*p && *p != ' ') p++;
+    const int len = (int)(p - w);
+    if (len == 0) break;
+    if (len > cols) return 0;
+    if (run == 0) run = len;
+    else if (run + 1 + len <= cols) run += 1 + len;
+    else { lines++; run = len; }
   }
-  CHECK_EQ(panelAsHtml(AR_TILE_ATTRIB), std::string(AR_TILE_ATTRIB_HTML));
+  return lines;
+}
+const int kAdvancePx = 8;     // JetBrains Mono Medium at 13 px, every glyph
+}  // namespace
+
+TEST(tile_attribution_short_is_one_panel_line) {
+  const int kClearPx = 20;
+  const int gutter = CARD_R_X - (CARD_L_X + CARD_W);            // 620 - 180 = 440
+  const int maxCols = (gutter - 2 * kClearPx) / kAdvancePx;     // 50
+  CHECK_EQ(maxCols, 50);
+  CHECK(strchr(AR_TILE_ATTRIB_SHORT, '\n') == nullptr);
+  const int cols = micro13Cols(AR_TILE_ATTRIB_SHORT);
+  CHECK(cols > 0);
+  CHECK(cols <= maxCols);
+  CHECK(strstr(AR_TILE_ATTRIB_SHORT, "Esri") != nullptr);
+  CHECK(strstr(AR_TILE_ATTRIB_SHORT, "OpenStreetMap") != nullptr);
+  // The licence line under the full credit in the About card: one line too.
+  CHECK(strchr(AR_TILE_DATA_LICENCE, '\n') == nullptr);
+  CHECK(micro13Cols(AR_TILE_DATA_LICENCE) > 0);
+  CHECK(strstr(AR_TILE_DATA_LICENCE, "ODbL") != nullptr);
+}
+
+TEST(tile_attribution_full_is_the_web_text_and_wraps_in_about) {
+  for (const char* p = AR_TILE_ATTRIB_FULL; *p; p++) CHECK(*p >= 0x20 && *p <= 0x7E);
+  CHECK_EQ(asHtml(AR_TILE_ATTRIB_FULL), std::string(AR_TILE_ATTRIB_HTML));
   CHECK(strstr(AR_TILE_ATTRIB_HTML, "\n") == nullptr);
+  // The About card gives its children 364 - 2 x 14 pad - 2 x 1 border = 334
+  // px (rule 26): 41 micro13 columns. 78 characters wrap at a word to
+  // "Esri, HERE, Garmin, (c) OpenStreetMap" (37) and "contributors, and
+  // the GIS user community" (40): two lines, 26 px.
+  const int kAboutCols = 334 / kAdvancePx;
+  CHECK_EQ(kAboutCols, 41);
+  CHECK_EQ(wrapLines(AR_TILE_ATTRIB_FULL, kAboutCols), 2);
+  CHECK_EQ(wrapLines("aaaa bbbb", 9), 1);       // the wrap rule itself
+  CHECK_EQ(wrapLines("aaaa bbbb", 8), 2);
+  CHECK_EQ(wrapLines("aaaaaaaaa", 8), 0);
 }
 
 // Pinned to the provider (the swap checklist in config.h names this test):
@@ -205,6 +273,8 @@ TEST(tile_attribution_is_panel_safe_and_one_text) {
 // ?f=json metadata, read 2026-11-07. The credit is that string, whole --
 // "and the GIS user community" included -- not a shortening of it.
 TEST(tile_attribution_is_esris_copyright_text) {
+  // The panel's short form (Esri's and OSMF's minimums, owner's choice).
+  CHECK_EQ(std::string(AR_TILE_ATTRIB_SHORT), std::string("Esri \xC2\xB7 (c) OpenStreetMap"));
   CHECK_EQ(std::string(AR_TILE_ATTRIB_HTML),
            std::string("Esri, HERE, Garmin, &copy; OpenStreetMap contributors, and the GIS "
                        "user community"));

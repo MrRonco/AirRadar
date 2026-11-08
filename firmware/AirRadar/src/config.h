@@ -197,10 +197,11 @@
 // ---- Base-map provider: everything that names one is in this block ----
 // Swapping provider is an edit here and an AR_MAP_RECIPE bump (rule 24);
 // logic/tile_provider documents the pieces. The swap checklist:
-//   1. this block: host, path, format, both credits, tone, no-data luma;
-//   2. AR_MAP_RECIPE + 1, and AR_TILE_ATTRIB_LEGACY becomes the credit for
-//      every older recipe -- if that is now two providers, it needs the
-//      recipe (logic/map_sched MAPCR_LEGACY);
+//   1. this block: host, path, format, the credits (short, full, HTML,
+//      licence), tone, no-data luma;
+//   2. AR_MAP_RECIPE + 1: every older file then fails its trailer, is never
+//      drawn, and is overwritten in place by the next fetch (no wipe, no
+//      boot write -- logic/cache_rec);
 //   3. re-measure AR_TILE_NODATA_LUMA on the new provider's stand-in tile;
 //   4. preview the tone with firmware/tools/tintpreview.py (reads this block);
 //   5. the pinned tests in tests/host/test_tile_provider.cpp:
@@ -209,34 +210,41 @@
 //      tile_attribution_is_esris_copyright_text -- everything else there
 //      reads this block and should pass unchanged;
 //   6. desktop/fakemap.cpp's ground levels (tintpreview --stats);
-//   7. the credit in README.md (three places) and THIRD-PARTY-NOTICES.md. v7.3.0: Esri World Dark Gray
-// Base, keyless, because the keyless CARTO endpoint began serving one
-// "API KEY REQUIRED" tile for every z/x/y (B12). Like CARTO dark_nolabels
-// before it (F1), it is a base with no labels: the scope wants a GROUND,
-// not a map -- the disc already carries glyphs, callsigns and numerals.
-// Esri has announced this layer's retirement for December 2029
-// (docs/ROADMAP.md: a key-based provider).
+//   7. the credit in README.md (three places) and THIRD-PARTY-NOTICES.md.
+// v7.3.0: Esri World Dark Gray Base, keyless (B12: the previous keyless
+// endpoint began serving one "API KEY REQUIRED" tile for every z/x/y). A
+// base with no labels: the scope wants a GROUND, not a map -- the disc
+// already carries glyphs, callsigns and numerals. Esri has announced this
+// layer's retirement for December 2029 (docs/ROADMAP.md: a key-based
+// provider).
 #define AR_TILE_HOST   "server.arcgisonline.com"
 // {z} {x} {y}; Esri's REST order is z/y/x.
 #define AR_TILE_PATH   "/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
 #define AR_TILE_FMT_PNG   0   // validated by logic/png_check, drawn by LovyanGFX
 #define AR_TILE_FMT_JPEG  1   // validated by logic/jpeg_check, decoded by logic/tile_decode
 #define AR_TILE_FORMAT AR_TILE_FMT_JPEG
-// The credit Esri's terms require wherever its tiles are shown: the layer's
-// own copyrightText (its ?f=json metadata), whole. 78 characters is ~624 px
-// on the panel against 440 between the cards, so the panel copy is two
-// lines ('\n'); it is 7-bit ASCII because font_micro13 has no copyright
-// sign, so "(c)". The web console and README use the HTML one. The two must
-// stay one text (tests/host/test_tile_provider).
-#define AR_TILE_ATTRIB \
-  "Esri, HERE, Garmin, (c) OpenStreetMap\ncontributors, and the GIS user community"
+// The credit, in three forms (tests/host/test_tile_provider holds each):
+// SHORT is the panel's, under the scope: one line of font_micro13 (24
+// columns, 192 px, centred between the cards). "(c)" because micro13 has no
+// copyright sign; the separator is U+00B7, which it has. Why this is enough:
+//   - Esri (developers.arcgis.com/documentation/esri-and-data-attribution/
+//     static-maps/): "Esri" on or near the map, unobstructed -- at minimum
+//     the word "Esri" where space is limited; the data sources may be in an
+//     accessible UI or another accessible place such as a credits page.
+//   - OSMF Attribution Guidelines: "(c) OpenStreetMap" is an acceptable
+//     form, in a corner of the map, readable without interaction; the ODbL
+//     must be findable.
+//   Neither sets a size: legibility is what counts (0.9 m, see CLAUDE.md).
+// FULL is the layer's own copyrightText (its ?f=json metadata), whole, in
+// 7-bit ASCII, for Settings > System > About, where it wraps to two lines
+// with AR_TILE_DATA_LICENCE beneath. HTML is the same words for the web
+// console footer and README; FULL with "(c)" as "&copy;" must equal it.
+#define AR_TILE_ATTRIB_SHORT "Esri \xC2\xB7 (c) OpenStreetMap"
+#define AR_TILE_ATTRIB_FULL \
+  "Esri, HERE, Garmin, (c) OpenStreetMap contributors, and the GIS user community"
 #define AR_TILE_ATTRIB_HTML \
   "Esri, HERE, Garmin, &copy; OpenStreetMap contributors, and the GIS user community"
-// The credit for a kept older-recipe image, on screen until the first
-// verified fetch replaces it (logic/map_sched MAPCR_LEGACY). Every recipe
-// below 5 was CARTO dark_all / dark_nolabels; CARTO's terms ask for both
-// names. A future provider swap makes recipe 5's files legacy too -- revisit.
-#define AR_TILE_ATTRIB_LEGACY "(c) OpenStreetMap contributors (c) CARTO"
+#define AR_TILE_DATA_LICENCE "OpenStreetMap data: ODbL"
 // Provider tone remap (logic/tile_provider), applied to each pixel's luma
 // before the tint: L' = clamp(BASE + (PIVOT - L) * NUM / DEN), C integer
 // arithmetic. The identity is 0, 0, -1, 1. For Esri World Dark Gray Base it
@@ -258,8 +266,8 @@
 // The map cache's recipe (rule 24): everything the cached pixels depend on
 // besides the place -- provider, style, tone, tint, lens, bezel, resample.
 // Bump it whenever any of them changes; an older file then fails its own
-// trailer, is still shown until replaced (logic/cache_rec), and is refetched
-// and overwritten in place, with no wipe.
+// trailer, is never drawn (logic/cache_rec MAPC_REJECT), and is refetched
+// and overwritten in place, with no wipe and no write at boot.
 // 1 = dark_all @1.6  2 = nolabels @1.1  3 = +bezel  4 = + per-file trailer
 // 5 = Esri World Dark Gray Base, tone remap (v7.3.0)
 #define AR_MAP_RECIPE 5
@@ -519,6 +527,11 @@
 #define SET_CARD_W      364
 #define SET_VAL_W       178
 #define SET_VAL_LBL_W   156                     // 19 micro13 columns; + 7 gap + 8 px chevron = 171
+// A note under a key, below the rows (ABOUT's base-map credit): air above
+// the key, and between the key and the wrapped text, which itself has no
+// padding so its height is a whole number of 13 px lines.
+#define SET_NOTE_PAD_TOP 10
+#define SET_NOTE_PAD_GAP 4
 // Four tabs on the title's line, between SETTINGS and the close button:
 // 184 + 4 x 128 = 696, 28 px short of the close button at 724.
 #define SET_TAB_X       184

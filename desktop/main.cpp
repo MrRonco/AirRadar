@@ -214,9 +214,6 @@ int main(int argc, char** argv) {
     // because that banner is a warning about one device's configuration, and
     // it does not belong on every published image of the product.
     else if (!strcmp(argv[i], "--open-console")) openConsole = true;
-    // --legacy-map credits the ground as a kept older-recipe file would be
-    // (CARTO's credit, code review C-L1) instead of the configured provider.
-    else if (!strcmp(argv[i], "--legacy-map")) fakeMapSetLegacy(true);
     // --check NAME drives the real screens through a behaviour sequence and
     // exits non-zero on a failed expectation (checks.cpp). Headless.
     else if (!strcmp(argv[i], "--check") && i + 1 < argc) check = argv[++i];

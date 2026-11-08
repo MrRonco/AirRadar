@@ -23,16 +23,13 @@ void mapTrailerEncode(uint8_t out[kMapTrailerBytes], uint32_t recipe, int rangeK
 bool mapTrailerMatches(const uint8_t in[kMapTrailerBytes], uint32_t recipe, int rangeKm,
                        double lat, double lon);
 
-// ---- R2-C1: keep the maps a v7.2.x device already has ----
-// The owner's decision: an upgrade must not wipe a working map, least of all
-// while the tile provider serves a placeholder and no replacement could be
-// fetched. The trailer is now the authority on WHAT a file holds; /mp/key
-// says only WHERE the cache was built, so the recipe no longer takes part in
-// the wipe decision.
-
-// The first recipe whose files end in a trailer. Anything a lower recipe wrote
-// is a "legacy" file: pixels only, nothing to prove which range they show.
-static const uint32_t kMapFirstTrailerRecipe = 4;
+// ---- R2-C1: an upgrade writes nothing to flash at boot ----
+// /mp/key says only WHERE the cache was built; the trailer is the authority
+// on WHAT a file holds. So a recipe change never wipes: each older file is
+// simply not drawn, and the next fetch of its range overwrites it in place.
+// (R2-C1 also kept a v7.2.x or older-recipe map ON SCREEN until replaced; that
+// half went in v7.3.0, with the previous provider's credit, because no
+// pre-7.3.0 build is in use.)
 
 // /mp/key as text: "lat,lon" (before v7.2.4) or "lat,lon,r<recipe>".
 struct MapKey {
@@ -47,20 +44,13 @@ void mapKeyFormat(char* out, size_t cap, double lat, double lon, uint32_t recipe
 enum MapKeyPlan : uint8_t { MAPKEY_KEEP, MAPKEY_REKEY };
 MapKeyPlan mapKeyBootPlan(const char* keyText, double homeLat, double homeLon);
 
-// May a trailer-less file be shown? Only when the key that came with it names
-// this home and was written by firmware that wrote no trailers.
-bool mapKeyAllowsLegacy(const char* keyText, double homeLat, double homeLon);
-
 enum MapCacheUse : uint8_t {
-  MAPC_REJECT,      // not shown, not deleted (a delete is a flash write)
+  MAPC_REJECT,      // not drawn, not deleted (a delete is a flash write):
+                    // absent trailer (v7.2.x), another recipe, range or
+                    // place, damage, or the wrong size
   MAPC_USE,         // trailer proves recipe, range and place
-  MAPC_USE_LEGACY,  // v7.2.x pixels, or a trailer from an OLDER recipe that
-                    // proves this range and place: shown for their own
-                    // range only, and replaced in place by the first
-                    // verified fetch
 };
 // fileSize: the file's size. trailer: its last kMapTrailerBytes, or null when
 // the file is too short to have them. lat must already be mapClampLat()ed.
 MapCacheUse mapCacheClassify(size_t fileSize, size_t pixelBytes, const uint8_t* trailer,
-                             uint32_t recipe, int rangeKm, double lat, double lon,
-                             bool legacyAllowed);
+                             uint32_t recipe, int rangeKm, double lat, double lon);

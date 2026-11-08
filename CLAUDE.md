@@ -364,14 +364,14 @@ reviews.
    the same pass as the pixels, so they cost no extra write (rule 22). A file
    that fails its check is **ignored, not deleted**: a delete is a flash write,
    and the refetch overwrites it in place anyway. `/rt/tbl` is re-validated
-   record by record at load instead. A v7.2.x map has no trailer; while
-   `/mp/key` still names the same home and a pre-trailer recipe, it is **kept
-   and shown** for its own range until a verified fetch overwrites it
-   (`mapCacheClassify`, R2-C1). A file whose intact trailer names an OLDER
-   recipe but this range and place is treated the same way, so a recipe bump
-   (rule 24) refetches without ever blanking the map. Rc1 wiped them instead, which on a placeholder
-   provider left the panel with no map at all, and the wipe added no safety the
-   trailer did not already give.
+   record by record at load instead. A v7.2.x map (no trailer) and a file
+   whose trailer names an OLDER recipe are **not shown and not deleted**
+   (`mapCacheClassify` returns `MAPC_REJECT`; v7.3.0 dropped the earlier
+   "kept and shown until replaced" path): the boot load closes the file
+   unread, so an upgrade boot writes nothing to flash (R2-C1), and the next
+   fetch of that range overwrites it in place. Rc1 wiped them at boot
+   instead -- four FAT updates and a re-key for no safety the trailer did not
+   already give.
 38. **(v7.3) Format the cache partition only when it is erased, and decide
    before the first mount.** `FFat.begin(true)` formats on `FR_NO_FILESYSTEM` or
    `FR_INT_ERR`, and a virgin partition, a damaged boot sector and a transient
@@ -547,9 +547,11 @@ README lists the sources; these are the details that matter in the code.
   (`logic/tile_decode.cpp`). Do not swap it for LovyanGFX's own copy or the
   ROM one: neither can be patched. A PNG passes `logic/png_check.cpp` before
   LovyanGFX decodes it (its stride arithmetic wraps on a crafted IHDR). The
-  mosaic passes the stand-in test (rule 35). The panel credits whoever made
-  the image on screen: Esri's whole copyright text on two lines, or CARTO's
-  for a kept pre-7.3.0 file (`logic/map_sched` `mapSchedCredit`).
+  mosaic passes the stand-in test (rule 35). The scope credits it on one
+  line, "Esri · (c) OpenStreetMap" (`AR_TILE_ATTRIB_SHORT`), whenever a map is
+  drawn (`logic/map_sched` `mapSchedCredit`); the layer's whole copyright
+  text is in Settings › System › About (`AR_TILE_ATTRIB_FULL`) and the web
+  console footer (`AR_TILE_ATTRIB_HTML`).
   Zoom is chosen as before; zoom+1 is a roadmap item. Every automatic fetch
   shares one backoff, 30 s doubling to 1 h (`logic/map_sched.cpp`); only a range
   or location change by the user bypasses it.

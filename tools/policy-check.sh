@@ -31,6 +31,11 @@
 #   demo-home       the harness or tintpreview.py moved off desktop/demo_home.h,
 #                   or a firmware default stopped being neutral
 #   internal-docs   a file that .gitignore keeps private is tracked anyway
+#   map-reject      a flash operation (remove, rename, write open, wipe, key
+#                   write, queued write, flash note) on the map cache's load
+#                   and reject path in net/maptiles.cpp: the REJECT branch of
+#                   cacheLoad(), cacheHas() and cacheClassify(); or one of
+#                   those regions, or the file, gone
 #
 # The private identifier list
 # ---------------------------
@@ -362,6 +367,48 @@ grep -qE '^#define AR_DEFAULT_LON +0\.0' "$CFG" || fail demo-home "$CFG: AR_DEFA
 grep -qE '^#define AR_DEFAULT_TZ +"UTC0"' "$CFG" || fail demo-home "$CFG: AR_DEFAULT_TZ is not UTC0"
 grep -qE '^#define AR_DEFAULT_FEED +"http://adsb\.local[:/]' "$CFG" || fail demo-home "$CFG: AR_DEFAULT_FEED is not adsb.local"
 
+
+# ---- map-reject ----------------------------------------------------------------------------
+# R2-C1: an upgrade boot writes NOTHING to flash (rule 22), and a rejected map
+# file is not shown and not deleted -- the next fetch overwrites it. That path
+# is net/maptiles.cpp, which calls FFat directly and which no host test
+# compiles, so the property is held here (map credit review M3). Each region is
+# read from its first line to the brace that closes it, comments stripped; a
+# region that cannot be found fails, so a rename cannot switch the rule off.
+# The one remove cacheLoad() may make is for a VERIFIED file whose pixel read
+# failed, which is outside the REJECT branch.
+MT=firmware/AirRadar/src/net/maptiles.cpp
+MAP_FLASH_OP='FFat\.(remove|rename|rmdir|mkdir|format)|FILE_(WRITE|APPEND)|cacheWipe|cacheWriteKey|cacheQueueWrite|fsFlashNote|\.write\('
+region() {  # file, ERE of the region's first line -> "line<TAB>code" per line
+  # The ERE goes through the environment: awk -v would treat its backslashes
+  # as string escapes first.
+  REGION_RE=$2 awk '
+    !on && $0 ~ ENVIRON["REGION_RE"] { on = 1 }
+    on {
+      line = $0; sub(/\/\/.*/, "", line)
+      printf "%d\t%s\n", NR, line
+      o = gsub(/\{/, "{", line); c = gsub(/\}/, "}", line); depth += o - c
+      if (o > 0) seen = 1
+      if (seen && depth <= 0) exit
+    }' "$1"
+}
+if [ ! -f "$MT" ]; then
+  fail map-reject "$MT is missing"
+else
+  for spec in 'the REJECT branch of cacheLoad|if \(use == MAPC_REJECT\) \{' \
+              'cacheHas|^static bool cacheHas\(' \
+              'cacheClassify|^static MapCacheUse cacheClassify\('; do
+    what=${spec%%|*}; re=${spec#*|}
+    region "$MT" "$re" > "$TMPD/region"
+    if [ ! -s "$TMPD/region" ]; then
+      fail map-reject "$MT: $what not found (the rule cannot see it)"
+      continue
+    fi
+    while IFS= read -r ln; do
+      [ -n "$ln" ] && fail map-reject "$MT:$ln: a flash operation in $what"
+    done < <(grep -E "$MAP_FLASH_OP" "$TMPD/region" | cut -f1)
+  done
+fi
 
 # ---- internal-docs -----------------------------------------------------------------------
 for p in UI_UX_REVIEW.md docs/mockups docs/V6_PLAN.md docs/V6_1_PLAN.md .playwright-mcp; do

@@ -182,7 +182,4 @@ bool fakeMapLoadRaw(const char* path) {
 uint16_t*           fakeMapBuf()   { return s_buf; }
 const lv_img_dsc_t* fakeMapImage() { return s_buf ? &s_dsc : nullptr; }
 
-static bool s_legacy = false;
-void fakeMapSetLegacy(bool legacy) { s_legacy = legacy; }
-MapCredit fakeMapCredit() { return s_legacy ? MAPCR_LEGACY : MAPCR_PROVIDER; }
 uint32_t            fakeMapGen()   { return s_gen; }
