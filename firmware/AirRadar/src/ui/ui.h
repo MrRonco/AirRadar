@@ -111,9 +111,13 @@ bool uiLocationSet();                // firstRunLocationSet(home)
 // dot states) rather than what it already labels. Built hidden at boot.
 // ---- ui_notice.cpp ----
 // A one-time "updating firmware" card for POST /update, which holds loop() for
-// up to AR_WEB_UPLOAD_TOTAL_MS with the panel frozen on its last frame. Built
-// hidden by uiInit. uiUpdateNotice(true) shows it and flushes it before
-// returning, ONCE; it is never refreshed during the upload (rules 22 and 23).
+// up to AR_WEB_UPLOAD_TOTAL_MS with the panel frozen. Built hidden by uiInit.
+// uiUpdateNotice(true) blacks out the whole screen around the card and
+// flushes it before returning, ONCE (a full 800x480 refresh, before the
+// upload reads); it is never refreshed during the upload (rules 22 and 23).
+// The black field is there because the flash writes starve the panel DMA and
+// the panel then shows framebuffer pixels from the wrong place -- photographed
+// as the whole dashboard sliding sideways in copies; black lands on black.
 // false hides it and leaves the repaint to the next tick. Change-cached.
 void uiNoticeBuild();
 void uiUpdateNotice(bool on);

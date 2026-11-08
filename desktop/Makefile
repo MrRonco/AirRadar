@@ -46,7 +46,7 @@ FW_CXX = $(SRC)/ui/ui_nav.cpp $(SRC)/ui/ui_cards.cpp $(SRC)/ui/ui_scope.cpp \
 FW_C   = $(wildcard $(SRC)/assets/*.c)
 LV_C   = $(shell find $(LVGL)/src -name '*.c')
 OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp checks.cpp check_util.cpp check_settings.cpp \
-         check_credit.cpp check_keys.cpp check_cloud_credit.cpp ink.cpp
+         check_credit.cpp check_keys.cpp check_cloud_credit.cpp check_ota_notice.cpp ink.cpp
 
 OBJ = $(patsubst %,$(BUILD)/%.o,$(notdir $(OWN)) $(notdir $(FW_CXX)) $(notdir $(FW_C))) \
       $(patsubst $(LVGL)/%,$(BUILD)/lv/%.o,$(LV_C))
@@ -85,7 +85,7 @@ shots: $(BIN)
 
 # Behaviour checks that drive the real screens through the real handlers
 # (checks.cpp). Each exits non-zero on a failed expectation.
-CHECKS = wifi coords firstrun feeder keys refuse cloudcredit tabs banner
+CHECKS = wifi coords firstrun feeder keys refuse cloudcredit tabs banner otanotice
 checks: $(BIN)
 	@for c in $(CHECKS); do ./$(BIN) --check $$c || exit 1; done
 
