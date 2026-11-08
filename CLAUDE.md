@@ -586,8 +586,11 @@ README lists the sources; these are the details that matter in the code.
   `AR_ROUTE_FLUSH_RETRY_MS` after the failure, doubling while it keeps
   failing, up to 4 h; no other timer moves the retry. The panel's Reboot and
   every web restart call `enrichRouteCacheFlushNow()` first; OTA does so
-  only after `Update.end()` has committed, never during the upload. A record that today's
-  validation would not write is dropped at load and fetched again.
+  only after `Update.end()` has committed, never during the upload. A
+  record that today's validation would not write is dropped at load and
+  fetched again. `/rt/tbl` is raw `RouteRec`s with no header, so **if
+  `RouteRec` ever changes layout, change the cache path or add a key**
+  (rule 24): an old file would otherwise load as valid-looking records.
 - **Cache partition** — mounted once per boot by `net/fscache.cpp` for all three
   caches; formatted only when the raw partition is erased (rule 38).
 - **TLS discipline (non-negotiable):** one secure connection at a time via

@@ -14,7 +14,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// The /rt/tbl record. Layout is the on-flash format: do not reorder.
+// The /rt/tbl record. Layout is the on-flash format: do not reorder. The file
+// has no header, so a layout change must also change the path or add a key
+// (rule 24), or an old table loads as valid-looking records.
 struct RouteRec { char cs[10]; char org[5]; char dst[5]; char air[28]; };
 static_assert(sizeof(RouteRec) == 48, "/rt/tbl record layout");
 
