@@ -135,7 +135,14 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
   if (n > lim.headMax) n = lim.headMax;
   // More queued than the peek returned: the peek has hit a segment boundary
   // (lwIP peeks one segment), so waiting cannot reveal more of the head.
-  const bool truncated = avail > n;
+  // n > 0 is the fix for the v7.3.0 414: an EMPTY peek is never evidence of
+  // truncation, because a request that lands between the peek and the count
+  // (lwIP fills the socket from the other core) reads as "nothing peeked,
+  // ~150 counted" -- what the panel answered 414 to a 150-byte GET
+  // /api/state, 1 time in 400. With nothing peeked there is nothing to judge,
+  // so it waits, under the same deadline, whichever order the caller used.
+  // Counting before the peek (web_gate.cpp) is defence in depth on top.
+  const bool truncated = n > 0 && avail > n;
 
   // 1. The request line.
   const size_t lineLim = n < lim.lineMax ? n : lim.lineMax;
@@ -237,6 +244,12 @@ ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
   if (r.contentLength > lim.bodyMax) return verdict(RG_REJECT, 413);
   if (avail >= headLen + r.contentLength) return r;
   return late ? verdict(RG_REJECT, 408) : verdict(RG_WAIT, 0);
+}
+
+size_t reqGateAvail(bool countOk, long count, size_t peeked) {
+  if (!countOk || count < 0) return peeked;
+  const size_t c = (size_t)count;
+  return c < peeked ? peeked : c;
 }
 
 static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
