@@ -32,6 +32,7 @@ struct FakePort : MapPort {
   // a write of that range overwrites one in place.
   std::set<int> staleFiles;
   int staleOpens = 0;               // loads that found one and refused it
+  int loadCalls = 0;                // every cacheLoadFront, hit or miss
   // model
   bool inFlight = false, stitched = false, failed = false;
   uint32_t doneAt = 0;
@@ -70,6 +71,7 @@ struct FakePort : MapPort {
   bool tlsGateOpen() override { return gateOpen && !inFlight; }
   bool cacheHas(int km) override { cacheHasCalls++; return files.count(km) != 0; }
   MapLoad cacheLoadFront(int km) override {
+    loadCalls++;
     if (!files.count(km)) {
       staleOpens += staleFiles.count(km) != 0;
       return MAPL_MISS;
@@ -392,9 +394,13 @@ TEST(map_upgrade_old_files_not_drawn_then_replaced_in_place) {
   mapSchedInit(s);
   p.staleFiles = {50, 100, 150, 250};
   CHECK_EQ((int)p.cacheLoadFront(100), (int)MAPL_MISS);   // what mapBegin() sees
+  mapSchedBootMissed(s, 100, e.homeLat, e.homeLon);       // ...and tells the scheduler
   run(s, p, e, 30 * 60000, 50);
   CHECK(p.spawns >= 1);
-  CHECK(p.staleOpens >= 1);
+  // Review M2/L1: that one boot open is the only one. Nothing a failed fetch
+  // does can change what the file holds, so it is never reopened.
+  CHECK_EQ(p.staleOpens, 1);
+  CHECK_EQ(p.loadCalls, 1);
   CHECK_EQ(p.loads, 0);
   CHECK(p.writes.empty());
   CHECK_EQ(p.wipes, 0);
@@ -412,6 +418,7 @@ TEST(map_upgrade_old_files_not_drawn_then_replaced_in_place) {
   CHECK(s.haveImage);
   CHECK_EQ(displayFetches(p, 100), 1);
   CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_PROVIDER);
+  CHECK_EQ(p.staleOpens, 1);                     // fetches replace, never reload
 }
 
 // A range change onto an old file, offline: the old file is not drawn. The
@@ -429,8 +436,12 @@ TEST(map_range_change_onto_old_file_fetches_instead) {
   CHECK_EQ(p.frontKm, 100);
   CHECK_EQ(s.appliedRange, 100);
   CHECK_EQ(p.loads, 0);
-  CHECK(p.staleOpens >= 1);
+  // Review M2: 200 passes with the refresh pending and no Wi-Fi to fetch on.
+  // The old file is opened ONCE; reopening it could not change the answer.
+  CHECK_EQ(p.staleOpens, 1);
+  CHECK_EQ(p.loadCalls, 1);
   CHECK_EQ(p.spawns, 0);
+  // Wi-Fi coming up is a cue to fetch, not to reload.
   e.wifiUp = true;
   p.cdnUp = true;
   run(s, p, e, 5 * 60000);
@@ -438,6 +449,73 @@ TEST(map_range_change_onto_old_file_fetches_instead) {
   CHECK(p.staleFiles.empty());
   CHECK(p.files.count(50) == 1);
   CHECK_EQ(p.frontKm, 50);
+  CHECK_EQ(p.staleOpens, 1);
+  CHECK_EQ(p.loadCalls, 1);
+}
+
+// Review L1: a self-heal that misses on flash must not load the same file a
+// second time in the same pass when it hands over to the refresh. One open
+// per answer, however the pass reaches it. (Heal loads only for the place on
+// screen, so the map at 100 is shown and the range has moved to 50 unasked.)
+TEST(map_heal_miss_loads_once_not_twice) {
+  MapSched s;
+  FakePort p;
+  MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  p.staleFiles = {50};
+  e.rangeKm = 50;
+  run(s, p, e, AR_MAP_HEAL_MS + 100);            // the first heal pass, and a few more
+  CHECK_EQ(p.staleOpens, 1);
+  CHECK_EQ(p.loadCalls, 1);
+  CHECK_EQ(p.spawns, 1);                         // it went to the network instead
+}
+
+// The remembered miss is forgotten when anything that could change the answer
+// does: another range, another place, or a write landing. Here range 50 is
+// old on flash, then fetched and written while online; offline again, a
+// return to 50 must load the NEW file from flash, not skip it as a known miss.
+TEST(map_known_miss_forgotten_on_range_place_or_write) {
+  MapSched s;
+  FakePort p;
+  MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  p.staleFiles = {50, 150};
+  e.wifiUp = false;
+  e.rangeKm = 50;
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 1000);
+  CHECK_EQ(p.staleOpens, 1);
+  e.rangeKm = 150;                               // another range: asked again
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 2000);
+  CHECK_EQ(p.staleOpens, 2);
+  e.rangeKm = 50;                                // and back: asked again
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 3000);
+  CHECK_EQ(p.staleOpens, 3);
+  e.homeLat += 0.001;                            // another place: asked again
+  p.homeLat = e.homeLat;
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 4000);
+  CHECK_EQ(p.loadCalls, 4);                      // (the move wiped flash: a plain miss)
+  p.staleFiles = {50, 150};                      // the new home's flash, as before
+  p.files = {100};
+  e.wifiUp = true;                               // online: 50 is fetched and written
+  p.cdnUp = true;
+  run(s, p, e, 5 * 60000);
+  CHECK(p.files.count(50) == 1);
+  CHECK_EQ(p.frontKm, 50);
+  const int spawnsOnline = p.spawns;
+  e.wifiUp = false;                              // offline: 100, then back to 50
+  e.rangeKm = 100;
+  mapSchedRequestRefresh(s);
+  run(s, p, e, p.now + 1000);
+  CHECK_EQ(p.frontKm, 100);
+  e.rangeKm = 50;
+  mapSchedRequestRefresh(s);
+  run(s, p, e, p.now + 1000);
+  CHECK_EQ(p.frontKm, 50);                       // from flash, the written file
+  CHECK_EQ(p.spawns, spawnsOnline);
 }
 
 // R3-C3: a refresh after a home move smaller than kHomeEps must still run the
