@@ -483,8 +483,9 @@ redrawn during the upload, because every flash write takes the memory bus away f
 the display (a redraw then would only make the screen shake). The rest of the screen
 is black for the same reason: while the bus is taken, the display can show pixels
 from the wrong place, and over the dashboard that looked like the whole screen
-sliding sideways in copies. Over black, a misplaced pixel is still black. A refused upload takes the card
-down again and the panel carries on; a good one leaves it up until the restart.
+sliding sideways in copies. Over black, a misplaced pixel is still black. A refused
+upload takes the card down again and the panel carries on; a good one leaves it up
+until the restart.
 
 A good upload answers *OK, rebooting*, and the panel restarts on the new version. That
 version is **on probation** until it has proved it runs: the display has come up, the

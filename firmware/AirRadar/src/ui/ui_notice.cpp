@@ -23,8 +23,9 @@
 // and only the card can still visibly jitter.
 //
 // That makes showing it one synchronous lv_refr_now() of the WHOLE screen,
-// 800 x 480 = 384,000 px (about the ~230 ms rule 20 measured for a full
-// flush), once, before the first byte of the image is read -- flush_cb
+// 800 x 480 = 384,000 px (the flush alone is the ~230 ms rule 20 measured;
+// the render under it adds to that, and Serial prints the total), once,
+// before the first byte of the image is read -- flush_cb
 // returns only after pushImage, so the pixels are in the framebuffer when
 // uiUpdateNotice(true) returns. That cost is intended: it is paid before the
 // flash is touched, never during. Hiding it (a refused or failed upload) only
@@ -111,5 +112,11 @@ void uiUpdateNotice(bool on) {
   // anyway, so it costs nothing extra here.
   lv_obj_move_foreground(s_field);
   lv_obj_update_layout(s_field);        // size it before the one refresh
+  // Timed because the cost is more than rule 20's ~230 ms flush: LVGL also
+  // renders the whole active screen under the field (lv_refr_get_top_obj
+  // searches only the active screen). Rule 21: measure it. HIL item 24
+  // records the figure. Loop context, like the call itself.
+  const uint32_t t0 = millis();
   lv_refr_now(nullptr);                 // the whole screen, once, before the upload reads
+  Serial.printf("[ui] update notice drawn in %lu ms\n", (unsigned long)(millis() - t0));
 }
