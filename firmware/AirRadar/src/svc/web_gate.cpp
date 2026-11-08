@@ -73,28 +73,29 @@ bool GatedWebServer::inspect(Slot& s) {
   }
   const int fd = s.c.fd();
   if (fd < 0) { drop(s); return false; }
-  // FIONREAD FIRST, then the peek -- the order is the fix, not style. lwIP's
-  // tcpip thread fills this socket on core 0 while loop() runs here on core
-  // 1, so a segment can land between the two calls. Counted after the peek,
-  // that segment made "queued > peeked", which req_gate reads as a head cut
-  // at a segment boundary: an empty peek (EAGAIN) beside a fresh 150-byte
-  // GET was refused 414, 1 time in 400 on the panel (race414.py, outside the
-  // repo). Counted before, every byte in avail is already in the receive
-  // mailbox (lwIP posts a segment, THEN counts it), so the peek returns the
-  // first of them; a later arrival can only make n larger than avail, never
-  // the reverse, and avail > n stays proof of a genuinely split head.
-  int avail = 0;
-  if (lwip_ioctl(fd, FIONREAD, &avail) < 0 || avail < 0) avail = 0;
+  // Count, then peek. The fix for the v7.3.0 414 is in reqGateInspect (an
+  // empty peek is never judged truncated); this order is defence in depth.
+  // lwIP's tcpip thread fills the socket on core 0 while loop() runs here on
+  // core 1, so a segment can land between the two calls. Counted after the
+  // peek, that segment looks like bytes queued behind the peeked one; counted
+  // before, a late arrival can only make n exceed the count, so avail > n
+  // keeps meaning a head genuinely split across segments. (That a counted
+  // byte is always peekable -- lwIP queues a segment, then counts it -- is
+  // read from lwIP's source, not verified against the liblwip.a the core
+  // ships; nothing here depends on it.)
+  int counted = 0;
+  const bool countOk = lwip_ioctl(fd, FIONREAD, &counted) == 0;
   int n = lwip_recv(fd, _peek, AR_WEB_HEAD_MAX, MSG_PEEK | MSG_DONTWAIT);
   if (n == 0) { drop(s); return false; }      // closed before sending a request
   if (n < 0) {
     if (errno != EAGAIN && errno != EWOULDBLOCK) { drop(s); return false; }
     n = 0;
   }
-  // Arrived after the count (or FIONREAD failed): the peek is the better
-  // lower bound. Never the reverse -- avail is not lowered to n.
-  if (avail < n) avail = n;
-  ReqGateResult r = reqGateInspect(_peek, (size_t)n, (size_t)avail,
+  // avail is the count, only ever raised to n. A failed FIONREAD leaves
+  // avail == n, so that pass cannot detect a split head; the next one counts
+  // again (and the deadline bounds it either way).
+  const size_t avail = reqGateAvail(countOk, counted, (size_t)n);
+  ReqGateResult r = reqGateInspect(_peek, (size_t)n, avail,
                                    millis() - s.t0, kLimits);
   if (r.verdict == RG_WAIT) return false;
   if (r.verdict == RG_PASS && r.upload) {

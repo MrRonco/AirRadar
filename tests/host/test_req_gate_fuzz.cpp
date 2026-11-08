@@ -55,6 +55,30 @@ bool coreReadsMultipart(const std::string& h) {
   }
   return isForm;
 }
+// The gate's answer at other FIONREAD counts, against its answer at
+// avail == n (r). An empty peek always waits, whatever the count (the
+// peek/FIONREAD race fix). A count of 0 -- below n, which web_gate's clamp
+// never passes, so the harshest reading -- can only hold a body back: the
+// same refusal, or WAIT where r passed. A count above n can only complete a
+// body or expose a split head: the same refusal, the same pass, or, where r
+// waited, a pass or a 414/431.
+bool countAgrees(const char* b, size_t n, const ReqGateResult& r, std::mt19937_64& cnt) {
+  const size_t over = n + 1 + (size_t)(cnt() % 3000);
+  if (reqGateInspect(b, 0, over, 0, kL).verdict != RG_WAIT) return false;
+  if (reqGateInspect(b, 0, 0, 0, kL).verdict != RG_WAIT) return false;
+  const ReqGateResult z = reqGateInspect(b, n, 0, 0, kL);
+  if (r.verdict == RG_REJECT) {
+    if (z.verdict != RG_REJECT || z.status != r.status) return false;
+  } else if (z.verdict == RG_REJECT || (z.verdict == RG_PASS && r.verdict != RG_PASS)) {
+    return false;
+  }
+  if (!n) return true;
+  const ReqGateResult o = reqGateInspect(b, n, over, 0, kL);
+  if (r.verdict == RG_REJECT) return o.verdict == RG_REJECT && o.status == r.status;
+  if (r.verdict == RG_PASS) return o.verdict == RG_PASS;
+  return o.verdict == RG_WAIT || o.verdict == RG_PASS ||
+         (o.verdict == RG_REJECT && (o.status == 414 || o.status == 431));
+}
 }  // namespace
 
 TEST(r4_gate_never_passes_what_the_core_reads_as_multipart) {
@@ -71,6 +95,10 @@ TEST(r4_gate_never_passes_what_the_core_reads_as_multipart) {
   std::mt19937_64 rng(4);
   auto rnd = [&](uint64_t n) { return n ? rng() % n : 0; };
   long passed = 0, bodyPasses = 0, coreMultipart = 0;
+  // The count is varied off its own generator, so the head stream above is
+  // the one this fuzz has always drawn.
+  std::mt19937_64 cnt(34);
+  long countCells = 0, countBad = 0;
   for (long it = 0; it < 400000; it++) {
     std::string h = seeds[rnd(4)];
     for (size_t j = 0, k = rnd(6); j < k && !h.empty(); j++) {
@@ -88,6 +116,10 @@ TEST(r4_gate_never_passes_what_the_core_reads_as_multipart) {
     char* b = (char*)malloc(n ? n : 1);                  // heap-exact, for ASan
     memcpy(b, h.data(), n);
     const ReqGateResult r = reqGateInspect(b, n, n, 0, kL);
+    if (it % 4 == 0) {
+      countCells++;
+      if (!countAgrees(b, n, r, cnt)) countBad++;
+    }
     free(b);
     if (r.verdict != RG_PASS) continue;
     passed++;
@@ -99,4 +131,6 @@ TEST(r4_gate_never_passes_what_the_core_reads_as_multipart) {
   CHECK(passed > 1000);                                   // the fuzz reaches the parser at all
   CHECK(bodyPasses > 1000);
   CHECK_EQ(coreMultipart, 0L);
+  CHECK(countCells > 90000);
+  CHECK_EQ(countBad, 0L);
 }

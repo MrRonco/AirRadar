@@ -59,14 +59,27 @@ struct ReqGateResult {
 // libraries send it in one write; a head split across segments is refused
 // with 431 rather than waited on.
 //
-// avail MUST be sampled before the peek. lwIP fills the socket from core 0
-// while loop() peeks on core 1; sampled after, a segment landing between the
-// two calls reads as "more queued than peeked" -- a split head -- and a short
-// request was refused 414 (1 in 400 on the panel). Sampled before, an
-// arrival can only make n exceed avail, and the caller clamps avail up to n.
 // An empty peek (n == 0) is never judged truncated, whatever avail says.
+// That rule is the fix for the v7.3.0 414: lwIP fills the socket from core 0
+// while loop() peeks on core 1, so a request can land between the peek and
+// the count, and "nothing peeked, ~150 counted" read as a split head (1 in
+// 400 on the panel). An empty peek has nothing to judge, so it waits, under
+// the same deadline, in either call order.
+//
+// avail should still be counted BEFORE the peek (defence in depth): then a
+// later arrival can only raise n above avail, and avail > n keeps meaning
+// "bytes queued behind the peeked segment" rather than "bytes that arrived
+// in between". Pass the count through reqGateAvail().
 ReqGateResult reqGateInspect(const char* peek, size_t n, size_t avail,
                              uint32_t elapsedMs, const ReqGateLimits& lim);
+
+// avail for reqGateInspect from a FIONREAD taken before the peek: the count,
+// raised to the peek's n when it is smaller (bytes that landed after the
+// count), negative, or unusable (countOk false: the ioctl failed). Never
+// lowered. A failed count therefore yields n, which turns split-head
+// detection off for that pass: a split head waits (408 at the deadline)
+// instead of 431 at once, and the next pass counts again.
+size_t reqGateAvail(bool countOk, long count, size_t peeked);
 
 // "Basic <base64(user:pass)>" against the expected credentials, scheme
 // case-insensitive, compared in constant time over the encoded form.
