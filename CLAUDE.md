@@ -464,9 +464,15 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
   on dead reckoning; >60 s → dropped.
 - **Selection is by ICAO hex** (`g_selHex`), so it survives refreshes and clears
   only when the track drops. `tracksRebuildOrder()` maintains the distance-sorted
-  index. The selected target's callsign is placed first by the declutter
-  pass, so it wins label overlaps. It does not draw last: z-order is fixed at
-  build (rule 19).
+  index. The selected target is a must-have in the declutter pass, along
+  with watchlist and emergency targets. Pass 0 places the must-haves in
+  distance order, up to `LABEL_MAX` (8), before any other callsign, so a
+  placed one claims its side before ordinary labels are tested. With more
+  than 8 must-haves, the selected one can be left unplaced. Its glyph, ring
+  and callsign are still drawn (`blipSetLabel` always shows a selected
+  label), but on the right side with no edge or numeral test, so the
+  callsign can be cut at the disc edge. It does not draw last: z-order is
+  fixed at build (rule 19).
 - **First run** (`ui/ui_firstrun.cpp`; every decision in `logic/first_run`).
   Wi-Fi → location → optional Web & API password → optional feeder URL → main,
   reusing the settings screens' own editors. `firstRunStart()` picks the step
