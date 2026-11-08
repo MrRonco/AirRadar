@@ -6,6 +6,7 @@
 #include "minitest.h"
 #include "logic/req_gate.h"
 #include <ctype.h>
+#include <stdio.h>
 #include <random>
 #include <stdlib.h>
 #include <string.h>
@@ -62,22 +63,55 @@ bool coreReadsMultipart(const std::string& h) {
 // same refusal, or WAIT where r passed. A count above n can only complete a
 // body or expose a split head: the same refusal, the same pass, or, where r
 // waited, a pass or a 414/431.
-bool countAgrees(const char* b, size_t n, const ReqGateResult& r, std::mt19937_64& cnt) {
+// A failed count cell, for the report: the peek length and count it ran at,
+// what it answered, and what the avail == n reading answered.
+struct CountMiss {
+  const char* rule;
+  size_t n, avail;
+  ReqGateResult got;
+};
+
+bool countAgrees(const char* b, size_t n, const ReqGateResult& r, std::mt19937_64& cnt,
+                 CountMiss* miss) {
   const size_t over = n + 1 + (size_t)(cnt() % 3000);
-  if (reqGateInspect(b, 0, over, 0, kL).verdict != RG_WAIT) return false;
-  if (reqGateInspect(b, 0, 0, 0, kL).verdict != RG_WAIT) return false;
+  auto fail = [&](const char* rule, size_t pn, size_t av, const ReqGateResult& got) {
+    *miss = {rule, pn, av, got};
+    return false;
+  };
+  ReqGateResult e = reqGateInspect(b, 0, over, 0, kL);
+  if (e.verdict != RG_WAIT) return fail("empty peek must wait", 0, over, e);
+  e = reqGateInspect(b, 0, 0, 0, kL);
+  if (e.verdict != RG_WAIT) return fail("empty peek must wait", 0, 0, e);
   const ReqGateResult z = reqGateInspect(b, n, 0, 0, kL);
   if (r.verdict == RG_REJECT) {
-    if (z.verdict != RG_REJECT || z.status != r.status) return false;
+    if (z.verdict != RG_REJECT || z.status != r.status)
+      return fail("count 0 must keep the refusal", n, 0, z);
   } else if (z.verdict == RG_REJECT || (z.verdict == RG_PASS && r.verdict != RG_PASS)) {
-    return false;
+    return fail("count 0 may only hold a body back", n, 0, z);
   }
   if (!n) return true;
   const ReqGateResult o = reqGateInspect(b, n, over, 0, kL);
-  if (r.verdict == RG_REJECT) return o.verdict == RG_REJECT && o.status == r.status;
-  if (r.verdict == RG_PASS) return o.verdict == RG_PASS;
-  return o.verdict == RG_WAIT || o.verdict == RG_PASS ||
-         (o.verdict == RG_REJECT && (o.status == 414 || o.status == 431));
+  bool ok;
+  if (r.verdict == RG_REJECT) ok = o.verdict == RG_REJECT && o.status == r.status;
+  else if (r.verdict == RG_PASS) ok = o.verdict == RG_PASS;
+  else ok = o.verdict == RG_WAIT || o.verdict == RG_PASS ||
+            (o.verdict == RG_REJECT && (o.status == 414 || o.status == 431));
+  return ok || fail("count above n broke the oracle", n, over, o);
+}
+
+// One line per failed cell: enough to rebuild the input by hand. The head is
+// summarised (length, then up to 48 bytes in hex), never printed raw.
+void reportMiss(const CountMiss& m, const char* b, size_t len, const ReqGateResult& ref) {
+  char hex[48 * 2 + 1];
+  const size_t shown = len < 48 ? len : 48;
+  for (size_t i = 0; i < shown; i++)
+    snprintf(hex + 2 * i, 3, "%02x", (unsigned char)b[i]);
+  hex[2 * shown] = 0;
+  fprintf(stderr,
+          "  count cell: %s: peek n=%zu avail=%zu -> verdict %d status %d "
+          "(avail==n: verdict %d status %d); head %zu B: %s%s\n",
+          m.rule, m.n, m.avail, (int)m.got.verdict, m.got.status, (int)ref.verdict,
+          ref.status, len, hex, len > shown ? "..." : "");
 }
 }  // namespace
 
@@ -118,7 +152,8 @@ TEST(r4_gate_never_passes_what_the_core_reads_as_multipart) {
     const ReqGateResult r = reqGateInspect(b, n, n, 0, kL);
     if (it % 4 == 0) {
       countCells++;
-      if (!countAgrees(b, n, r, cnt)) countBad++;
+      CountMiss miss = {};
+      if (!countAgrees(b, n, r, cnt, &miss) && ++countBad <= 3) reportMiss(miss, b, n, r);
     }
     free(b);
     if (r.verdict != RG_PASS) continue;
