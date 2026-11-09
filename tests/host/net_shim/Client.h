@@ -3,6 +3,9 @@
 // with the core's signatures, so the PRODUCTION reader compiles unchanged
 // (R3-C5). Print is folded in (write, flush). Not used by the logic suite.
 //
+// getTimeout() is the core's (Stream.h:68): a test can then run the core's
+// timedRead()/readStringUntil() loop over a client, as HTTPClient does.
+//
 // Client also carries the core's connect/stop/bool members so a Client that
 // wraps another (net/http_body_client.h) can override them as on the device.
 // The core declares them pure; here they have inert defaults, so a test's
@@ -23,6 +26,7 @@ class Stream {
   virtual size_t write(uint8_t) = 0;
   virtual void flush() {}
   void setTimeout(unsigned long ms) { timeout_ = ms; }
+  unsigned long getTimeout() { return timeout_; }
   // The core's default is a timed loop over read(); every reader the firmware
   // hands the parser overrides it, so the default here just reads what is there.
   virtual size_t readBytes(char* buf, size_t len) {
