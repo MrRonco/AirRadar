@@ -69,6 +69,8 @@ struct CloudGate {
   uint32_t failuresTotal;   // airradar_cloud_failures_total
   uint8_t  lastFail;        // CloudFail
   bool     floorArmed;
+  bool     urlRefusedLogged; // the refusal since urlRefusedSeq has been logged
+  uint32_t urlRefusedSeq;    // the kick sequence it was logged under
 };
 
 CloudGate cloudGateMake();          // AR_POLL_CLOUD_MS .. AR_CLOUD_BACKOFF_CAP_MS
@@ -94,4 +96,12 @@ void cloudGateResult(CloudGate& g, CloudResult r, CloudFail why, uint32_t nowMs)
 // Milliseconds until an attempt is allowed (0 when it is now): the larger of
 // the backoff and the floor.
 uint32_t cloudGateWaitMs(const CloudGate& g, uint32_t nowMs);
+
+// Security L7: a cloud query that cannot be formed (coordinates off the
+// globe, a URL too long) is found before the TLS slot is taken, and is not
+// an attempt. formed: whether it could be. True when the refusal should be
+// logged: the first one, and the first after a user action (kickSeq) or
+// after a query that could be formed -- not one line every poll. Moves
+// nothing else.
+bool cloudGateNoteUrl(CloudGate& g, bool formed, uint32_t kickSeq);
 uint16_t cloudGateFails(const CloudGate& g);   // failed attempts in a row

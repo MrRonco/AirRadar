@@ -3,10 +3,10 @@
 // req_deadline.cpp — see req_deadline.h.
 #include "req_deadline.h"
 
-void reqDeadlineInit(ReqDeadline& d) { d = ReqDeadline{0, 0, 0, 0, false, false}; }
+void reqDeadlineInit(ReqDeadline& d) { d = ReqDeadline{0, 0, 0, 0, false, false, false}; }
 
 void reqDeadlineArm(ReqDeadline& d, uint32_t nowMs, uint32_t limitMs, uint32_t maxBytes) {
-  d = ReqDeadline{nowMs, limitMs, 0, maxBytes, true, false};
+  d = ReqDeadline{nowMs, limitMs, 0, maxBytes, true, false, false};
 }
 
 void reqDeadlineDisarm(ReqDeadline& d) { reqDeadlineInit(d); }
@@ -30,3 +30,7 @@ void reqDeadlineCount(ReqDeadline& d, size_t n) {
   const uint64_t sum = (uint64_t)d.bytes + n;
   d.bytes = sum > d.maxBytes ? d.maxBytes : (uint32_t)sum;   // saturates at the cap
 }
+
+// RED STUB (round 3): a pending deadline never arms.
+void reqDeadlinePend(ReqDeadline&, uint32_t, uint32_t) {}
+void reqDeadlineConnected(ReqDeadline&, uint32_t) {}

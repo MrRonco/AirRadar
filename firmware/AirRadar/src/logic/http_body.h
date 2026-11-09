@@ -36,6 +36,7 @@ enum HttpFramingWhy : uint8_t {
   HFW_BAD_LENGTH,         // a Content-Length that is not 1-10 decimal digits
   HFW_TOO_BIG,            // a Content-Length above the caller's limit
   HFW_LENGTH_AND_CHUNKED, // both: RFC 9112 §6.3 says treat it as an error
+  HFW_EMBEDDED_NUL,       // a value with a NUL inside: its C string is only a prefix
 };
 struct HttpFramingPlan {
   HttpFraming    mode;
@@ -49,6 +50,13 @@ struct HttpFramingPlan {
 // "identity" as a transfer coding is read as absent, as HTTPClient does.
 HttpFramingPlan httpFramingPlan(const char* te, const char* ce, const char* clen,
                                 uint32_t maxBody);
+// The same, from the values with their lengths as HTTPClient's Strings
+// hold them. A String keeps an embedded NUL; its c_str() then stops there,
+// so "42\0x" would read as a length of 42 and "identity\0gzip" as no
+// coding at all. Any such value is refused (HFW_EMBEDDED_NUL) before it is
+// read as a C string. A null value with length 0 is absent.
+HttpFramingPlan httpFramingPlanN(const char* te, size_t teLen, const char* ce, size_t ceLen,
+                                 const char* clen, size_t clenLen, uint32_t maxBody);
 const char* httpFramingWhyName(HttpFramingWhy w);
 
 // ---------- chunked decoder ----------

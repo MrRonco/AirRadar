@@ -71,6 +71,7 @@ const char* httpFramingWhyName(HttpFramingWhy w) {
     case HFW_BAD_LENGTH:         return "bad_length";
     case HFW_TOO_BIG:            return "too_big";
     case HFW_LENGTH_AND_CHUNKED: return "length_and_chunked";
+    case HFW_EMBEDDED_NUL:       return "embedded_nul";
   }
   return "unknown";
 }
@@ -265,4 +266,10 @@ size_t chunkDecode(ChunkDecoder& d, const uint8_t* in, size_t n, size_t* used,
   }
   if (used) *used = i;
   return w;
+}
+
+// RED STUB (round 3): the lengths are ignored.
+HttpFramingPlan httpFramingPlanN(const char* te, size_t, const char* ce, size_t,
+                                 const char* clen, size_t, uint32_t maxBody) {
+  return httpFramingPlan(te, ce, clen, maxBody);
 }

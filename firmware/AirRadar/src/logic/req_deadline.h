@@ -26,6 +26,7 @@ struct ReqDeadline {
   uint32_t startMs, limitMs;
   uint32_t bytes, maxBytes;
   bool     armed, passed;
+  bool     pending;          // reqDeadlinePend(): armed at the next reqDeadlineConnected()
 };
 
 // Not armed: never passes, and caps nothing.
@@ -33,7 +34,14 @@ void reqDeadlineInit(ReqDeadline& d);
 // Passes limitMs after nowMs, or once maxBytes have been counted (either
 // 0: passed at once).
 void reqDeadlineArm(ReqDeadline& d, uint32_t nowMs, uint32_t limitMs, uint32_t maxBytes);
-// The headers are in: the body has its own budget from here on.
+// Arm it when the connection is up rather than now (code re-check 1): the
+// TCP connect and the TLS handshake have bounds of their own, so the budget
+// goes to the request and the response alone. Until then nothing passes.
+void reqDeadlinePend(ReqDeadline& d, uint32_t limitMs, uint32_t maxBytes);
+// The connection is up: a pending deadline starts now. Once only.
+void reqDeadlineConnected(ReqDeadline& d, uint32_t nowMs);
+// The headers are in: the body has its own budget from here on. Clears a
+// pending deadline too.
 void reqDeadlineDisarm(ReqDeadline& d);
 // True once the deadline has passed (and from then on, until disarmed).
 bool reqDeadlineCheck(ReqDeadline& d, uint32_t nowMs);

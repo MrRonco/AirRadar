@@ -18,8 +18,15 @@
 //   on every iteration). The header loop then exits with
 //   HTTPC_ERROR_CONNECTION_LOST.
 //
-// Arm it before GET(), disarm it when GET() returns: from there the body has
-// its own budget (DeadlineStream), which reads through this same object.
+// armDeadlineOnConnect() before GET(); disarmDeadline() when GET() returns.
+// The deadline starts when connect() succeeds, not at the GET (code
+// re-check 1): HTTPClient::connect() calls the virtual
+// connect(host, port, timeout) (HTTPClient.cpp:1109, declared virtual in
+// ESPLwIPClient, NetworkClient.h:33-34), which is overridden here, so DNS,
+// the TCP connect (HTTPClient's 5 s _connectTimeout) and the TLS handshake
+// (setHandshakeTimeout) keep their own bounds and the whole budget goes to
+// the request and the response. From the disarm the body has its own
+// budget (DeadlineStream), which reads through this same object.
 // Applied to the cloud request only; the other HTTPS fetches are a v7.4
 // item (docs/ROADMAP.md). Header-only so tests/host can instantiate it over
 // a scripted client.
@@ -36,8 +43,22 @@ class DeadlineClient : public Base {
   void armDeadline(uint32_t limitMs, uint32_t maxBytes) {
     reqDeadlineArm(dl_, millis(), limitMs, maxBytes);
   }
+  void armDeadlineOnConnect(uint32_t limitMs, uint32_t maxBytes) {
+    reqDeadlinePend(dl_, limitMs, maxBytes);
+  }
   void disarmDeadline() { reqDeadlineDisarm(dl_); }
   bool deadlinePassed() const { return dl_.armed && dl_.passed; }
+
+  // The two overloads HTTPClient can reach. NetworkClientSecure's own
+  // connect(host, port, timeout) goes on to the 2-argument form, which is
+  // not overridden, so a connection arms the deadline once.
+  using Base::connect;
+  int connect(const char* host, uint16_t port, int32_t timeoutMs) override {
+    return onConnect(Base::connect(host, port, timeoutMs));
+  }
+  int connect(IPAddress ip, uint16_t port, int32_t timeoutMs) override {
+    return onConnect(Base::connect(ip, port, timeoutMs));
+  }
 
   int available() override { return expired() ? 0 : Base::available(); }
   // Through read(buf, n), so each byte is counted once (the core's own
@@ -57,6 +78,10 @@ class DeadlineClient : public Base {
   uint8_t connected() override { return expired() ? 0 : Base::connected(); }
 
  private:
+  int onConnect(int r) {
+    if (r) reqDeadlineConnected(dl_, millis());
+    return r;
+  }
   bool expired() {
     if (!reqDeadlineCheck(dl_, millis())) return false;
     Base::setTimeout(0);       // HTTPClient::connect() sets it back: set it every time

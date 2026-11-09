@@ -51,3 +51,14 @@ class Client : public Stream {
   virtual uint8_t connected() = 0;
   virtual operator bool() { return connected() != 0; }
 };
+
+// The core's ESPLwIPClient (libraries/Network/src/NetworkClient.h:28-34,
+// 3.3.10), between Client and NetworkClient: the timed connect overloads
+// that HTTPClient::connect() calls (HTTPClient.cpp:1109). Pure in the core;
+// inert here. net/deadline_client.h overrides them.
+class ESPLwIPClient : public Client {
+ public:
+  using Client::connect;
+  virtual int connect(IPAddress, uint16_t, int32_t) { return 0; }
+  virtual int connect(const char*, uint16_t, int32_t) { return 0; }
+};

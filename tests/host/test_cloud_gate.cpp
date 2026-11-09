@@ -344,3 +344,21 @@ TEST(cloud_gate_an_old_floor_does_not_come_back_after_the_wrap) {
   CHECK(cloudPassBegin(h, true, 0, later));
   CHECK_EQ((int)cloudPassPlan(h, FEED_UNREACHABLE, later), (int)CPASS_TRY_CLOUD);
 }
+
+// Security L7. A query that cannot be formed is found before the TLS slot is
+// taken; it is logged once, then again only after a user action or after a
+// query that could be formed -- not every 2 s poll. It moves nothing else.
+TEST(cloud_gate_an_unformable_query_is_logged_once_per_change) {
+  CloudGate g = cloudGateMake();
+  CHECK(cloudGateNoteUrl(g, false, 0));               // the first refusal
+  for (int i = 0; i < 100; i++) CHECK(!cloudGateNoteUrl(g, false, 0));
+  CHECK(cloudGateNoteUrl(g, false, 1));               // the user changed something
+  CHECK(!cloudGateNoteUrl(g, false, 1));
+  CHECK(!cloudGateNoteUrl(g, true, 1));               // a formed query is never logged...
+  CHECK(cloudGateNoteUrl(g, false, 1));               // ...and re-arms the log
+  CHECK(!cloudGateNoteUrl(g, false, 1));
+  CHECK_EQ(g.failuresTotal, 0u);
+  CHECK_EQ((int)cloudGateFails(g), 0);
+  CHECK_EQ(cloudGateWaitMs(g, 0), 0u);
+  CHECK(!g.floorArmed);
+}

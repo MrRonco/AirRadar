@@ -137,13 +137,47 @@ TEST(http_framing_content_coding) {
 
 TEST(http_framing_why_names_are_distinct) {
   const HttpFramingWhy all[] = {HFW_OK, HFW_TRANSFER_CODING, HFW_CONTENT_CODING,
-                                HFW_BAD_LENGTH, HFW_TOO_BIG, HFW_LENGTH_AND_CHUNKED};
+                                HFW_BAD_LENGTH, HFW_TOO_BIG, HFW_LENGTH_AND_CHUNKED,
+                                HFW_EMBEDDED_NUL};
   for (HttpFramingWhy a : all) {
     CHECK(httpFramingWhyName(a)[0] != '\0');
     for (HttpFramingWhy b : all)
       if (a != b) CHECK(strcmp(httpFramingWhyName(a), httpFramingWhyName(b)) != 0);
   }
   CHECK(httpFramingWhyName((HttpFramingWhy)200)[0] != '\0');
+}
+
+// Code re-check 3. HTTPClient's Strings keep an embedded NUL, and c_str()
+// stops at it: "42\0x" read as 42, "identity\0gzip" as no coding. With the
+// lengths, any value that is not one C string is refused.
+TEST(http_framing_refuses_an_embedded_nul) {
+  const uint32_t kMax = 1000;
+  CHECK_EQ(httpFramingPlanN("", 0, "", 0, "42\0x", 4, kMax).why, HFW_EMBEDDED_NUL);
+  CHECK_EQ(httpFramingPlanN("", 0, "", 0, "42\0", 3, kMax).why, HFW_EMBEDDED_NUL);
+  CHECK_EQ(httpFramingPlanN("chunked\0", 8, "", 0, "", 0, kMax).why, HFW_EMBEDDED_NUL);
+  CHECK_EQ(httpFramingPlanN("\0gzip", 5, "", 0, "", 0, kMax).why, HFW_EMBEDDED_NUL);
+  CHECK_EQ(httpFramingPlanN("", 0, "identity\0gzip", 13, "", 0, kMax).why, HFW_EMBEDDED_NUL);
+  CHECK_EQ(httpFramingPlanN("", 0, "", 0, "42\0x", 4, kMax).mode, HF_REFUSE);
+  CHECK_EQ(std::string(httpFramingWhyName(HFW_EMBEDDED_NUL)), std::string("embedded_nul"));
+}
+
+// Without a NUL it is exactly httpFramingPlan, null-or-empty meaning absent.
+TEST(http_framing_with_lengths_matches_the_c_string_plan) {
+  const char* te[] = {"", "chunked", " Chunked ", "gzip", "chunked, gzip"};
+  const char* ce[] = {"", "identity", "gzip"};
+  const char* cl[] = {"", "0", "42", "1001", "4x", " 7 "};
+  for (const char* t : te)
+    for (const char* c : ce)
+      for (const char* l : cl) {
+        const HttpFramingPlan a = httpFramingPlan(t, c, l, 1000);
+        const HttpFramingPlan b = httpFramingPlanN(t, strlen(t), c, strlen(c), l, strlen(l), 1000);
+        CHECK_EQ(a.mode, b.mode);
+        CHECK_EQ(a.why, b.why);
+        CHECK_EQ(a.length, b.length);
+      }
+  const HttpFramingPlan n = httpFramingPlanN(nullptr, 0, nullptr, 0, nullptr, 0, 1000);
+  CHECK_EQ(n.mode, HF_CLOSE);
+  CHECK_EQ(n.why, HFW_OK);
 }
 
 // ---------------------------------------------------------------- decoder

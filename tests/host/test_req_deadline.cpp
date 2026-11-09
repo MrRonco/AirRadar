@@ -105,3 +105,48 @@ TEST(req_deadline_disarm_and_rearm) {
   reqDeadlineDisarm(d);
   CHECK(!reqDeadlineCheck(d, 3001));
 }
+
+// Code re-check 1: pended at the GET, armed when the connection is up, so
+// connect and TLS (bounded on their own) do not eat the response's budget.
+TEST(req_deadline_pended_arms_at_the_connection) {
+  ReqDeadline d;
+  reqDeadlineInit(d);
+  reqDeadlinePend(d, 20000, 100);
+  CHECK(!reqDeadlineCheck(d, 0));
+  CHECK(!reqDeadlineCheck(d, 0x7FFFFFFFu));          // pending: nothing passes
+  CHECK_EQ(reqDeadlineAllow(d, 500), (size_t)500);   // and nothing is capped
+  reqDeadlineCount(d, 500);
+  reqDeadlineConnected(d, 15000);
+  CHECK(!reqDeadlineCheck(d, 34999));
+  CHECK_EQ(reqDeadlineAllow(d, 500), (size_t)100);   // the cap starts at the connection
+  CHECK(reqDeadlineCheck(d, 35000));
+  // Once only: a second connection does not restart it.
+  ReqDeadline e;
+  reqDeadlineInit(e);
+  reqDeadlinePend(e, 1000, 100);
+  reqDeadlineConnected(e, 0);
+  reqDeadlineConnected(e, 900);
+  CHECK(reqDeadlineCheck(e, 1000));
+}
+
+TEST(req_deadline_connected_without_a_pend_and_a_disarmed_pend) {
+  ReqDeadline d;
+  reqDeadlineInit(d);
+  reqDeadlineConnected(d, 0);
+  CHECK(!reqDeadlineCheck(d, 0xFFFFFFFFu));
+  reqDeadlinePend(d, 0, 100);
+  reqDeadlineDisarm(d);
+  reqDeadlineConnected(d, 5);
+  CHECK(!reqDeadlineCheck(d, 5));
+  reqDeadlinePend(d, 0, 100);                        // a zero budget passes at the connection
+  reqDeadlineConnected(d, 7);
+  CHECK(reqDeadlineCheck(d, 7));
+  // An explicit arm replaces a pend.
+  ReqDeadline a;
+  reqDeadlineInit(a);
+  reqDeadlinePend(a, 1, 100);
+  reqDeadlineArm(a, 100, 1000, 100);
+  reqDeadlineConnected(a, 5000);
+  CHECK(reqDeadlineCheck(a, 1100));
+  CHECK(!a.pending);
+}

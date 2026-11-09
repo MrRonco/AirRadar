@@ -5,6 +5,12 @@
 // Stream::timedRead()/readStringUntil() from the pinned core, so the test
 // exercises exactly the loop a dripping peer holds open on the device.
 // Synthetic data.
+//
+// PINNED: every copied loop below is from arduino-esp32 core 3.3.10
+// (ci/pins.env). When the core moves, re-read HTTPClient::connect()
+// (HTTPClient.cpp:1095-1121), handleHeaderResponse() (:1181-1294) and
+// Stream::timedRead()/readStringUntil() (Stream.cpp:31-40, :239) against
+// these copies before trusting a green run.
 #include <string>
 #include "minitest.h"
 #include "core_shim.h"
@@ -15,11 +21,24 @@ namespace {
 
 // A peer that sends `bytes`, byte i becoming readable at t0 + i * dripMs,
 // and never closes. A read that finds nothing yet lets time pass to the next
-// byte (at least 1 ms), as a poll of a real socket does.
-struct Drip : Client {
+// byte (at least 1 ms), as a poll of a real socket does. connect() takes
+// connectMs (DNS, TCP and the TLS handshake) and the bytes start after it.
+struct Drip : ESPLwIPClient {
   std::string bytes;
   uint32_t t0 = 0, dripMs = 0;
   size_t pos = 0;
+  uint32_t connectMs = 0;
+  int connectOk = 1;
+  int connects = 0;
+
+  using ESPLwIPClient::connect;
+  int connect(const char*, uint16_t, int32_t) override {
+    connects++;
+    g_hostMs += connectMs;
+    t0 = g_hostMs;
+    return connectOk;
+  }
+  int connect(IPAddress, uint16_t, int32_t) override { return connect("ip", 0, 0); }
 
   size_t due() const {
     if (dripMs == 0) return bytes.size();
@@ -106,6 +125,17 @@ int headerLoop(Client& c, uint32_t tcpTimeoutMs, uint32_t horizonMs, size_t* lon
 }
 
 const uint32_t kTcpTimeout = 12000;   // tryCloud's HTTP_CLOUD_TIMEOUT_MS
+const int kConnRefused = -1;          // HTTPC_ERROR_CONNECTION_REFUSED
+
+// HTTPClient::connect() (HTTPClient.cpp:1095-1121) and then the header loop,
+// as GET() runs them: connect(host, port, _connectTimeout), setTimeout(),
+// connected(), then handleHeaderResponse().
+int getHeaders(ESPLwIPClient& c, uint32_t horizonMs, size_t* longest) {
+  if (!c.connect("cloud.test", 443, 5000)) return kConnRefused;
+  c.setTimeout(kTcpTimeout);
+  if (!(c.available() > 0 || c.connected())) return kConnRefused;
+  return headerLoop(c, kTcpTimeout, horizonMs, longest);
+}
 
 // One header line every ~5 s, each byte 100 ms apart: never idle for 12 s,
 // so HTTPClient's own timeout never fires.
@@ -249,4 +279,65 @@ TEST(deadline_client_a_bulk_read_stops_at_the_cap) {
   CHECK_EQ(c.pos, (size_t)10);
   CHECK_EQ(c.read(b, sizeof b), -1);
   CHECK(c.deadlinePassed());
+}
+
+// Code re-check 1. The deadline starts when the connection is up: a 15 s
+// connect and handshake (HTTPClient's 5 s TCP bound plus the 10 s TLS
+// bound) still leaves the response all of AR_CLOUD_HEAD_MS. Armed at the
+// GET, this 8 s response would have been cut at 5 s.
+TEST(deadline_client_starts_the_deadline_at_the_connection) {
+  g_hostMs = 1000;
+  DeadlineClient<Drip> c;
+  c.bytes = drippedHeaders().substr(0, 17) + std::string(70, 'h') + "\r\n\r\n";
+  c.dripMs = 8000 / 91;                           // the whole response over ~8 s
+  c.connectMs = 15000;
+  c.armDeadlineOnConnect(AR_CLOUD_HEAD_MS, AR_CLOUD_HEAD_MAX_BYTES);
+  CHECK(!c.deadlinePassed());
+  size_t longest = 0;
+  CHECK_EQ(getHeaders(c, 3600000, &longest), 200);
+  CHECK_EQ(c.connects, 1);
+  CHECK(!c.deadlinePassed());
+  CHECK(g_hostMs - 1000 > 15000 + 7000);          // it really took that long
+}
+
+TEST(deadline_client_cuts_a_dripping_peer_a_full_budget_after_the_connection) {
+  g_hostMs = 1000;
+  DeadlineClient<Drip> c;
+  c.bytes = drippedHeaders();
+  c.dripMs = 100;
+  c.connectMs = 15000;
+  c.armDeadlineOnConnect(AR_CLOUD_HEAD_MS, AR_CLOUD_HEAD_MAX_BYTES);
+  size_t longest = 0;
+  CHECK_EQ(getHeaders(c, 3600000, &longest), kConnLost);
+  CHECK(c.deadlinePassed());
+  CHECK(g_hostMs >= 1000 + 15000 + AR_CLOUD_HEAD_MS);
+  CHECK(g_hostMs <= 1000 + 15000 + AR_CLOUD_HEAD_MS + 200);
+}
+
+// A connection that never came up arms nothing, and a disarm clears what
+// was pending: the next connection on the same object is not cut.
+TEST(deadline_client_no_connection_no_deadline) {
+  g_hostMs = 1000;
+  DeadlineClient<Drip> c;
+  c.bytes = "xyz";
+  c.connectOk = 0;
+  c.armDeadlineOnConnect(1, AR_CLOUD_HEAD_MAX_BYTES);
+  size_t longest = 0;
+  CHECK_EQ(getHeaders(c, 60000, &longest), kConnRefused);
+  g_hostMs += 100000;
+  CHECK(!c.deadlinePassed());
+  c.disarmDeadline();
+  c.connectOk = 1;
+  CHECK(c.connect("cloud.test", 443, 5000));
+  g_hostMs += 100000;
+  CHECK(!c.deadlinePassed());
+  CHECK_EQ(c.read(), (int)'x');
+  // The IP overload arms as well (HTTPClient uses the host one).
+  DeadlineClient<Drip> d;
+  d.bytes = "q";
+  d.armDeadlineOnConnect(0, AR_CLOUD_HEAD_MAX_BYTES);
+  CHECK(!d.deadlinePassed());
+  IPAddress ip;
+  CHECK_EQ(d.connect(ip, 443, 5000), 1);
+  CHECK(d.deadlinePassed());                      // a 0 ms budget: passed at the connection
 }
