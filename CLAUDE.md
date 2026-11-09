@@ -435,6 +435,53 @@ reviews.
    completed after NEXT used to push the location step on). An LVGL keyboard carries
    its own close and OK keys: wire them, or they are exits (or dead keys --
    the coordinate keypad's did nothing at all).
+41. **(v7.3) adsb.lol answers HTTP/1.0 with 426, and `HTTPClient::getStream()`
+   does not de-chunk.** The cloud fallback asked in HTTP/1.0 so a body could
+   never be chunked; adsb.lol refuses that with `426 Upgrade Required`, so the
+   fallback never worked, and because `g_feedIsLocal` flips only on a good
+   apply it retried with a full TLS handshake every 2 s (HIL 15/22). It now
+   asks in HTTP/1.1 with `Connection: close` and `Accept-Encoding: identity`,
+   and reads through `net/http_body_client.h`: `getStream()` is the raw
+   socket (HTTPClient.cpp:836; only `writeToStream`/`getString` de-chunk,
+   :885), so the decoder (`logic/http_body`, strict and bounded) sits before
+   `DeadlineStream`, and the deadlines and byte cap count decoded bytes. A
+   200 with a framing we do not read (a content coding, another transfer
+   coding, both length and chunked) is refused unread. A failed cloud attempt
+   backs off from `AR_POLL_CLOUD_MS` to `AR_CLOUD_BACKOFF_CAP_MS`
+   (`logic/cloud_gate`) while the feeder is still tried on every poll. Two
+   traps in the core: `addHeader()` silently drops `User-Agent`,
+   `Connection` and `Accept-Encoding` (:994) -- use the setters -- and
+   `useHTTP10(false)` turns keep-alive back on (`_reuse = !useHTTP10`, :489),
+   so `setReuse(false)` must come after it. Routes, weather, logos and ISS
+   still speak HTTP/1.0; their hosts accept it today, and Open-Meteo chunks
+   its HTTP/1.1 replies, so moving any of them needs this reader first.
+   **Round 2.** (a) A reset is not a licence to retry. The backoff's
+   exponent is forgotten when the local feeder answers with a body, on
+   `feederKick()` (its sequence travels in `FeederJob`) and while Wi-Fi is
+   down. But no cloud attempt starts less than `AR_CLOUD_MIN_GAP_MS` after
+   the end of a failed one, whatever reset in between. Without that floor, a
+   feeder answering every other poll brought a handshake back every 4 s.
+   The pass itself is `cloudPassPlan()`, so the reset cannot drift out of the
+   path that a host test covers. (b) `DeadlineStream` bounds only a body. The
+   status line and headers are HTTPClient's: no total deadline, and an
+   unbounded `readStringUntil`. The cloud request therefore reads through
+   `net/deadline_client.h`, a subclass of the TLS client. HTTPClient's reads
+   are virtual calls through `NetworkClient*`, so no core patch is needed.
+   The deadline is armed when the virtual `connect(host, port, timeout)`
+   succeeds, not at the GET. DNS, TCP (5 s) and the handshake (10 s here;
+   the core's default is 120 s) have their own bounds, so the budget is all
+   the response's. Its header values are read with their `String` lengths,
+   because an embedded NUL would cut `c_str()` short ("42\0x" reads as 42).
+   The query is built, and refused if need be, before the TLS slot is
+   taken. The other fetches are a v7.4 item. (c) Every failed attempt is
+   `airradar_cloud_failures_total` with a reason, counted in
+   `cloudGateResult()` and nowhere else. A cloud body that does not parse
+   is counted there, never in `airradar_feed_parse_failures`, which stays the
+   local feeder's. (d) Rule 5 applies to what goes on the wire: `addHeader()`
+   used to drop the User-Agent, so adsb.lol now receives one for the first
+   time. It is `AR_USER_AGENT`, the public project name, version and
+   repository URL, which CARTO and Esri already receive. It carries nothing
+   about the device, the network or the owner.
 
 
 ## Threading contract

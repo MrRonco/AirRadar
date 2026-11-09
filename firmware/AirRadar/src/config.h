@@ -483,6 +483,47 @@
 #define AR_FEED_LOCAL_BODY_MS   8000
 #define AR_FEED_CLOUD_BODY_MS   15000
 #define AR_FEED_BODY_MAX_BYTES  (4UL * 1024UL * 1024UL)
+// Chunked transfer coding (logic/http_body; the cloud fallback speaks
+// HTTP/1.1, rule 41). A chunk-size line, extensions included, and the
+// trailer section are framing that is read and thrown away: these bound how
+// much of it a server can make us read. A real size line is a few hex digits
+// (an 8-digit size is 4 GB); trailers are rare and short.
+#define AR_HTTP_CHUNK_LINE_MAX  256
+#define AR_HTTP_TRAILER_MAX     1024
+// A failed cloud attempt backs the cloud off (logic/cloud_gate): from
+// AR_POLL_CLOUD_MS, doubling, to this cap. Each attempt is a full TLS
+// handshake (~35 KB of internal heap and the single TLS slot, rule 11), and
+// v7.3.0 made one on every poll for as long as the cloud failed -- every
+// AR_POLL_LOCAL_MS, 1,800 an hour, when it had never reached the cloud. At
+// the cap it is 12 an hour, and at most 7 in the first 10 min. The cost is
+// that a cloud which recovers is used up to 5 min late; the local feeder is
+// still polled on every poll (AR_POLL_LOCAL_MS, or AR_POLL_CLOUD_MS while
+// the cloud is the source), so a feeder that returns is shown as fast as
+// before.
+#define AR_CLOUD_BACKOFF_CAP_MS (5UL * 60UL * 1000UL)
+// ...and no cloud attempt starts sooner than this after the end of a FAILED
+// one, whatever reset the backoff in between: a local feeder answering every
+// other poll, a user's settings change, a Wi-Fi drop. Without it a flapping
+// (or hostile) LAN host could reset the backoff on every other poll and
+// bring the handshakes back every ~4 s. The cloud's own cadence: a failing
+// cloud is never asked more often than a working one.
+#define AR_CLOUD_MIN_GAP_MS     AR_POLL_CLOUD_MS
+// The cloud request before its body (net/deadline_client.h): the request and
+// every status and header line, timed from the moment connect() succeeds.
+// DNS, the TCP connect (HTTPClient's 5 s) and the TLS handshake
+// (AR_CLOUD_HANDSHAKE_S) are bounded on their own and do not eat it.
+// HTTPClient's own header loop restarts its 12 s idle clock on every line
+// and grows each line without bound, so a peer dripping header bytes could
+// hold the feeder task and the TLS slot for ever. Past either bound every
+// read fails and the GET returns an error. The body then has
+// AR_FEED_CLOUD_BODY_MS of its own. Worst case for one attempt, slot to
+// release: AR_TLS_ESSENTIAL_WAIT_MS 12 s + DNS (lwIP's own bound) + TCP 5 s
+// + TLS 10 s + this 20 s + body 15 s = 62 s plus DNS.
+#define AR_CLOUD_HEAD_MS        20000
+#define AR_CLOUD_HEAD_MAX_BYTES 8192
+// The TLS handshake itself cannot be wrapped (it runs inside connect()); the
+// core's default bound is 120 s (NetworkClientSecure.cpp:41). Seconds.
+#define AR_CLOUD_HANDSHAKE_S    10
 #define AR_ENRICH_BODY_MS       10000
 #define AR_ISS_BODY_MS          6000
 #define AR_ENRICH_BODY_MAX_BYTES (64UL * 1024UL)

@@ -32,8 +32,12 @@
 #include "../logic/validate.h"
 #include "../logic/tls_policy.h"
 #include "../logic/cloud_url.h"
+#include "../logic/cloud_gate.h"
+#include "../logic/http_body.h"
 #include "feed_stream.h"
 #include "deadline_stream.h"
+#include "http_body_client.h"
+#include "deadline_client.h"
 
 // ---------- file-local constants (no magic numbers) ----------
 static const uint32_t HTTP_LAN_CONNECT_MS  = 1500;   // LAN: fail fast
@@ -64,13 +68,15 @@ static const char     STATS_FILE[]     = "stats.json";
 // fetch needs is copied here first. One task at a time (g_fetchInProgress),
 // so a single static job slot is safe.
 struct FeederJob {
-  double homeLat, homeLon;
-  int    rangeKm;
-  char   feedUrl[FEED_URL_MAX];
+  double   homeLat, homeLon;
+  int      rangeKm;
+  uint32_t kickSeq;          // feederKick()'s count: a change resets the cloud backoff
+  char     feedUrl[FEED_URL_MAX];
 };
 static FeederJob s_job;
 
 static bool      s_kick           = false;   // loop-context only
+static uint32_t  s_kickSeq        = 0;       // loop-context only; copied into the job
 static uint32_t  s_lastFetchStart = 0;       // loop-context only
 static uint32_t  s_lastStatsStart = 0;       // fetch-task only (serialized)
 static ApiPlane* s_parseBuf       = nullptr; // fetch-task only, lazy PSRAM
@@ -387,11 +393,22 @@ static bool tlsAcquireEssentialWait(uint32_t maxMs) {
 // task only, and only one feeder task exists at a time.
 static uint8_t s_cloudDeferred = 0;
 
-static bool tryCloud(const FeederJob& job) {
-  // R2-C5: a held slot is, in practice, the map mid-mosaic, and making it
-  // yield costs it a torn-down session and a new handshake. Skip one poll
-  // first (tracks stay fresh, see AR_TLS_FEED_DEFER_POLLS); only the next
-  // one preempts.
+// When the cloud may be tried again, and what each pass does next
+// (logic/cloud_gate). Feeder task only, like s_cloudDeferred; /metrics
+// reads its two counters from loop context (feederCloudFailures()).
+static CloudGate s_cloudGate = cloudGateMake();
+
+// The response headers that decide how the body is framed (logic/http_body).
+// HTTPClient keeps only the headers named here, the last value of each
+// (HTTPClient.cpp:1022, :1251).
+static const char* kCloudBodyHeaders[] = {"Transfer-Encoding", "Content-Encoding",
+                                          "Content-Length"};
+
+// R2-C5: a held slot is, in practice, the map mid-mosaic, and making it
+// yield costs it a torn-down session and a new handshake. Skip one poll
+// first (tracks stay fresh, see AR_TLS_FEED_DEFER_POLLS); only the next one
+// preempts. false: no attempt, so the backoff is not moved.
+static bool cloudTlsAcquire() {
   if (!tlsTryAcquire(true)) {
     if (!tlsFeedShouldPreempt(s_cloudDeferred)) {
       s_cloudDeferred++;
@@ -400,43 +417,91 @@ static bool tryCloud(const FeederJob& job) {
     }
     if (!tlsAcquireEssentialWait(AR_TLS_ESSENTIAL_WAIT_MS)) {   // essential: floor-exempt
       Serial.println("[feeder] TLS busy - cloud pass skipped");
-      return false;                         // next poll retries in 8s
+      return false;                         // the next poll retries
     }
   }
   s_cloudDeferred = 0;
-  char url[kCloudUrlBytes];
-  if (!cloudPointUrl(url, sizeof(url), AR_CLOUD_API, job.homeLat, job.homeLon,
-                     (float)job.rangeKm, AR_CLOUD_RADIUS_NM_CAP)) {
-    Serial.println("[feeder] cloud url refused");   // off the globe, or too long
-    tlsRelease();
-    return false;
-  }
+  return true;
+}
 
-  WiFiClientSecure client;
-  client.setInsecure();                     // keyless public API, no cert store
-  HTTPClient http;
-  http.useHTTP10(true);
+// Rule 41: adsb.lol answers HTTP/1.0 with 426, so this is HTTP/1.1, and an
+// HTTP/1.1 body may be chunked. HTTPClient's own defaults are HTTP/1.1 with
+// keep-alive; this is one request per TLS session, so ask for close
+// (setReuse(false) is what writes "Connection: close", HTTPClient.cpp:1152
+// -- addHeader() refuses Connection, User-Agent and Accept-Encoding, :994,
+// which is why the old addHeader("User-Agent") never reached the wire). No
+// content coding: we cannot inflate. begin() only parses the URL.
+static bool cloudBegin(HTTPClient& http, NetworkClient& client, const char* url) {
+  http.useHTTP10(false);
+  http.setReuse(false);
+  http.setAcceptEncoding("identity");
+  http.setUserAgent(AR_USER_AGENT);
   http.setTimeout(HTTP_CLOUD_TIMEOUT_MS);
-  if (!http.begin(client, url)) {
-    Serial.println("[feeder] cloud begin failed");
-    tlsRelease();
-    return false;
+  http.collectHeaders(kCloudBodyHeaders,
+                      sizeof(kCloudBodyHeaders) / sizeof(kCloudBodyHeaders[0]));
+  return http.begin(client, url);
+}
+
+// A 200's body: framed by its headers, de-chunked, parsed. CF_NONE when the
+// feed was applied, otherwise why not (logic/cloud_gate). A cloud body that
+// fails is counted by the gate, not by airradar_feed_parse_failures, which
+// stays the LOCAL feeder's (HIL 15 reads it as "a bad local feed").
+static CloudFail cloudReadBody(HTTPClient& http, const FeederJob& job) {
+  // With their lengths: a String keeps an embedded NUL that c_str() would
+  // silently cut at ("42\0x" read as 42) -- refused (code re-check 3).
+  const String te = http.header("Transfer-Encoding");
+  const String ce = http.header("Content-Encoding");
+  const String cl = http.header("Content-Length");
+  const HttpFramingPlan plan = httpFramingPlanN(te.c_str(), te.length(), ce.c_str(), ce.length(),
+                                                cl.c_str(), cl.length(), AR_FEED_BODY_MAX_BYTES);
+  if (plan.mode == HF_REFUSE) {
+    // Read nothing: a body we cannot frame is not parsed as if we could.
+    Serial.printf("[feeder] cloud body refused: %s\n", httpFramingWhyName(plan.why));
+    return cloudFailClass(200, true, false, false, FPE_OK);
   }
-  http.addHeader("User-Agent", AR_USER_AGENT);
-  int code = http.GET();
-  FeedParseErr perr = FPE_OK;
-  if (code == 200) {
-    DeadlineStream st(http.getStream(), AR_FEED_CLOUD_BODY_MS, HTTP_CLOUD_TIMEOUT_MS,
-                      AR_FEED_BODY_MAX_BYTES);
-    StreamByteReader in(st);
-    perr = fetchParse(in, false, job);
-    if (perr != FPE_OK) noteParseFail(perr);
-  }
-  const bool ok = (code == 200) && perr == FPE_OK;
+  // getStream() is the raw socket (HTTPClient.cpp:836); the body client
+  // de-chunks it, so the deadlines and the byte cap count decoded bytes.
+  HttpBodyClient body(http.getStream(), plan, AR_FEED_BODY_MAX_BYTES);
+  DeadlineStream st(body, AR_FEED_CLOUD_BODY_MS, HTTP_CLOUD_TIMEOUT_MS, AR_FEED_BODY_MAX_BYTES);
+  StreamByteReader in(st);
+  const FeedParseErr perr = fetchParse(in, false, job);
+  const bool cut = st.stopReason() != BUDGET_OK;
+  if (perr != FPE_OK) Serial.printf("[feeder] cloud body: %s\n", feedParseErrName(perr));
+  if (body.failed()) Serial.printf("[feeder] cloud body framing: %s\n", body.why());
+  if (cut) Serial.printf("[feeder] cloud body cut off: %s\n", budgetStopName(st.stopReason()));
+  return cloudFailClass(200, false, body.failed(), cut, perr);
+}
+
+// One cloud attempt. why: the failure class when CLOUD_FAILED.
+static CloudResult tryCloud(const FeederJob& job, CloudFail& why) {
+  why = CF_NONE;
+  DeadlineClient<WiFiClientSecure> client;
+  client.setInsecure();                     // keyless public API, no cert store
+  client.setHandshakeTimeout(AR_CLOUD_HANDSHAKE_S);   // the core's default is 120 s
+  HTTPClient http;
+  char url[kCloudUrlBytes];
+  // Security L1/L7: a query that cannot be formed (off the globe, too long)
+  // or parsed uses no network and is not an attempt. Found BEFORE the TLS
+  // slot, so it never takes it or makes the map yield; logged once per change.
+  const bool formed = cloudPointUrl(url, sizeof(url), AR_CLOUD_API, job.homeLat, job.homeLon,
+                                    (float)job.rangeKm, AR_CLOUD_RADIUS_NM_CAP) &&
+                      cloudBegin(http, client, url);
+  if (cloudGateNoteUrl(s_cloudGate, formed, job.kickSeq))
+    Serial.println("[feeder] cloud url refused - not attempted");
+  if (!formed || !cloudTlsAcquire()) return CLOUD_NOT_TRIED;
+  // Security M2: the request and its headers inside one deadline, from the
+  // moment connect() succeeds (code re-check 1: DNS, TCP and TLS have their
+  // own bounds and do not eat this one).
+  client.armDeadlineOnConnect(AR_CLOUD_HEAD_MS, AR_CLOUD_HEAD_MAX_BYTES);
+  const int code = http.GET();     // an unknown Transfer-Encoding is already < 0 here
+  if (client.deadlinePassed()) Serial.println("[feeder] cloud headers cut off at the deadline");
+  client.disarmDeadline();         // the body has its own budget (DeadlineStream)
+  why = code == 200 ? cloudReadBody(http, job) : cloudFailClass(code, false, false, false, FPE_OK);
   http.end();
   tlsRelease();
-  if (!ok) Serial.printf("[feeder] cloud -> HTTP %d\n", code);
-  return ok;
+  if (why == CF_NONE) return CLOUD_OK;
+  Serial.printf("[feeder] cloud failed: %s (HTTP %d)\n", cloudFailName(why), code);
+  return CLOUD_FAILED;
 }
 
 // ---- Feed rate: tar1090/readsb stats.json (local feeder only) ----
@@ -493,23 +558,43 @@ static void fetchStats(const FeederJob& job) {
 //  Task body
 // ============================================================
 static void fetchAircraft(const FeederJob& job) {
-  if (WiFi.status() != WL_CONNECTED) { postPendingFail(); return; }
-
+  // Wi-Fi down, or a user action since the last pass: the cloud backoff's
+  // exponent is forgotten (its spacing floor is not). logic/cloud_gate.
+  if (!cloudPassBegin(s_cloudGate, WiFi.status() == WL_CONNECTED, job.kickSeq, millis())) {
+    postPendingFail();
+    return;
+  }
   FeedParseErr perr = FPE_OK;
   const FeedOutcome local = tryLocal(job, perr);  // 1) local feeder — LAN, plain HTTP
   // R2-C4: what the Overview's status row names while the feeder answers
   // with something unusable. Cleared by any pass that was not that.
   g_feedUnusable = (local == FEED_BAD_BODY || local == FEED_NOT_A_FEED) ? (uint8_t)perr
                                                                          : (uint8_t)FPE_OK;
-  if (local == FEED_OK) {
-    if (millis() - s_lastStatsStart >= AR_POLL_STATS_MS) {
-      s_lastStatsStart = millis();
-      fetchStats(job);                      // piggyback on the good local pass
+  // Asked on EVERY pass, so a feeder that answers resets the backoff.
+  switch (cloudPassPlan(s_cloudGate, local, millis())) {
+    case CPASS_LOCAL_OK:
+      if (millis() - s_lastStatsStart >= AR_POLL_STATS_MS) {
+        s_lastStatsStart = millis();
+        fetchStats(job);                    // piggyback on the good local pass
+      }
+      return;
+    case CPASS_TRY_CLOUD: {
+      // 2) cloud fallback: the feeder is genuinely not there and the gate is
+      // open. Meanwhile the local feeder is still tried on every poll, so
+      // its return is seen as fast as before.
+      CloudFail why = CF_NONE;
+      const CloudResult r = tryCloud(job, why);
+      cloudGateResult(s_cloudGate, r, why, millis());   // timed from the attempt's end
+      if (r == CLOUD_OK) return;
+      if (r == CLOUD_FAILED)
+        Serial.printf("[feeder] cloud failed (%u in a row) - next attempt in %lu s\n",
+                      (unsigned)cloudGateFails(s_cloudGate),
+                      (unsigned long)((cloudGateWaitMs(s_cloudGate, millis()) + 999UL) / 1000UL));
+      break;
     }
-    return;
+    case CPASS_FAIL:
+      break;
   }
-  // 2) cloud fallback -- only if the feeder is genuinely not there.
-  if (feedAfterLocal(local, false, true) == FEEDN_TRY_CLOUD && tryCloud(job)) return;
   postPendingFail();
 }
 
@@ -542,6 +627,7 @@ void feederLoop(uint32_t nowMs) {
   s_job.homeLat = g_set.homeLat;
   s_job.homeLon = g_set.homeLon;
   s_job.rangeKm = g_set.rangeKm;
+  s_job.kickSeq = s_kickSeq;
   if (g_set.feedUrl.length() >= sizeof(s_job.feedUrl))
     Serial.println("[feeder] feed url too long - truncated");
   strlcpy(s_job.feedUrl, g_set.feedUrl.c_str(), sizeof(s_job.feedUrl));
@@ -572,8 +658,12 @@ void feederLoop(uint32_t nowMs) {
   }
 }
 
+// Every caller is a user action in loop context: a feeder URL, range or
+// location change, or a Wi-Fi join. The sequence travels in the job, so the
+// task can reset the cloud backoff without reading loop state.
 void feederKick() {
   s_kick = true;
+  s_kickSeq++;
 }
 
 void feederUpdateSrcName() {
@@ -613,3 +703,11 @@ void feederUpdateSrcName() {
 
 uint32_t feederParseFailures() { return s_parseFails; }
 const char* feederLastParseError() { return feedParseErrName((FeedParseErr)s_lastParseErr); }
+// One writer (the feeder task, in cloudGateResult); single aligned words,
+// read through volatile so loop context sees the stored value.
+uint32_t feederCloudFailures() {
+  return *(volatile const uint32_t*)&s_cloudGate.failuresTotal;
+}
+const char* feederCloudLastFailure() {
+  return cloudFailName((CloudFail)*(volatile const uint8_t*)&s_cloudGate.lastFail);
+}

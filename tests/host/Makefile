@@ -10,10 +10,11 @@ LOGIC    := $(wildcard $(SRC)/logic/*.cpp)
 # the logic suite never compiled (R2-C2). Separate binary, separate include
 # path: desktop/shim must never become visible to the pure logic tests.
 CORE_TESTS := test_tracks_apply.cpp test_feed_stream_json.cpp test_deadline_reader.cpp \
-              test_stall_report.cpp
+              test_stall_report.cpp test_http_body_client.cpp test_deadline_client.cpp
 CORE_SRC := $(SRC)/core/tracks.cpp $(SRC)/core/state.cpp $(SRC)/core/units.cpp \
             $(SRC)/logic/geo.cpp $(SRC)/logic/tls_policy.cpp $(SRC)/logic/track_evict.cpp \
-            $(SRC)/logic/json_walk.cpp $(SRC)/logic/fetch_budget.cpp $(SRC)/core/stall.cpp
+            $(SRC)/logic/json_walk.cpp $(SRC)/logic/fetch_budget.cpp $(SRC)/core/stall.cpp \
+            $(SRC)/logic/http_body.cpp $(SRC)/logic/req_deadline.cpp
 # ArduinoJson from the library folder the firmware itself builds with (6.21.6,
 # MIT, header-only): nothing vendored, so the tests cannot drift from the pin.
 ARDUINOJSON ?= $(HOME)/Documents/Arduino/libraries/ArduinoJson/src
@@ -37,7 +38,7 @@ OPENSSL  ?= $(shell brew --prefix openssl@3 2>/dev/null)
 CRYPTO_I := $(if $(OPENSSL),-I$(OPENSSL)/include)
 CRYPTO_L := $(if $(OPENSSL),-L$(OPENSSL)/lib) -lcrypto
 
-.PHONY: test coverage clean fuzz-tile fuzz-tile-redzone-check
+.PHONY: test coverage clean fuzz-tile fuzz-tile-redzone-check fuzz-chunked
 test: build/run_tests build/run_core
 	./build/run_tests
 	./build/run_core
@@ -56,6 +57,7 @@ build/run_tests: main.cpp minitest.h jpeg_builder.h $(TESTS) $(LOGIC) $(wildcard
 build/run_core: main.cpp minitest.h core_shim.cpp core_shim.h $(CORE_TESTS) $(CORE_SRC) \
                 $(wildcard $(SRC)/core/*.h) $(wildcard $(SRC)/logic/*.h) ../../desktop/shim/Arduino.h \
                 $(SRC)/net/feed_stream.h $(SRC)/net/deadline_stream.h net_shim/Client.h \
+                $(SRC)/net/http_body_client.h $(SRC)/net/deadline_client.h \
                 $(SRC)/config.h
 	@mkdir -p build
 	$(CXX) $(COMMON) $(CORE_INC) $(SAN) -o $@ main.cpp core_shim.cpp $(CORE_TESTS) $(CORE_SRC)
@@ -64,7 +66,8 @@ build/run_core: main.cpp minitest.h core_shim.cpp core_shim.h $(CORE_TESTS) $(CO
 # merged profile of run_tests and run_core, and the firmware modules run_core
 # links are reported beside them. cov_floor.sh then holds every listed file,
 # and tracksApplyPending, to 80% of lines.
-CORE_COV_FILES := $(SRC)/net/feed_stream.h $(SRC)/net/deadline_stream.h
+CORE_COV_FILES := $(SRC)/net/feed_stream.h $(SRC)/net/deadline_stream.h $(SRC)/net/http_body_client.h \
+                  $(SRC)/net/deadline_client.h
 coverage: main.cpp minitest.h $(TESTS) $(LOGIC) core_shim.cpp $(CORE_TESTS) $(CORE_SRC) cov_floor.sh \
           $(TJPGD) $(TJPGD_H)
 	@mkdir -p build
@@ -127,3 +130,20 @@ fuzz-tile-redzone-check: build/fuzz_tile
 	elif grep -q "use-after-poison" build/fuzz/rzcheck/log; then \
 	  echo "redzone check ok: $$(grep -m1 'SUMMARY' build/fuzz/rzcheck/log)"; \
 	else cat build/fuzz/rzcheck/log; echo "redzone check FAILED: wrong report"; exit 1; fi
+
+# Coverage-guided fuzz of the chunked decoder the cloud fallback reads
+# through (logic/http_body, rule 41). Same driver pattern as fuzz-tile; the
+# oracle is test_http_body_fuzz.cpp's differential check against a plain
+# reference decoder, built with -DAR_LIBFUZZER. Seeds are synthetic.
+#   make fuzz-chunked [FUZZ_SECS=60] [FUZZ_SEED=1] [FUZZ_CHUNK_CORPUS=build/fuzz/chunked]
+FUZZ_CHUNK_CORPUS ?= build/fuzz/chunked
+build/fuzz_chunked: fuzz_chunked.cpp test_http_body_fuzz.cpp $(SRC)/logic/http_body.cpp \
+                    $(SRC)/logic/http_body.h $(SRC)/config.h Makefile
+	@mkdir -p build/fuzz
+	$(CXX) $(COMMON) $(SAN) $(FUZZ_COV) -DAR_LIBFUZZER -c -o build/fuzz/chunk_oracle.o test_http_body_fuzz.cpp
+	$(CXX) $(COMMON) $(SAN) $(FUZZ_COV) -c -o build/fuzz/http_body.o $(SRC)/logic/http_body.cpp
+	$(CXX) $(COMMON) $(SAN) -o $@ fuzz_chunked.cpp build/fuzz/chunk_oracle.o build/fuzz/http_body.o
+
+fuzz-chunked: build/fuzz_chunked
+	@mkdir -p $(FUZZ_CHUNK_CORPUS)
+	./build/fuzz_chunked -seed $(FUZZ_SEED) -secs $(FUZZ_SECS) -corpus $(FUZZ_CHUNK_CORPUS)

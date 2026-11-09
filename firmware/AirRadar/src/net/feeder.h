@@ -26,3 +26,12 @@ void feederUpdateSrcName();
 // For /metrics (WP-A). Safe from loop context.
 uint32_t feederParseFailures();
 const char* feederLastParseError();
+
+// Cloud fallback attempts that failed, since boot, and why the last one did:
+// "transport", "http_status", "framing_refused", "body_framing",
+// "body_budget" or "parse" ("none" if none yet). Counted in exactly one
+// place (logic/cloud_gate). Cloud parse failures are counted here and NOT in
+// feederParseFailures(), which stays the local feeder's. Safe from loop
+// context.
+uint32_t feederCloudFailures();
+const char* feederCloudLastFailure();

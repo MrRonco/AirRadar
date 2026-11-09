@@ -1438,6 +1438,16 @@ static void handleMetrics() {
   s += F("# TYPE airradar_feed_last_parse_error gauge\n");
   snprintf(l, sizeof(l), "airradar_feed_last_parse_error{reason=\"%s\"} 1\n",
            feederLastParseError()); s += l;
+  // The cloud fallback's failed attempts (rule 41): the 426 that HIL 15
+  // found reached only the serial log. Counted once per failed attempt in
+  // logic/cloud_gate; a cloud body that does not parse counts here, never
+  // in feed_parse_failures above, which stays the local feeder's.
+  s += F("# TYPE airradar_cloud_failures_total counter\n");
+  snprintf(l, sizeof(l), "airradar_cloud_failures_total %lu\n",
+           (unsigned long)feederCloudFailures()); s += l;
+  s += F("# TYPE airradar_cloud_last_failure gauge\n");
+  snprintf(l, sizeof(l), "airradar_cloud_last_failure{reason=\"%s\"} 1\n",
+           feederCloudLastFailure()); s += l;
   s += F("# TYPE airradar_map_status gauge\n");
   snprintf(l, sizeof(l), "airradar_map_status{reason=\"%s\"} 1\n",
            mapStatusReason()); s += l;
