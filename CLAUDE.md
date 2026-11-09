@@ -455,6 +455,28 @@ reviews.
    so `setReuse(false)` must come after it. Routes, weather, logos and ISS
    still speak HTTP/1.0; their hosts accept it today, and Open-Meteo chunks
    its HTTP/1.1 replies, so moving any of them needs this reader first.
+   **Round 2.** (a) A reset is not a licence to retry. The backoff's
+   exponent is forgotten when the local feeder answers with a body, on
+   `feederKick()` (its sequence travels in `FeederJob`) and while Wi-Fi is
+   down. But no cloud attempt starts less than `AR_CLOUD_MIN_GAP_MS` after
+   the end of a failed one, whatever reset in between. Without that floor, a
+   feeder answering every other poll brought a handshake back every 4 s.
+   The pass itself is `cloudPassPlan()`, so the reset cannot drift out of the
+   path that a host test covers. (b) `DeadlineStream` bounds only a body. The
+   status line and headers are HTTPClient's: no total deadline, and an
+   unbounded `readStringUntil`. The cloud request therefore reads through
+   `net/deadline_client.h`, a subclass of the TLS client. HTTPClient's reads
+   are virtual calls through `NetworkClient*`, so no core patch is needed.
+   It has a 10 s handshake bound (the core's default is 120 s); the other
+   fetches are a v7.4 item. (c) Every failed attempt is
+   `airradar_cloud_failures_total` with a reason, counted in
+   `cloudGateResult()` and nowhere else. A cloud body that does not parse
+   is counted there, never in `airradar_feed_parse_failures`, which stays the
+   local feeder's. (d) Rule 5 applies to what goes on the wire: `addHeader()`
+   used to drop the User-Agent, so adsb.lol now receives one for the first
+   time. It is `AR_USER_AGENT`, the public project name, version and
+   repository URL, which CARTO and Esri already receive. It carries nothing
+   about the device, the network or the owner.
 
 
 ## Threading contract
