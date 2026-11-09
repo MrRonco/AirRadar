@@ -47,6 +47,7 @@ struct ScriptClient : Client {
     return (int)n;
   }
   int peek() override { arrive(); return buf.empty() ? -1 : (unsigned char)buf[0]; }
+  using Client::write;
   size_t write(uint8_t) override { return 0; }
   uint8_t connected() override {
     arrive();

@@ -2,9 +2,17 @@
 // Client.h, 3.3.10): only the virtual interface net/deadline_stream.h uses,
 // with the core's signatures, so the PRODUCTION reader compiles unchanged
 // (R3-C5). Print is folded in (write, flush). Not used by the logic suite.
+//
+// Client also carries the core's connect/stop/bool members so a Client that
+// wraps another (net/http_body_client.h) can override them as on the device.
+// The core declares them pure; here they have inert defaults, so a test's
+// scripted client need not stub what the readers never call.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+
+// Only named, never used, by the readers: the core's is cores/esp32/IPAddress.h.
+class IPAddress {};
 
 class Stream {
  public:
@@ -29,7 +37,13 @@ class Stream {
 
 class Client : public Stream {
  public:
+  virtual int connect(IPAddress, uint16_t) { return 0; }
+  virtual int connect(const char*, uint16_t) { return 0; }
+  using Stream::write;
+  virtual size_t write(const uint8_t*, size_t) { return 0; }
   virtual int read(uint8_t* buf, size_t size) = 0;
   using Stream::read;
+  virtual void stop() {}
   virtual uint8_t connected() = 0;
+  virtual operator bool() { return connected() != 0; }
 };
