@@ -467,8 +467,13 @@ reviews.
    unbounded `readStringUntil`. The cloud request therefore reads through
    `net/deadline_client.h`, a subclass of the TLS client. HTTPClient's reads
    are virtual calls through `NetworkClient*`, so no core patch is needed.
-   It has a 10 s handshake bound (the core's default is 120 s); the other
-   fetches are a v7.4 item. (c) Every failed attempt is
+   The deadline is armed when the virtual `connect(host, port, timeout)`
+   succeeds, not at the GET. DNS, TCP (5 s) and the handshake (10 s here;
+   the core's default is 120 s) have their own bounds, so the budget is all
+   the response's. Its header values are read with their `String` lengths,
+   because an embedded NUL would cut `c_str()` short ("42\0x" reads as 42).
+   The query is built, and refused if need be, before the TLS slot is
+   taken. The other fetches are a v7.4 item. (c) Every failed attempt is
    `airradar_cloud_failures_total` with a reason, counted in
    `cloudGateResult()` and nowhere else. A cloud body that does not parse
    is counted there, never in `airradar_feed_parse_failures`, which stays the
