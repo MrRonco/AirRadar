@@ -435,6 +435,26 @@ reviews.
    completed after NEXT used to push the location step on). An LVGL keyboard carries
    its own close and OK keys: wire them, or they are exits (or dead keys --
    the coordinate keypad's did nothing at all).
+41. **(v7.3) adsb.lol answers HTTP/1.0 with 426, and `HTTPClient::getStream()`
+   does not de-chunk.** The cloud fallback asked in HTTP/1.0 so a body could
+   never be chunked; adsb.lol refuses that with `426 Upgrade Required`, so the
+   fallback never worked, and because `g_feedIsLocal` flips only on a good
+   apply it retried with a full TLS handshake every 2 s (HIL 15/22). It now
+   asks in HTTP/1.1 with `Connection: close` and `Accept-Encoding: identity`,
+   and reads through `net/http_body_client.h`: `getStream()` is the raw
+   socket (HTTPClient.cpp:836; only `writeToStream`/`getString` de-chunk,
+   :885), so the decoder (`logic/http_body`, strict and bounded) sits before
+   `DeadlineStream`, and the deadlines and byte cap count decoded bytes. A
+   200 with a framing we do not read (a content coding, another transfer
+   coding, both length and chunked) is refused unread. A failed cloud attempt
+   backs off from `AR_POLL_CLOUD_MS` to `AR_CLOUD_BACKOFF_CAP_MS`
+   (`logic/cloud_gate`) while the feeder is still tried on every poll. Two
+   traps in the core: `addHeader()` silently drops `User-Agent`,
+   `Connection` and `Accept-Encoding` (:994) -- use the setters -- and
+   `useHTTP10(false)` turns keep-alive back on (`_reuse = !useHTTP10`, :489),
+   so `setReuse(false)` must come after it. Routes, weather, logos and ISS
+   still speak HTTP/1.0; their hosts accept it today, and Open-Meteo chunks
+   its HTTP/1.1 replies, so moving any of them needs this reader first.
 
 
 ## Threading contract
