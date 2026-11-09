@@ -112,7 +112,7 @@ TEST(cloud_gate_local_recovery_resets) {
   for (FeedOutcome o : answered) {
     CloudGate g;
     cloudGateInit(g);
-    for (int i = 0; i < 6; i++) cloudGateResult(g, CLOUD_FAILED, 10000);
+    for (int i = 0; i < 7; i++) cloudGateResult(g, CLOUD_FAILED, 10000);   // 8 s ... 256 s, then the cap
     CHECK_EQ(cloudGateWaitMs(g, 10000), kCap);
     CHECK(!cloudGateAfterLocal(g, o, 12000));
     CHECK_EQ((int)cloudGateFails(g), 0);

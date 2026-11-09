@@ -483,6 +483,24 @@
 #define AR_FEED_LOCAL_BODY_MS   8000
 #define AR_FEED_CLOUD_BODY_MS   15000
 #define AR_FEED_BODY_MAX_BYTES  (4UL * 1024UL * 1024UL)
+// Chunked transfer coding (logic/http_body; the cloud fallback speaks
+// HTTP/1.1, rule 41). A chunk-size line, extensions included, and the
+// trailer section are framing that is read and thrown away: these bound how
+// much of it a server can make us read. A real size line is a few hex digits
+// (an 8-digit size is 4 GB); trailers are rare and short.
+#define AR_HTTP_CHUNK_LINE_MAX  256
+#define AR_HTTP_TRAILER_MAX     1024
+// A failed cloud attempt backs the cloud off (logic/cloud_gate): from
+// AR_POLL_CLOUD_MS, doubling, to this cap. Each attempt is a full TLS
+// handshake (~35 KB of internal heap and the single TLS slot, rule 11), and
+// v7.3.0 made one on every poll for as long as the cloud failed -- every
+// AR_POLL_LOCAL_MS, 1,800 an hour, when it had never reached the cloud. At
+// the cap it is 12 an hour, and at most 7 in the first 10 min. The cost is
+// that a cloud which recovers is used up to 5 min late; the local feeder is
+// still polled on every poll (AR_POLL_LOCAL_MS, or AR_POLL_CLOUD_MS while
+// the cloud is the source), so a feeder that returns is shown as fast as
+// before.
+#define AR_CLOUD_BACKOFF_CAP_MS (5UL * 60UL * 1000UL)
 #define AR_ENRICH_BODY_MS       10000
 #define AR_ISS_BODY_MS          6000
 #define AR_ENRICH_BODY_MAX_BYTES (64UL * 1024UL)
