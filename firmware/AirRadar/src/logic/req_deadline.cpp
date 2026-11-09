@@ -31,6 +31,11 @@ void reqDeadlineCount(ReqDeadline& d, size_t n) {
   d.bytes = sum > d.maxBytes ? d.maxBytes : (uint32_t)sum;   // saturates at the cap
 }
 
-// RED STUB (round 3): a pending deadline never arms.
-void reqDeadlinePend(ReqDeadline&, uint32_t, uint32_t) {}
-void reqDeadlineConnected(ReqDeadline&, uint32_t) {}
+void reqDeadlinePend(ReqDeadline& d, uint32_t limitMs, uint32_t maxBytes) {
+  d = ReqDeadline{0, limitMs, 0, maxBytes, false, false, true};
+}
+
+void reqDeadlineConnected(ReqDeadline& d, uint32_t nowMs) {
+  if (!d.pending) return;                  // once only: a second connect does not restart it
+  reqDeadlineArm(d, nowMs, d.limitMs, d.maxBytes);
+}

@@ -447,10 +447,13 @@ static bool cloudBegin(HTTPClient& http, NetworkClient& client, const char* url)
 // fails is counted by the gate, not by airradar_feed_parse_failures, which
 // stays the LOCAL feeder's (HIL 15 reads it as "a bad local feed").
 static CloudFail cloudReadBody(HTTPClient& http, const FeederJob& job) {
-  const HttpFramingPlan plan = httpFramingPlan(http.header("Transfer-Encoding").c_str(),
-                                               http.header("Content-Encoding").c_str(),
-                                               http.header("Content-Length").c_str(),
-                                               AR_FEED_BODY_MAX_BYTES);
+  // With their lengths: a String keeps an embedded NUL that c_str() would
+  // silently cut at ("42\0x" read as 42) -- refused (code re-check 3).
+  const String te = http.header("Transfer-Encoding");
+  const String ce = http.header("Content-Encoding");
+  const String cl = http.header("Content-Length");
+  const HttpFramingPlan plan = httpFramingPlanN(te.c_str(), te.length(), ce.c_str(), ce.length(),
+                                                cl.c_str(), cl.length(), AR_FEED_BODY_MAX_BYTES);
   if (plan.mode == HF_REFUSE) {
     // Read nothing: a body we cannot frame is not parsed as if we could.
     Serial.printf("[feeder] cloud body refused: %s\n", httpFramingWhyName(plan.why));
@@ -472,23 +475,24 @@ static CloudFail cloudReadBody(HTTPClient& http, const FeederJob& job) {
 // One cloud attempt. why: the failure class when CLOUD_FAILED.
 static CloudResult tryCloud(const FeederJob& job, CloudFail& why) {
   why = CF_NONE;
-  if (!cloudTlsAcquire()) return CLOUD_NOT_TRIED;
   DeadlineClient<WiFiClientSecure> client;
   client.setInsecure();                     // keyless public API, no cert store
   client.setHandshakeTimeout(AR_CLOUD_HANDSHAKE_S);   // the core's default is 120 s
   HTTPClient http;
   char url[kCloudUrlBytes];
-  // Security L1: a query that cannot be formed (off the globe, too long) or
-  // parsed used no network; it is a configuration fault, not an attempt.
-  if (!cloudPointUrl(url, sizeof(url), AR_CLOUD_API, job.homeLat, job.homeLon,
-                     (float)job.rangeKm, AR_CLOUD_RADIUS_NM_CAP) ||
-      !cloudBegin(http, client, url)) {
+  // Security L1/L7: a query that cannot be formed (off the globe, too long)
+  // or parsed uses no network and is not an attempt. Found BEFORE the TLS
+  // slot, so it never takes it or makes the map yield; logged once per change.
+  const bool formed = cloudPointUrl(url, sizeof(url), AR_CLOUD_API, job.homeLat, job.homeLon,
+                                    (float)job.rangeKm, AR_CLOUD_RADIUS_NM_CAP) &&
+                      cloudBegin(http, client, url);
+  if (cloudGateNoteUrl(s_cloudGate, formed, job.kickSeq))
     Serial.println("[feeder] cloud url refused - not attempted");
-    tlsRelease();
-    return CLOUD_NOT_TRIED;
-  }
-  // Security M2: connect, TLS, request and headers, all inside one deadline.
-  client.armDeadline(AR_CLOUD_HEAD_MS, AR_CLOUD_HEAD_MAX_BYTES);
+  if (!formed || !cloudTlsAcquire()) return CLOUD_NOT_TRIED;
+  // Security M2: the request and its headers inside one deadline, from the
+  // moment connect() succeeds (code re-check 1: DNS, TCP and TLS have their
+  // own bounds and do not eat this one).
+  client.armDeadlineOnConnect(AR_CLOUD_HEAD_MS, AR_CLOUD_HEAD_MAX_BYTES);
   const int code = http.GET();     // an unknown Transfer-Encoding is already < 0 here
   if (client.deadlinePassed()) Serial.println("[feeder] cloud headers cut off at the deadline");
   client.disarmDeadline();         // the body has its own budget (DeadlineStream)

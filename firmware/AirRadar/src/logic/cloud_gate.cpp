@@ -107,5 +107,13 @@ uint32_t cloudGateWaitMs(const CloudGate& g, uint32_t nowMs) {
 
 uint16_t cloudGateFails(const CloudGate& g) { return g.bo.fails; }
 
-// RED STUB (round 3): every refusal is logged.
-bool cloudGateNoteUrl(CloudGate&, bool formed, uint32_t) { return !formed; }
+bool cloudGateNoteUrl(CloudGate& g, bool formed, uint32_t kickSeq) {
+  if (formed) {
+    g.urlRefusedLogged = false;             // the next refusal is news again
+    return false;
+  }
+  if (g.urlRefusedLogged && g.urlRefusedSeq == kickSeq) return false;
+  g.urlRefusedLogged = true;
+  g.urlRefusedSeq = kickSeq;
+  return true;
+}

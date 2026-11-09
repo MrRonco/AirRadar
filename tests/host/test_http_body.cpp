@@ -178,6 +178,8 @@ TEST(http_framing_with_lengths_matches_the_c_string_plan) {
   const HttpFramingPlan n = httpFramingPlanN(nullptr, 0, nullptr, 0, nullptr, 0, 1000);
   CHECK_EQ(n.mode, HF_CLOSE);
   CHECK_EQ(n.why, HFW_OK);
+  // A null value that claims a length is not a value we can read: refused.
+  CHECK_EQ(httpFramingPlanN(nullptr, 3, nullptr, 0, nullptr, 0, 1000).mode, HF_REFUSE);
 }
 
 // ---------------------------------------------------------------- decoder

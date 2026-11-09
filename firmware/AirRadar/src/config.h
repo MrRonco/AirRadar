@@ -508,12 +508,17 @@
 // bring the handshakes back every ~4 s. The cloud's own cadence: a failing
 // cloud is never asked more often than a working one.
 #define AR_CLOUD_MIN_GAP_MS     AR_POLL_CLOUD_MS
-// The cloud request before its body (net/deadline_client.h): connect, TLS,
-// the request and every status and header line, from the GET. HTTPClient's
-// own header loop restarts its 12 s idle clock on every line and grows each
-// line without bound, so a peer dripping header bytes could hold the feeder
-// task and the TLS slot for ever. Past either bound every read fails and the
-// GET returns an error. The body then has AR_FEED_CLOUD_BODY_MS of its own.
+// The cloud request before its body (net/deadline_client.h): the request and
+// every status and header line, timed from the moment connect() succeeds.
+// DNS, the TCP connect (HTTPClient's 5 s) and the TLS handshake
+// (AR_CLOUD_HANDSHAKE_S) are bounded on their own and do not eat it.
+// HTTPClient's own header loop restarts its 12 s idle clock on every line
+// and grows each line without bound, so a peer dripping header bytes could
+// hold the feeder task and the TLS slot for ever. Past either bound every
+// read fails and the GET returns an error. The body then has
+// AR_FEED_CLOUD_BODY_MS of its own. Worst case for one attempt, slot to
+// release: AR_TLS_ESSENTIAL_WAIT_MS 12 s + DNS (lwIP's own bound) + TCP 5 s
+// + TLS 10 s + this 20 s + body 15 s = 62 s plus DNS.
 #define AR_CLOUD_HEAD_MS        20000
 #define AR_CLOUD_HEAD_MAX_BYTES 8192
 // The TLS handshake itself cannot be wrapped (it runs inside connect()); the

@@ -38,7 +38,9 @@ struct Drip : ESPLwIPClient {
     t0 = g_hostMs;
     return connectOk;
   }
-  int connect(IPAddress, uint16_t, int32_t) override { return connect("ip", 0, 0); }
+  // Qualified: a virtual call would land in DeadlineClient's host overload
+  // and hide whether its IP overload is hooked.
+  int connect(IPAddress, uint16_t, int32_t) override { return Drip::connect("ip", 0, 0); }
 
   size_t due() const {
     if (dripMs == 0) return bytes.size();
@@ -325,6 +327,7 @@ TEST(deadline_client_no_connection_no_deadline) {
   size_t longest = 0;
   CHECK_EQ(getHeaders(c, 60000, &longest), kConnRefused);
   g_hostMs += 100000;
+  CHECK_EQ(c.available(), 3);                     // reads are not cut
   CHECK(!c.deadlinePassed());
   c.disarmDeadline();
   c.connectOk = 1;
@@ -339,5 +342,6 @@ TEST(deadline_client_no_connection_no_deadline) {
   CHECK(!d.deadlinePassed());
   IPAddress ip;
   CHECK_EQ(d.connect(ip, 443, 5000), 1);
-  CHECK(d.deadlinePassed());                      // a 0 ms budget: passed at the connection
+  CHECK_EQ(d.available(), 0);                     // a 0 ms budget: passed at the connection
+  CHECK(d.deadlinePassed());
 }

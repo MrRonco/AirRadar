@@ -268,8 +268,15 @@ size_t chunkDecode(ChunkDecoder& d, const uint8_t* in, size_t n, size_t* used,
   return w;
 }
 
-// RED STUB (round 3): the lengths are ignored.
-HttpFramingPlan httpFramingPlanN(const char* te, size_t, const char* ce, size_t,
-                                 const char* clen, size_t, uint32_t maxBody) {
+// One C string exactly: no NUL before `len` (a null pointer is absent).
+static bool wholeCString(const char* s, size_t len) {
+  if (!s) return len == 0;
+  return memchr(s, '\0', len) == nullptr;
+}
+
+HttpFramingPlan httpFramingPlanN(const char* te, size_t teLen, const char* ce, size_t ceLen,
+                                 const char* clen, size_t clenLen, uint32_t maxBody) {
+  if (!wholeCString(te, teLen) || !wholeCString(ce, ceLen) || !wholeCString(clen, clenLen))
+    return refuse(HFW_EMBEDDED_NUL);
   return httpFramingPlan(te, ce, clen, maxBody);
 }
