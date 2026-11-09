@@ -50,12 +50,14 @@ struct Drip : Client {
   uint8_t connected() override { return 1; }    // the peer never lets go
 };
 
-// Stream::timedRead() and readStringUntil(), Stream.cpp:31-40 and :239.
+// Stream::timedRead() and readStringUntil(), Stream.cpp:31-40 and :239,
+// with host time passing on each empty poll as real time does on the device.
 int timedRead(Stream& s) {
   const uint32_t start = millis();
   do {
     const int c = s.read();
     if (c >= 0) return c;
+    g_hostMs += 1;                      // a real poll takes time; without it a wait never ends
   } while (millis() - start < s.getTimeout());
   return -1;
 }
@@ -232,4 +234,19 @@ TEST(deadline_client_every_read_fails_once_passed) {
   p.bytes = "xy";
   CHECK_EQ(p.read(), (int)'x');
   CHECK(!p.deadlinePassed());
+}
+
+// HTTPClient reads its headers a byte at a time, but a bulk read must not
+// carry the count past the cap either: it is clamped to what is left.
+TEST(deadline_client_a_bulk_read_stops_at_the_cap) {
+  g_hostMs = 1000;
+  DeadlineClient<Drip> c;
+  c.bytes = std::string(64, 'e');
+  c.armDeadline(AR_CLOUD_HEAD_MS, 10);
+  uint8_t b[64];
+  CHECK_EQ(c.read(b, 4), 4);
+  CHECK_EQ(c.read(b, sizeof b), 6);
+  CHECK_EQ(c.pos, (size_t)10);
+  CHECK_EQ(c.read(b, sizeof b), -1);
+  CHECK(c.deadlinePassed());
 }

@@ -295,6 +295,11 @@ TEST(cloud_gate_classifies_a_failed_attempt) {
   CHECK_EQ((int)cloudFailClass(200, false, false, false, FPE_NO_ARRAY), (int)CF_PARSE);
   CHECK_EQ((int)cloudFailClass(200, false, false, false, FPE_NO_MEMORY), (int)CF_PARSE);
   CHECK_EQ((int)cloudFailClass(200, false, false, false, FPE_OK), (int)CF_NONE);
+  // A feed that parsed has been applied (fetchParse posted it): whatever
+  // the body client or the budget said afterwards, it is not a failure.
+  CHECK_EQ((int)cloudFailClass(200, false, true, false, FPE_OK), (int)CF_NONE);
+  CHECK_EQ((int)cloudFailClass(200, false, false, true, FPE_OK), (int)CF_NONE);
+  CHECK_EQ((int)cloudFailClass(200, false, true, true, FPE_OK), (int)CF_NONE);
 }
 
 TEST(cloud_gate_across_the_millis_wrap) {

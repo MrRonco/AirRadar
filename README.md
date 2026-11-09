@@ -267,8 +267,10 @@ New in v7.3.0, `/metrics` also says **why** something is missing:
 |---|---|
 | `airradar_map_status{reason="..."}` | `ok`, `none`, `provider_placeholder`, `identical_tiles`, `tile_fetch_failed`, `tile_decode_failed`, `no_memory` or `tls_busy` — a blank map explained without a serial cable |
 | `airradar_fs_ok{state="..."}` | `1` while the cache partition is usable; `0` with `unmountable`, `format_failed` or `no_partition` means no map, logo or route cache this boot (see `firmware/BUILD.md` for the manual erase) |
-| `airradar_feed_parse_failures` | Feeder bodies that arrived but could not be used. Rising while `airradar_feed_local` stays 1 means "feed too large or malformed", not "feeder down" |
+| `airradar_feed_parse_failures` | Local feeder bodies that arrived but could not be used. Rising while `airradar_feed_local` stays 1 means "feed too large or malformed", not "feeder down" |
 | `airradar_feed_last_parse_error{reason="..."}` | `ok`, `no_aircraft_array`, `truncated`, `bad_element`, `element_too_big`, `bad_separator` or `no_memory` (the device's own allocation failed). While the latest poll has such a body, the panel's Overview status row reads `FEED · <reason>` in amber instead of `STALE` |
+| `airradar_cloud_failures_total` | Cloud fallback attempts that failed since boot. Rising means the local feeder is not reachable and the cloud is not answering usably either; attempts are backed off from 8 s to 5 min. A cloud body that does not parse counts here, not in `airradar_feed_parse_failures` |
+| `airradar_cloud_last_failure{reason="..."}` | `none`, `transport` (DNS, connect, TLS or a timeout, including the header deadline), `http_status` (anything but 200), `framing_refused` (a 200 whose framing is not read), `body_framing`, `body_budget` (the body's deadline or byte cap) or `parse` |
 | `airradar_tracks_evicted` | Stale tracks displaced by a nearer new aircraft when the 40-track table is full |
 | `airradar_tracks_dropped` | New aircraft that found no slot at all. Should stay 0 |
 

@@ -57,7 +57,8 @@ const char* cloudFailName(CloudFail f);
 // for a transport error), whether the framing was refused, whether the body
 // client failed, whether the body budget cut it off, and the parse result.
 // The first fault in that order wins: a broken frame or a cut-off body is
-// what made the parse fail, not a second fault.
+// what made the parse fail, not a second fault. A 200 that parsed is
+// CF_NONE whatever came after: fetchParse has already applied it.
 CloudFail cloudFailClass(int httpCode, bool framingRefused, bool bodyFailed, bool bodyCut,
                          FeedParseErr perr);
 
