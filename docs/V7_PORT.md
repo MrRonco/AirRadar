@@ -199,6 +199,16 @@ decaying because an ICAO is written once, ever.
 These are **mitigations, not cures**, and the source comments say so. A flash
 write will always shake this panel.
 
+**v7.3.0: frequency ran out.** The release candidates held the route cache to
+one write per 4 h and logos to one per 45 s behind a shared 5 s guard, and a
+21 h soak of RC3 still logged 16 `logos` and 9 `rtcache` shakes: the new logo
+header check rejected every v7.2.6 file, so each was saved again. XIP from
+PSRAM and esp_lcd bounce buffers were both measured on the panel and failed.
+So v7.3.0 removed the writes at their source: logos and routes are RAM only
+and are fetched again after a reboot, the `rtcache` stage is gone, and the map
+cache, written after a range or location change or on a boot with no valid
+cache, is the one FATFS writer left (`CLAUDE.md` rule 22).
+
 ### Hypotheses falsified on the way, so they are not retried
 
 Observer `/metrics` polling · TLS handshake load · logo fetch/decode (the *fetch*

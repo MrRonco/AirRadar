@@ -266,7 +266,7 @@ New in v7.3.0, `/metrics` also says **why** something is missing:
 | Series | Reads |
 |---|---|
 | `airradar_map_status{reason="..."}` | `ok`, `none`, `provider_placeholder`, `identical_tiles`, `tile_fetch_failed`, `tile_decode_failed`, `no_memory` or `tls_busy` — a blank map explained without a serial cable |
-| `airradar_fs_ok{state="..."}` | `1` while the cache partition is usable; `0` with `unmountable`, `format_failed` or `no_partition` means no map, logo or route cache this boot (see `firmware/BUILD.md` for the manual erase) |
+| `airradar_fs_ok{state="..."}` | `1` while the cache partition is usable; `0` with `unmountable`, `format_failed` or `no_partition` means no map cache this boot (see `firmware/BUILD.md` for the manual erase) |
 | `airradar_feed_parse_failures` | Local feeder bodies that arrived but could not be used. Rising while `airradar_feed_local` stays 1 means "feed too large or malformed", not "feeder down" |
 | `airradar_feed_last_parse_error{reason="..."}` | `ok`, `no_aircraft_array`, `truncated`, `bad_element`, `element_too_big`, `bad_separator` or `no_memory` (the device's own allocation failed). While the latest poll has such a body, the panel's Overview status row reads `FEED · <reason>` in amber instead of `STALE` |
 | `airradar_cloud_failures_total` | Cloud fallback attempts that failed since boot. Rising means the local feeder is not reachable and the cloud is not answering usably either; attempts are backed off from 8 s to 5 min. A cloud body that does not parse counts here, not in `airradar_feed_parse_failures` |
@@ -330,7 +330,7 @@ interface and the 8 MB of PSRAM, and they go together. An SPI display cannot mov
 800×480×16 bits fast enough to redraw a live map; the RGB parallel bus can, because the
 panel's DMA scans a framebuffer held in PSRAM continuously. That framebuffer is 768 KB,
 which is why 8 MB of PSRAM rather than 2 MB is the deciding spec. The 16 MB flash then
-leaves nearly 10 MB of FATFS free for the map, logo and route caches — enough that,
+leaves nearly 10 MB of FATFS free for the map cache — enough that,
 with a map cached, the device draws it about five seconds after power-on, before Wi-Fi
 has even associated.
 
@@ -584,7 +584,7 @@ PSRAM framebuffer continuously at roughly 25 MB/s, and that is most of the avail
 bandwidth — so every widget write is change-cached and nothing repaints unless the
 value actually changed.
 
-**Three FATFS caches**, because the network is the fragile part:
+**One FATFS cache**, because the network is the fragile part:
 
 - `/mp/r<km>` — the stitched base map, fetched once and reused indefinitely. It is on
   screen about 5 seconds after boot, *before Wi-Fi finishes associating.* Since v7.3.0
@@ -596,12 +596,14 @@ value actually changed.
   cached by v7.2.x has no record, and one from an older recipe has the wrong one: either
   is not drawn and not deleted, and the first verified fetch of that range overwrites it
   in place. Nothing is written to flash at boot to get there.
-- `/lg/<ICAO>` — airline logos, with a 24-slot RAM tier in front. Each file carries a
-  small header and checksum, only a logo that arrived whole and decoded is ever
-  written, and the folder is capped at 512 files.
-- `/rt/tbl` — resolved routes. A callsign's route is static, so caching it means origin
-  and destination survive both a reboot and a network outage. Records that would not
-  pass today's validation are dropped at load and fetched again.
+
+Airline logos (24 slots) and resolved routes (192 callsigns) are cached in **RAM
+only**, and fetched again after a reboot, one at a time as aircraft appear. Until
+v7.3.0 they were also kept on flash, but every flash write makes the whole screen
+shake for up to a third of a second (below), and no schedule made that rare enough.
+An older version's `/lg/` and `/rt/tbl` files stay on the partition unused, because
+deleting them would be a flash write too. To reclaim the space, erase the cache
+region as `firmware/BUILD.md` describes (settings are kept; the map is fetched again).
 
 **Track lifecycle.** Fresh under 20 s draws a solid glyph. From 20–60 s it goes
 translucent and *coasts* — position extrapolated from the last known heading and speed.
@@ -753,8 +755,10 @@ starves the panel DMA — flash and PSRAM share the MSPI bus, and
 `CONFIG_SPI_FLASH_AUTO_SUSPEND` is disabled in the prebuilt libraries, so a
 write cannot be suspended. A 2,592-byte logo cost 222 ms of blocked bus. Cost is
 fixed overhead rather than bytes, so chunking makes small writes *worse*;
-frequency is the only lever. Logo and route saves are now spread out — measured
-over 7.6 hours, from roughly one shake a minute to one an hour.
+frequency is the only lever. Logo and route saves were spread out — measured
+over 7.6 hours, from roughly one shake a minute to one an hour — and v7.3.0 removes
+them: logos and routes are RAM only, so the map cache, written after a range or
+location change, is the one flash writer left.
 
 **Corrected in v7.2.5: a viewing distance nobody had measured.** Two design reviews
 and six source comments reasoned from "read from 1–3 metres, ambient" — a figure this
