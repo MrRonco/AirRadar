@@ -162,6 +162,48 @@ for SH in $BASHES; do
     ok "$tag map-reject fails when maptiles.cpp is missing" ||
     bad "$tag map-reject with no maptiles.cpp (rc $rc)"
 
+  # -- fatfs-owner: the map cache is the only thing that touches FATFS ---------------
+  # Rule 22, v7.3.0 option B: every FATFS write is a whole-screen shake, so the
+  # logo and route tiers were taken off flash. Nothing compiles logos.cpp or
+  # enrich.cpp on the host, so the gate holds the property: FFat, the other
+  # flash filesystems, raw partition/flash writes and the flash gate's calls
+  # appear in code only in net/maptiles.cpp and net/fscache.{cpp,h}.
+  SRC=firmware/AirRadar/src
+  for v in "net/logos.cpp|#include <FFat.h>" \
+           "net/enrich.cpp|  File f = FFat.open(kRouteFile, FILE_WRITE);" \
+           "net/logos.cpp|  if (FFat.exists(p)) FFat.remove(p);" \
+           "ui/ui_settings.cpp|  fsFlashNote(millis());" \
+           "net/logos.cpp|  if (fsFlashQuiet(now)) save();" \
+           "svc/web.cpp|  LittleFS.begin(true);" \
+           "core/state.cpp|  esp_partition_erase_range(p, 0, 4096);" \
+           "../AirRadar.ino|  SPIFFS.remove(\"/x\");"; do
+    file=${v%%|*}; code=${v#*|}
+    F="$T/fso-$RANDOM"; mkfixture "$F"
+    mkdir -p "$(dirname "$F/$SRC/$file")"
+    { echo '// fixture'; echo "$code"; } > "$F/$SRC/$file"; commit_all "$F" "fatfs $file"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    want=$(cd "$F" && python3 -c 'import os,sys; print(os.path.normpath(sys.argv[1]))' "$SRC/$file")
+    if [ $rc -ne 0 ] && grep -q "FAIL \[fatfs-owner\] $want:2" "$T/out" &&
+       [ "$(grep -c "FAIL \[fatfs-owner\]" "$T/out")" -eq 1 ]; then
+      ok "$tag fatfs-owner fails on $file: ${code:0:28}"
+    else
+      bad "$tag fatfs-owner on $file (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    fi
+  done
+  # Allowed: the owners themselves, a comment naming an operation, an include
+  # of fscache.h (web.cpp reads fsCacheState() for /metrics) and a lookalike.
+  F="$T/fso-ok-$RANDOM"; mkfixture "$F"
+  printf '%s\n' '#include <FFat.h>' 'bool fsCacheMount() { return FFat.begin(false); }' \
+    'void fsFlashNote(uint32_t nowMs) { flashGateNote(s_gate, nowMs); }' > "$F/$SRC/net/fscache.cpp"
+  printf '%s\n' 'void fsFlashNote(uint32_t nowMs);' > "$F/$SRC/net/fscache.h"
+  printf '%s\n' '// v7.2.6 called FFat.remove(path) here; a delete is a flash write.' \
+    '#include "../net/fscache.h"' 'const char* s = fsCacheState();' \
+    'int myFFatCount = 0;   // an identifier that merely contains the name' > "$F/$SRC/net/logos.cpp"
+  commit_all "$F" "owners"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -eq 0 ] && ok "$tag fatfs-owner allows the owners, comments and lookalikes" ||
+    bad "$tag fatfs-owner allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
+
   # -- L10: an identifier inside a flasher binary must fail the gate ----------------
   F="$T/l10-$RANDOM"; mkfixture "$F"
   mkbin "$F/flasher/fw.bin" "$ID1"
