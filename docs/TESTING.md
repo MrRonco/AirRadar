@@ -39,7 +39,7 @@ in most rows.
 | Area | Today | Gap |
 |---|---|---|
 | CI | **None.** There is no workflow; `.github/` holds only `FUNDING.yml`. | Every gate below. |
-| Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **412 + 44 tests, 0 failed checks**, 41 logic files, plus the vendored TJpgDec (`third_party/tjpgd/`, C, same sanitizers). It links OpenSSL 3's libcrypto as the oracle for the OTA framing. A second binary, `run_core`, links real firmware modules the logic suite cannot reach (`core/tracks.cpp` with `desktop/shim/`, and `net/feed_stream.h` with ArduinoJson 6.21.6 from the Arduino library folder), because the round-2 review's mutants survived exactly there. Since rc3 it also runs the production feed reader, `DeadlineStream` and `StreamByteReader` from `net/deadline_stream.h`, over a scripted client (`tests/host/net_shim/Client.h` carries the core's `Stream`/`Client` interface), so the budget stops and the no-over-read property are tested on the classes the device runs. Since rule 41 it also runs `net/http_body_client.h`, the cloud fallback's de-chunking reader, in front of that `DeadlineStream` (the shim's `Client` gained the core's `connect`/`stop`/`bool` members for it), and `net/deadline_client.h`, the cloud request's header deadline. That one runs under a copy of the core's header-reading loop, for which the shim's `Stream` gained `getTimeout()`. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
+| Unit tests | `tests/host/` builds `firmware/AirRadar/src/logic/` (plain C++17, no Arduino, FreeRTOS, LVGL or ArduinoJson includes) with a small single-header runner, `minitest.h`, under **ASan + UBSan** and `-Werror`. At v7.3.0: **398 + 44 tests, 0 failed checks**, 42 logic files, plus the vendored TJpgDec (`third_party/tjpgd/`, C, same sanitizers). It links OpenSSL 3's libcrypto as the oracle for the OTA framing. A second binary, `run_core`, links real firmware modules the logic suite cannot reach (`core/tracks.cpp` with `desktop/shim/`, and `net/feed_stream.h` with ArduinoJson 6.21.6 from the Arduino library folder), because the round-2 review's mutants survived exactly there. Since rc3 it also runs the production feed reader, `DeadlineStream` and `StreamByteReader` from `net/deadline_stream.h`, over a scripted client (`tests/host/net_shim/Client.h` carries the core's `Stream`/`Client` interface), so the budget stops and the no-over-read property are tested on the classes the device runs. Since rule 41 it also runs `net/http_body_client.h`, the cloud fallback's de-chunking reader, in front of that `DeadlineStream` (the shim's `Client` gained the core's `connect`/`stop`/`bool` members for it), and `net/deadline_client.h`, the cloud request's header deadline. That one runs under a copy of the core's header-reading loop, for which the shim's `Stream` gained `getTimeout()`. | No CI run and no 32-bit build (§4.2). Much of §3.1 is still `static` inside `svc/web.cpp` and `net/feeder.cpp` (the Host/Origin check, `htmlEscape`, `parsePlane`). |
 | Coverage | `make -C tests/host coverage` (clang source-based) over **both** binaries, one merged profile. It reports every logic file plus `net/feed_stream.h`, `net/deadline_stream.h`, `net/http_body_client.h` and `net/deadline_client.h`, and `tests/host/cov_floor.sh` **fails the run** if any of them, or `tracksApplyPending` in `core/tracks.cpp`, is below 80% of lines. At rule 41 round 3: lowest file `map_sched.cpp` 96.7%, every `net/` reader 100% of lines, but not of branches (`feed_stream.h` 92.1%, `deadline_stream.h` 92.3%, `http_body_client.h` 92.9%, `deadline_client.h` 100%); `tracksApplyPending` 98.7%; total 99.49% of lines. The floor gates lines only. | The rest of `core/tracks.cpp` (selection, dead reckoning) is reported per function but not gated: 51.7% of the file. |
 | Browser tests | `tests/web/`: Playwright tests for the console (`console_csp`, `console_xss`, via `run.sh`) and the flasher (`flasher.test.mjs`, via `npm test`, Playwright pinned by lockfile). | Not in CI; no axe scan. |
 | Release checks | `tests/release/no-diag-endpoints.sh` (no `AR_DIAG` endpoint in a release ELF) and `ota-rollback-hook.sh` (the `verifyRollbackLater` override is linked); `tests/tools/test_ota_sign.sh` (the signer, with throwaway keys); `tests/tools/test_release_out.sh` (`release-build.sh --out` refuses anything but its own output). | Run by hand. |
@@ -192,7 +192,7 @@ test, it becomes one, so the lesson can't be lost.
 | 18 and 29: counters and comparable counts | Every metric published on `/metrics` must be written somewhere (a policy check over `web.cpp` and the metric sources), and the `OF n` disclosure test compares the same population. |
 | 20: `LV_INV_BUF_SIZE` overflow | Harness: the crowded scenario must never produce a full-screen flush after the first frame (§4.7). |
 | 8 and 19: change-cache every write; z-order invalidates the parent | Harness: a static scenario must flush **zero** pixels on later ticks (§4.7). For the scope, paid by `desktop --check discraise`: the z-order is fixed at build, no new aircraft or ISS pass invalidates the whole disc, and nothing changing flushes 0 px inside it. |
-| 22: every FATFS write shakes, so only the map cache writes | `tools/policy-check.sh` `fatfs-owner`, tested by `tests/tools/test_policy_check.sh`: FATFS, the other flash filesystems, raw flash writes and `fsFlash*` calls outside `net/maptiles.cpp` and `net/fscache.*` fail, by file and line. `test_flash_gate.cpp`: the map's open waits 5 s after any earlier flash operation, and its chunks never wait. The v7.3.0 release candidates' route-flush schedule tests went with the route mirror. |
+| 22: every FATFS write shakes, so only the map cache writes | `tools/policy-check.sh` `fatfs-owner`, tested by `tests/tools/test_policy_check.sh`: outside `net/maptiles.cpp` and `net/fscache.*`, a filesystem or flash operation fails by file and line. It is a tripwire, not a proof (§4.11). `test_flash_gate.cpp`: the map's open waits 5 s after any earlier flash operation, and its chunks never wait. The v7.3.0 release candidates' route-flush schedule tests went with the route mirror. |
 | 24: the cache covers the recipe | Changing `AR_MAP_RECIPE` must fail every file's trailer, and so must a style or tint constant (assert they all feed it). The key decides only the place (`test_cache_rec.cpp`). |
 | 26: the content box subtracts the border | A harness assertion: `lv_obj_get_content_width()` of each card equals `CONTENT_W` in `ui_cards.cpp`. Comparing the constant with its own formula would prove nothing (rule 27); comparing it with what LVGL actually lays out does. |
 | 28: the merged image uses `--flash-mode keep` | Image test: byte 2 of the merged image is `0x02`, and each component is byte-identical to the build output (§4.9). |
@@ -542,12 +542,33 @@ items below that it does not yet cover are still to do.
   switch it off.
 - **Only the map cache touches FATFS (`fatfs-owner`).** Rule 22, v7.3.0:
   logos and routes are RAM only. Neither `net/logos.cpp` nor
-  `net/enrich.cpp` is compiled by a host test, so the gate fails on `FFat`,
-  `LittleFS`, `SPIFFS`, a raw partition or flash write or erase, or an
-  `fsFlash*` call anywhere in `firmware/AirRadar/` outside
-  `net/maptiles.cpp` and `net/fscache.{cpp,h}`. Comments are stripped. Reads
-  count too: a read-only tier with no writer rots, and the next change adds
-  the writer.
+  `net/enrich.cpp` is compiled by a host test, so the gate trips on any of
+  these anywhere in `firmware/AirRadar/` outside `net/maptiles.cpp` and
+  `net/fscache.{cpp,h}`:
+  - `FFat`, `LittleFS` or `SPIFFS`;
+  - a raw partition or flash write or erase;
+  - `esp_vfs_fat_*`, `fopen`/`freopen` or a FatFs `f_*()` call;
+  - a string literal starting `/ffat`;
+  - an `#include` of `FS.h`, `FFat.h`, `SD.h`, `SPIFFS.h`, `LittleFS.h` or
+    the FatFs and wear-levelling headers;
+  - an `fsFlash*()` or `fsCacheMount()` call.
+
+  It scans every C and C++ extension, `.hpp`, `.inc` and `.tpp` included. A
+  small lexer drops comments and the *contents* of string literals first, so
+  `"http://x"` cannot hide the rest of its line. Reads count too: a
+  read-only tier with no writer rots, and the next change adds the writer.
+
+  **It is a tripwire, not a guarantee.** These get past it:
+  - a name built by token pasting or a macro;
+  - a call through a function pointer, or through a wrapper defined in an
+    owner;
+  - a raw string `R"(...)"`;
+  - code under `#if 0`;
+  - a path built at run time;
+  - an untracked file.
+
+  It makes the ordinary way of bringing a tier back fail loudly. Keeping it
+  out is still review's job.
 - **Known leaked captures stay out.** The blob ids of every capture the
   2026-11-06 leak hunt found are listed in the script, so a revert or
   cherry-pick cannot bring one back.

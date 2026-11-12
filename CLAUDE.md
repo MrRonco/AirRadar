@@ -178,8 +178,10 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    at idle). So since v7.3.0 **logos and routes are RAM only**, and the map
    cache is the one thing that writes FATFS while the panel runs: after a
    range or location change, a recipe bump, or a boot with no valid cache
-   (`tools/policy-check.sh` `fatfs-owner` holds it). A new persistent tier
-   is a new shake, and needs a reason that beats one.
+   (`tools/policy-check.sh` `fatfs-owner` is the tripwire for it: it trips on
+   the ordinary ways in, not on a macro, a function pointer or a wrapper, so
+   review still holds the line). A new persistent tier is a new shake, and
+   needs a reason that beats one.
 23. **Shake vs flicker is the triage.** A *whole-screen shake* is the RGB panel's
    DMA starved of PSRAM bandwidth — look for MSPI contention: flash writes, or
    rule 2's modem sleep. A *local flicker or tear* is an oversized LVGL repaint —
@@ -379,9 +381,9 @@ reviews.
    *file*: a stale `s_cacheOnlyRange` could write a 150 km map into `/mp/r50`
    for good, and a logo whose decode failed was stored as a white chip for
    good. `/mp/r<km>` now ends in a 24-byte trailer (recipe, range, lat/lon,
-   CRC-32), and each `/lg/<ICAO>` began with an 8-byte header until logos
-   went RAM only (rule 22), both written in the same pass as the pixels, so
-   they cost no extra write. A file
+   CRC-32), written in the same pass as the pixels, so it costs no extra
+   write. Until logos went RAM only (rule 22), each `/lg/<ICAO>` began with
+   an 8-byte header written the same way. A file
    that fails its check is **ignored, not deleted**: a delete is a flash write,
    and the refetch overwrites it in place anyway. `/rt/tbl` was re-validated
    record by record at load instead, until routes went RAM only too. A v7.2.x map (no trailer) and a file
