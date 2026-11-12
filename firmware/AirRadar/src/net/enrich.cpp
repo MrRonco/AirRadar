@@ -14,12 +14,10 @@
 #include <ArduinoJson.h>
 #include <ctype.h>
 #include <esp_heap_caps.h>
-#include <FFat.h>
 #include "enrich.h"
 #include "../core/tracks.h"
 #include "logos.h"                             // logosIcaoFromFlight: airline test
 #include "deadline_stream.h"
-#include "fscache.h"
 #include "../logic/route_table.h"
 
 // ---------- file-local constants ----------
@@ -32,120 +30,35 @@ static const size_t   kUrlMax        = 240;
 static const uint32_t kTlsRetryMs    = 30000;  // re-arm delay when the TLS gate is shut
 
 // ============================================================
-//  Persistent route cache
+//  Route cache (RAM)
 // ============================================================
 // A callsign's route does not change, so asking adsbdb for it more than once
-// is waste — and worse, it makes routes hostage to internal heap: once free
+// is waste -- and worse, it makes routes hostage to internal heap: once free
 // heap falls under AR_TLS_HEAP_FLOOR the gate shuts and every lookup is shed,
 // which is why the origin/destination row kept going blank an hour into a
 // boot. Cached routes need no network, no TLS and no heap, so they survive
-// both the gate closing and a reboot.
+// the gate closing.
 //
-// One flat table in PSRAM, mirrored to /rt/tbl. 192 x 48 B = 9 KB.
+// One flat table in PSRAM. 192 x 48 B = 9 KB.
+//
+// RAM only since v7.3.0. Up to rc4 it was mirrored to /rt/tbl, and no flush
+// schedule made that acceptable: every write is a 300-345 ms bus stall with
+// zero pixels flushed and the whole screen shakes (rule 22), and a 21 h soak
+// still logged nine. After a reboot each route is fetched again as its
+// aircraft appears, one per AR_POLL_ROUTE_MS. The old /rt/tbl stays on the
+// partition as dead bytes (logic/route_table.h).
 //
 // LOOP CONTEXT ONLY (security review C6). The route task used to store into
-// this table itself, unlocked, on core 0 while loop() searched and flushed it;
-// it now posts its answer through g_routeRes* and enrichApplyRoute() stores
-// it. See logic/route_table.h.
+// this table itself, unlocked, on core 0 while loop() searched it; it now
+// posts its answer through g_routeRes* and enrichApplyRoute() stores it. See
+// logic/route_table.h.
 static const int    kRouteMax     = 192;
-static const char   kRouteFile[]  = "/rt/tbl";
-// When to write it: config.h AR_ROUTE_FLUSH_* (each write stalls the LCD DMA
-// ~327 ms, so as rarely as a power cut can afford).
-static const RouteFlushTimes kRouteFlush = {AR_ROUTE_FLUSH_QUIET_MS, AR_ROUTE_FLUSH_MAX_MS,
-                                            AR_ROUTE_FLUSH_RETRY_MS, AR_ROUTE_FLUSH_MIN_GAP_MS};
-static_assert(AR_ROUTE_FLUSH_RETRY_MS <= AR_ROUTE_FLUSH_QUIET_MS &&
-              AR_ROUTE_FLUSH_QUIET_MS <= AR_ROUTE_FLUSH_MIN_GAP_MS &&
-              AR_ROUTE_FLUSH_MIN_GAP_MS <= AR_ROUTE_FLUSH_MAX_MS,
-              "route flush: retry <= quiet <= gap <= bound");
 static RouteTable   s_routes      = {};
-static bool         s_rtFsOk      = false;
 
 void enrichRouteCacheBegin() {
   RouteRec* recs = (RouteRec*)heap_caps_calloc(kRouteMax, sizeof(RouteRec), MALLOC_CAP_SPIRAM);
-  if (!recs) { Serial.println("[route] cache alloc failed"); return; }
+  if (!recs) { Serial.println("[route] cache alloc failed - every route is fetched"); return; }
   routeTableInit(s_routes, recs, kRouteMax);
-  s_rtFsOk = fsCacheMount();                 // C13: formats an erased partition only
-  if (!s_rtFsOk) return;
-  if (!FFat.exists("/rt")) FFat.mkdir("/rt");
-  File f = FFat.open(kRouteFile, FILE_READ);
-  if (!f) return;
-  int n = f.size() / sizeof(RouteRec);
-  if (n > kRouteMax) n = kRouteMax;
-  // A short read (power cut mid-flush) keeps only the records that arrived
-  // whole; the sanitiser then terminates every field and drops what
-  // routeStore() could never have written (C6: loaded with no validation).
-  const int got = n > 0 ? (int)(f.read((uint8_t*)recs, n * sizeof(RouteRec)) / sizeof(RouteRec)) : 0;
-  f.close();
-  const int kept = routeLoadSanitize(s_routes, got);
-  Serial.printf("[route] %d cached routes loaded (%d dropped)\n", kept, got - kept);
-}
-
-// Loop context. Batched: a flash write stalls the LCD DMA, so the whole table
-// goes in one write, rarely, rather than one per newly seen callsign.
-// One write, rarely -- NOT chunked. Chunking was tried and measured worse.
-//
-// Flash writes disable the cache, and flash shares the MSPI bus with PSRAM, so
-// the LCD DMA starves for the duration: /api/stalls caught this at 327 ms with
-// zero pixels flushed, which is invisible to every repaint metric. The obvious
-// fix, copying the chunked pattern from maptiles.cpp, BACKFIRED: per-write cost
-// here is ~150 ms almost regardless of size, because it is sector erase and FAT
-// metadata rather than bytes, so five 2 KB writes cost more than one 9 KB write
-// (measured: 158+146+... vs 327). Chunking pays off for the map only because
-// its write is 750 KB, where size genuinely dominates.
-//
-// The lever that works at this size is FREQUENCY. The table exists purely to
-// survive a reboot, so flushing it every minute bought nothing and cost a
-// visible stall every minute.
-//
-// So it is written after 15 min with no new route (AR_ROUTE_FLUSH_QUIET_MS)
-// and at least an hour after the last good write (AR_ROUTE_FLUSH_MIN_GAP_MS),
-// or 4 h after the first unsaved route (AR_ROUTE_FLUSH_MAX_MS), whichever
-// comes first. In steady traffic a new route arrives every few route-walk
-// passes, so only the bound fires: one stall per 4 h; sparse traffic gets at
-// most one an hour. v7.2.6 had the quiet period alone, and a busy day never
-// saved; v7.3.0 rc2 timed the 15 min from the first store (C6), and stalled
-// every 15 min all day. Loop context, like every store, so the array cannot
-// shift under the write and no record can be torn.
-static void routeCacheWrite(uint32_t nowMs) {
-  const size_t bytes = (size_t)s_routes.n * sizeof(RouteRec);
-  bool ok = false;
-  File f = FFat.open(kRouteFile, FILE_WRITE);
-  if (f) {
-    ok = f.write((const uint8_t*)s_routes.recs, bytes) == bytes;
-    f.close();
-  }
-  fsFlashNote(nowMs);             // an open that failed may still have touched FAT
-  if (ok) {
-    routeMarkFlushed(s_routes, nowMs);
-  } else {
-    // Kept dirty and retried in AR_ROUTE_FLUSH_RETRY_MS, doubling while it
-    // keeps failing -- never at loop rate, and not dropped until some
-    // unrelated store re-dirtied the table (R2-C8, review L2).
-    Serial.println("[route] cache flush failed - retry pending");
-    routeFlushFailed(s_routes, nowMs);
-  }
-}
-
-void enrichRouteCacheFlush(uint32_t nowMs) {
-  if (!s_rtFsOk || !s_routes.recs) return;
-  if (!routeFlushDue(s_routes, nowMs, kRouteFlush)) return;
-  // Not within AR_FS_WRITE_GUARD_MS of another flash write (R2-C8): stays
-  // due, and a later pass takes it once the bus has been quiet.
-  if (!fsFlashQuiet(nowMs)) return;
-  routeCacheWrite(nowMs);
-}
-
-// Review M2: a deliberate reboot would otherwise discard up to 4 h of routes.
-// Loop context (the panel's Reboot button and the web handlers both run
-// inside loop()). Ignores the quiet period, the gap and the bound, and does
-// NOT wait for fsFlashQuiet(): that guard keeps two shakes apart for someone
-// watching, the screen is about to go dark anyway, and waiting would freeze
-// the loop for up to AR_FS_WRITE_GUARD_MS before the restart. The write is
-// still noted. Never call it while an OTA image is being written.
-void enrichRouteCacheFlushNow() {
-  if (!s_rtFsOk || !routeFlushNowNeeded(s_routes)) return;
-  Serial.println("[route] writing the cache before a restart");
-  routeCacheWrite(millis());
 }
 
 
@@ -524,10 +437,7 @@ bool enrichApplyRoute() {
   portEXIT_CRITICAL(&g_dataMux);
   // Store before the track lookup: the answer is about the callsign, and is
   // worth keeping even if the aircraft dropped while it was being fetched.
-  // millis(), later in the pass than the flush stage's `now`: routeFlushDue
-  // reads a stamp up to kFlashGateSkewMs ahead as no time elapsed (review L1),
-  // so the stage order is not what keeps this right.
-  if (store && final) routeStore(s_routes, key, org, dst, airline, millis());
+  if (store && final) routeStore(s_routes, key, org, dst, airline);
   Track* t = tracksFindByHex(hex);
   if (!t) return false;                        // track dropped while fetching
   if (org[0]) strlcpy(t->origin, org, sizeof(t->origin));

@@ -20,30 +20,3 @@ LogoVerdict logoBodyVerdict(int code, int clen, size_t got, size_t cap, PngCheck
   // in IEND is treated as bad content (backed off), not retried in 5 s.
   return pc == PNG_OK ? LOGOV_OK : LOGOV_BAD;
 }
-
-LogoFsOp logoFsNextOp(int count, int cap, bool pending, bool targetExists) {
-  if (!pending || cap <= 0) return LOGOFS_NONE;
-  if (targetExists || count < cap) return LOGOFS_SAVE;
-  return LOGOFS_EVICT;
-}
-
-static void putLe32(uint8_t* p, uint32_t v) {
-  for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
-}
-
-void logoHdrEncode(uint8_t out[kLogoHdrBytes], uint8_t recipe, uint8_t px, uint32_t pixCrc) {
-  out[0] = 'L';
-  out[1] = 'G';
-  out[2] = recipe;
-  out[3] = px;
-  putLe32(out + 4, pixCrc);
-}
-
-bool logoHdrMatches(const uint8_t hdr[kLogoHdrBytes], uint8_t recipe, uint8_t px,
-                    uint32_t pixCrc) {
-  uint8_t want[kLogoHdrBytes];
-  logoHdrEncode(want, recipe, px, pixCrc);
-  for (size_t i = 0; i < kLogoHdrBytes; i++)
-    if (hdr[i] != want[i]) return false;
-  return true;
-}

@@ -20,14 +20,11 @@ void enrichRequestRoute(const char* hex, const char* flight);
 // SELECTED aircraft ever gets a route. Loop context.
 void enrichRouteWalk(uint32_t nowMs);
 
-// Persistent route cache (PSRAM table mirrored to FATFS). Routes are static
-// per callsign, so caching them makes origin/destination survive both a reboot
-// and the TLS gate closing under heap pressure.
+// Route cache: a PSRAM table, RAM only (rule 22: no flash writes while the
+// panel runs). Routes are static per callsign, so caching them makes
+// origin/destination survive the TLS gate closing under heap pressure; a
+// reboot starts it empty. Call once in setup.
 void enrichRouteCacheBegin();
-void enrichRouteCacheFlush(uint32_t nowMs);
-// Write a dirty table now, whatever the schedule says: call it just before a
-// deliberate ESP.restart(). Loop context; never during an OTA write.
-void enrichRouteCacheFlushNow();
 
 // Loop-context: if a route result is ready, write it into the matching track
 // (marking routeTried) and return true so the UI can refresh.

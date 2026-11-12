@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Franco Raso
-// flash_gate.h — keep the three FATFS writers from landing on top of each
-// other (rule 22, review R2-C8).
+// flash_gate.h — keep FATFS operations from landing on top of each other
+// (rule 22, review R2-C8).
 //
-// The route flush, the logo save/evict and the map's chunked write each pay
-// ~150-330 ms of blocked MSPI bus per operation, during which the panel's DMA
-// starves and the whole screen shakes (rule 23). Each is rate-limited on its
-// own, but nothing ordered them, so a route flush could land in the middle of
-// a map write or a second after a logo save: two stalls where one gap would
-// have done. Every writer now starts only after no flash operation has
-// happened for a guard period: the route flush and the logo save/evict, and
-// the map's chunked write at its open (R3-C6; rc2's map never waited, so its
-// first chunk could land right behind a logo save). Once open, the map's
-// chunks run without waiting and are noted, so the others stay out of their
-// way. No extra write anywhere: only timing moves.
+// Every FATFS operation pays ~150-330 ms of blocked MSPI bus, during which
+// the panel's DMA starves and the whole screen shakes (rule 23). The gate was
+// built for three writers -- the route flush, the logo save/evict and the
+// map's chunked write -- so that none started within a guard period of
+// another. Since v7.3.0 the route table and the logos are RAM only, and the
+// map cache is the one writer left: its chunked write still waits at its open
+// (R3-C6) for the guard period after the map's own wipe, re-key or
+// corrupt-file remove, and its later chunks never wait. No extra write
+// anywhere: only timing moves. The multi-writer scenarios in
+// tests/host/test_flash_gate.cpp stay as tests of the gate's arithmetic.
 #pragma once
 #include <stdint.h>
 

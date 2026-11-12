@@ -69,7 +69,6 @@ size_t strlcpy(char* dst, const char* src, size_t cap) {
 }
 
 // ---------- network + flash modules: no-ops ----------
-void logosBegin() {}
 void logosLoop(uint32_t) {}
 void logosRequest(const char*) {}
 LogoState logosGet(const char*, const lv_img_dsc_t** out) { if (out) *out = nullptr; return LOGO_MISS; }
@@ -93,8 +92,6 @@ void enrichLoop(uint32_t) {}
 void enrichRequestRoute(const char*, const char*) {}
 void enrichRouteWalk(uint32_t) {}
 void enrichRouteCacheBegin() {}
-void enrichRouteCacheFlush(uint32_t) {}
-void enrichRouteCacheFlushNow() {}
 bool enrichApplyRoute() { return false; }
 void enrichKickWeather() {}
 

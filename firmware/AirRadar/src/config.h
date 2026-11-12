@@ -438,48 +438,24 @@
 // commit so what the device decodes is a fixed, reviewable set of files, not
 // whatever the repository's main branch says today (S9).
 #define AR_LOGO_PACK_SHA       "378a5a9682c081be84647896a0095f9960036011"
-// /lg/<ICAO> recipe: bump whenever the scale, chip colour or decoder guard
-// changes (rule 24). 1 = v7.2.6's header-less files, written even when
-// drawPng failed (C4), so they are never trusted.
-#define AR_LOGO_RECIPE         2
-// Files kept in /lg. Each costs a 4 KB FAT cluster; the pack has ~1,300
-// airlines and a hostile server could name 17,576. 512 is 2 MB of 9.9 MB.
-#define AR_LOGO_FS_MAX         512
+// Logos are RAM only since v7.3.0 (rule 22: every FATFS write shakes the
+// whole screen). Upgraded partitions still hold /lg/<ICAO> files as dead
+// bytes: v7.2.6's header-less ones, and the v7.3.0 release candidates' with
+// an 'L' 'G' recipe-2 header. A future persistent tier must use a new path,
+// or a header that rejects both (rule 24).
 // A body that is not a usable logo backs that airline off from 1 min to 1 h,
 // so a broken or hostile file is not re-downloaded every 5 s forever.
 #define AR_LOGO_BAD_BACKOFF_MS      60000
 #define AR_LOGO_BAD_BACKOFF_CAP_MS  (60UL * 60UL * 1000UL)
+// The map cache is the only FATFS writer left (rule 22; tools/policy-check.sh
+// fatfs-owner). Its chunked write opens only once no flash operation has
+// happened for this long (logic/flash_gate), which keeps the open clear of
+// the map's own wipe, re-key or corrupt-file remove.
+#define AR_FS_WRITE_GUARD_MS    5000
 // Overall body deadlines (logic/fetch_budget, C8). The per-read timeouts stay
 // as they were; these bound the whole transfer, so a drip-feeding upstream
 // can hold a task, its in-progress flag and the TLS slot for this long and no
 // longer. Byte caps bound bodies whose content is skipped by a filter.
-// One shared quiet period across the FATFS writers (logic/flash_gate, R2-C8).
-// Each write blocks the MSPI bus for 150-330 ms (rule 22); the optional
-// writers (route flush, logo save/evict) wait until no flash operation has
-// happened for this long, so two stalls never land back to back.
-#define AR_FS_WRITE_GUARD_MS    5000
-// The route table (/rt/tbl) is flushed once AR_ROUTE_FLUSH_QUIET_MS have
-// passed with no new route learned AND AR_ROUTE_FLUSH_MIN_GAP_MS since the
-// last successful flush (none yet after boot), or AR_ROUTE_FLUSH_MAX_MS after
-// the first unsaved route, whichever comes first (logic/route_table). Each
-// flush is a 300-345 ms bus stall with zero pixels flushed, and the whole
-// screen shakes (rule 22). Steady traffic (a new route every few
-// AR_POLL_ROUTE_MS) never goes quiet, so the table is written once per 4 h,
-// not once per 15 min (v7.3.0 rc2 timed the 15 min from the first store).
-// Sparse traffic (new routes more than 15 min apart) is held to one write per
-// hour by the gap (review M1). The cost is the worst case: a power cut loses
-// up to 4 h of route discoveries, each fetched again once over TLS; a
-// deliberate reboot writes first (enrichRouteCacheFlushNow). The bound is what
-// v7.2.6 lacked: a busy day deferred its save indefinitely.
-#define AR_ROUTE_FLUSH_QUIET_MS   (15UL * 60UL * 1000UL)
-#define AR_ROUTE_FLUSH_MIN_GAP_MS (60UL * 60UL * 1000UL)
-#define AR_ROUTE_FLUSH_MAX_MS     (4UL * 60UL * 60UL * 1000UL)
-// A route flush that could not be written is retried after this, not marked
-// clean (rc1 then lost every route until an unrelated store re-dirtied it).
-// Timed from the failure alone: neither the quiet period, the gap nor the
-// 4 h bound moves it. Each further failure in a row doubles it, up to the
-// 4 h bound, so a dead partition is not a stall every 5 min forever.
-#define AR_ROUTE_FLUSH_RETRY_MS (5UL * 60UL * 1000UL)
 #define AR_FEED_LOCAL_BODY_MS   8000
 #define AR_FEED_CLOUD_BODY_MS   15000
 #define AR_FEED_BODY_MAX_BYTES  (4UL * 1024UL * 1024UL)

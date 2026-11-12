@@ -250,8 +250,9 @@ static bool cacheQueueWrite(int km, const uint16_t* src, double lat, double lon)
 }
 
 // The open is the write's first flash operation (FATFS creates or truncates
-// the file), so it is what waits for AR_FS_WRITE_GUARD_MS after a logo save or
-// route flush; the chunks after it never wait (logic/flash_gate). An open
+// the file), so it is what waits for AR_FS_WRITE_GUARD_MS after any earlier
+// flash operation -- since v7.3.0 only the map's own wipe, re-key or remove;
+// the chunks after it never wait (logic/flash_gate). An open
 // that fails ends the write as a failure, which stops prefetching for this
 // boot like any other failed write (C1).
 static MapWrite cacheOpenWhenQuiet() {

@@ -96,9 +96,8 @@ void setup() {
   connectWiFiBlocking();
 
   feederUpdateSrcName();
-  mapBegin();
-  logosBegin();                               // FATFS logo cache (formats once)
-  enrichRouteCacheBegin();                    // FATFS route cache
+  mapBegin();                                 // mounts the FATFS map cache (net/fscache)
+  enrichRouteCacheBegin();                    // route cache: PSRAM, RAM only (rule 22)
   if (g_wifiUp) {
     webBegin();
     mqttBegin();
@@ -156,7 +155,6 @@ void loop() {
   STAGE(ST_MAP,    mapLoop(now));
   STAGE(ST_MQTT,   mqttLoop(now));
   STAGE(ST_LOGOS,  logosLoop(now));
-  STAGE(ST_RTCACHE, enrichRouteCacheFlush(now));   // FATFS write: stalls LCD DMA
 
   // Route result first, then (maybe) a new request — ordering avoids a
   // guaranteed duplicate adsbdb fetch right after each lookup completes.
