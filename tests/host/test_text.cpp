@@ -33,9 +33,35 @@ TEST(text_squawk_is_four_octal_digits) {
   textSquawkClean("7700", tiny, sizeof(tiny)); CHECK_EQ((const char*)tiny, "");
 }
 
+// readsb pads `flight` to eight characters ("AMX004  "). Kept, the padding
+// was invisible on a label hung RIGHT of its blip and a 16 px gap on one hung
+// LEFT, where the text is right-aligned so it ends at the glyph -- the spaces
+// ended there instead. A watchlist hit would have read "[AMX004  ]".
+TEST(text_ident_trims_feeder_padding) {
+  char b[32];
+  textIdentClean("AMX004  ", b, sizeof(b));       CHECK_EQ((const char*)b, "AMX004");
+  textIdentClean("  AMX004", b, sizeof(b));       CHECK_EQ((const char*)b, "AMX004");
+  textIdentClean(" G-ABCD ", b, sizeof(b));       CHECK_EQ((const char*)b, "G-ABCD");
+  textIdentClean("        ", b, sizeof(b));       CHECK_EQ((const char*)b, "");
+  textIdentClean("", b, sizeof(b));               CHECK_EQ((const char*)b, "");
+  textIdentClean(nullptr, b, sizeof(b));          CHECK_EQ((const char*)b, "");
+  // Trim AFTER filtering: a dropped character must not shield a space.
+  textIdentClean(" <AB> ", b, sizeof(b));         CHECK_EQ((const char*)b, "AB");
+  textIdentClean("AB ", b, sizeof(b));        CHECK_EQ((const char*)b, "AB");
+  // Inner spaces are content, not padding.
+  textIdentClean("A B", b, sizeof(b));            CHECK_EQ((const char*)b, "A B");
+  // Leading padding must not spend the output's capacity: twelve bytes hold
+  // eleven characters of callsign, however many spaces precede it.
+  char c[12];
+  textIdentClean("    ABCDEFGHIJK", c, sizeof(c)); CHECK_EQ((const char*)c, "ABCDEFGHIJK");
+  // Truncation that lands on a space leaves no trailing space either.
+  char d[5];
+  textIdentClean("ABC DEF", d, sizeof(d));        CHECK_EQ((const char*)d, "ABC");
+}
+
 TEST(text_ident_and_free_alphabets) {
   char b[32];
-  textIdentClean("UAL123  ", b, sizeof(b));       CHECK_EQ((const char*)b, "UAL123  ");
+  textIdentClean("UAL123", b, sizeof(b));         CHECK_EQ((const char*)b, "UAL123");
   textIdentClean("G-ABCD", b, sizeof(b));         CHECK_EQ((const char*)b, "G-ABCD");
   textIdentClean("<script>x", b, sizeof(b));      CHECK_EQ((const char*)b, "scriptx");
   textIdentClean("A\"B'C&D/E", b, sizeof(b));     CHECK_EQ((const char*)b, "ABCDE");
