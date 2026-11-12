@@ -27,7 +27,8 @@ bool textHexClean(const char* in, char out[8]);
 void textSquawkClean(const char* in, char* out, size_t cap);
 
 // Identifiers: callsign, registration, type code, emitter category.
-// Keeps [A-Za-z0-9 -] and drops everything else.
+// Keeps [A-Za-z0-9 -], drops everything else, and trims surrounding spaces
+// (readsb pads callsigns to eight characters). Inner spaces are kept.
 void textIdentClean(const char* in, char* out, size_t cap);
 
 // Free text: airframe description, operator, airline name. Keeps printable

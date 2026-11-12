@@ -49,7 +49,24 @@ void textSquawkClean(const char* in, char* out, size_t cap) {
   out[4] = '\0';
 }
 
-void textIdentClean(const char* in, char* out, size_t cap) { filterCopy(in, out, cap, identOk); }
+// Identifiers additionally lose surrounding spaces. readsb pads `flight` to
+// eight characters ("AMX004  "), and the padding is not part of the callsign:
+// a label hung left of its blip is right-aligned so the text ends at the
+// glyph, and the spaces ended there instead -- a 16 px gap. Leading spaces are
+// skipped before they are copied so they cannot spend the output's capacity;
+// trailing ones are cut after filtering, so a dropped character cannot shield
+// one, and after truncation, so a cut that lands on a space leaves none.
+void textIdentClean(const char* in, char* out, size_t cap) {
+  if (!out || cap == 0) return;
+  size_t n = 0;
+  for (; in && *in && n + 1 < cap; in++) {
+    if (!identOk(*in)) continue;
+    if (n == 0 && *in == ' ') continue;
+    out[n++] = *in;
+  }
+  while (n > 0 && out[n - 1] == ' ') n--;
+  out[n] = '\0';
+}
 void textFreeClean(const char* in, char* out, size_t cap) { filterCopy(in, out, cap, freeOk); }
 void textDigitsClean(const char* in, char* out, size_t cap) { filterCopy(in, out, cap, isDigit); }
 
