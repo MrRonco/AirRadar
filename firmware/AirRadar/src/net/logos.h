@@ -13,14 +13,13 @@
 #pragma once
 #include <lvgl.h>
 #include "../core/state.h"
+#include "../logic/logo_slots.h"   // LogoState
 
 // MUST equal SEL_TILE_S in ui_cards.cpp — a static_assert there enforces it.
 // The 90 px source is downscaled to this ONCE at fetch time, so matching the
 // tile costs nothing at draw time; scaling at draw time with lv_img_set_zoom
 // would put a transform on every card repaint instead.
 #define LOGO_PX 36
-
-enum LogoState : uint8_t { LOGO_UNKNOWN = 0, LOGO_PENDING, LOGO_OK, LOGO_MISS };
 
 void logosLoop(uint32_t nowMs);              // loop context: land results, spawn
                                              //  queued fetch, prefetch visible

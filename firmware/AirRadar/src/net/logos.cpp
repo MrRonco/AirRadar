@@ -26,6 +26,7 @@
 #include "../logic/logo_policy.h"
 #include "../logic/backoff.h"
 #include "../logic/fetch_budget.h"
+#include "../logic/logo_slots.h"
 
 // Pinned to a commit (S9): "main" let whoever controls the repository change
 // what every device decodes, at any time, with nothing on the device to show it.
@@ -39,17 +40,19 @@ static const uint32_t kPrefetchMs    = 6000;              // visible-aircraft wa
 static const size_t   kPngMax        = 96 * 1024;         // download cap
 static const uint32_t kHttpTimeoutMs = 8000;
 static const uint32_t kTlsShutRetryMs = 30000;            // gate shut: back right off
+static const uint32_t kSpawnFailRetryMs = 5000;           // no task or no PSRAM (SEC-L1)
 static const size_t   kPixBytes      = LOGO_PX * LOGO_PX * 2;
 
-struct LogoSlot {
-  char          key[4];       // ICAO prefix, "" = free
-  LogoState     state;
+// Who owns each slot -- key, state, LRU touch, bad-body backoff -- is
+// logic/logo_slots (host-tested); the pixels and their descriptor are here.
+// s_ent[i] and s_pix[i] are the same slot.
+struct LogoPix {
   uint16_t*     pix;          // PSRAM RGB565, allocated on first use
   lv_img_dsc_t  dsc;
-  uint32_t      lastUse;
-  Backoff       bad;          // armed by bodies that are not a usable logo
 };
-static LogoSlot s_slots[kSlots];
+static LogoEntry s_ent[kSlots];
+static LogoPix   s_pix[kSlots];
+static bool      s_entInit = false;
 
 static volatile bool s_fetching = false;
 static char s_reqKey[4] = "";               // loop-context queue (single slot)
@@ -62,19 +65,8 @@ static uint8_t* s_png = nullptr;            // task-only download buffer
 
 // ---------- slot management (loop context) ----------
 static int slotFind(const char* key) {
-  for (int i = 0; i < kSlots; i++)
-    if (!strcmp(s_slots[i].key, key)) return i;
-  return -1;
-}
-
-static int slotAlloc() {
-  int best = 0;
-  uint32_t oldest = UINT32_MAX;
-  for (int i = 0; i < kSlots; i++) {
-    if (!s_slots[i].key[0]) return i;
-    if (s_slots[i].lastUse < oldest) { oldest = s_slots[i].lastUse; best = i; }
-  }
-  return best;                              // evict least-recently-used
+  if (!s_entInit) { logoEntriesInit(s_ent, kSlots); s_entInit = true; }
+  return logoFind(s_ent, kSlots, key);
 }
 
 static volatile uint32_t s_retryAfterMs = 0;   // cooldown after transient failure
@@ -182,7 +174,7 @@ static void logoTask(void*) {
       // C4: the result was ignored, so a failed decode became a blank chip
       // marked LOGO_OK (and, before v7.3.0, written to flash for good).
       if (spr.drawPng(s_png, len, 0, 0, LOGO_PX, LOGO_PX, 0, 0, sc, sc)) {
-        LogoSlot& sl = s_slots[s_jobSlot];  // pix ptr prepared in loop context
+        LogoPix& sl = s_pix[s_jobSlot];     // pix ptr prepared in loop context
         // Sprite buffers are swap565; store plain RGB565 for LVGL (swap=0).
         const uint16_t* src = (const uint16_t*)spr.getBuffer();
         for (int i = 0; i < LOGO_PX * LOGO_PX; i++)
@@ -218,8 +210,8 @@ void logosRequest(const char* icao3) {
   if (!icao3 || strlen(icao3) != 3) return;
   if ((int32_t)(millis() - s_retryAfterMs) < 0) return;   // transient cooldown
   int i = slotFind(icao3);
-  if (i >= 0 && s_slots[i].state != LOGO_UNKNOWN) return; // OK/MISS/PENDING: done
-  if (i >= 0 && !backoffReady(s_slots[i].bad, millis())) return;   // bad body
+  if (i >= 0 && s_ent[i].state != LOGO_UNKNOWN) return;   // OK/MISS/PENDING: done
+  if (i >= 0 && !backoffReady(s_ent[i].bad, millis())) return;   // bad body
   if (s_reqKey[0] || s_fetching) return;    // one in flight; retried next tick
   strlcpy(s_reqKey, icao3, sizeof(s_reqKey));
 }
@@ -229,17 +221,44 @@ LogoState logosGet(const char* icao3, const lv_img_dsc_t** out) {
   if (!icao3 || !icao3[0]) return LOGO_MISS;
   int i = slotFind(icao3);
   if (i < 0) return LOGO_UNKNOWN;
-  s_slots[i].lastUse = millis();
-  if (s_slots[i].state == LOGO_OK && out) *out = &s_slots[i].dsc;
-  return s_slots[i].state;
+  s_ent[i].lastUse = millis();
+  if (s_ent[i].state == LOGO_OK && out) *out = &s_pix[i].dsc;
+  return s_ent[i].state;
 }
+
+// logoLaunch()'s side effects, asked in this order: gate, buffer, task.
+// Loop context. The task is created before the slot is claimed, which is
+// safe because the task only ever writes s_pix[s_jobSlot].pix and reports
+// through s_resReady, which this same loop pass cannot consume until later.
+class LogoTilePort : public LogoLaunchPort {
+ public:
+  // Check the gate HERE, not in the task: logoTask used to spawn a 12 KB
+  // internal stack, find the gate shut and die, several times a minute,
+  // burning the very heap the gate protects (rule 11).
+  bool gateOpen() override { return ::tlsGateOpen(); }
+  bool pixReady(int slot) override {
+    if (!s_pix[slot].pix)
+      s_pix[slot].pix = (uint16_t*)heap_caps_malloc(kPixBytes, MALLOC_CAP_SPIRAM);
+    return s_pix[slot].pix != nullptr;
+  }
+  bool spawn(int slot) override {
+    strlcpy(s_jobKey, s_reqKey, sizeof(s_jobKey));
+    s_jobSlot  = slot;
+    s_fetching = true;
+    if (xTaskCreatePinnedToCore(logoTask, "logo", AR_NET_TASK_STACK, NULL, 1, NULL, 0) == pdPASS)
+      return true;
+    s_fetching = false;
+    s_jobSlot  = -1;
+    return false;
+  }
+};
 
 void logosLoop(uint32_t nowMs) {
   // Land a finished fetch.
   if (s_resReady) {
     s_resReady = false;
     if (s_jobSlot >= 0) {
-      LogoSlot& sl = s_slots[s_jobSlot];
+      LogoEntry& sl = s_ent[s_jobSlot];
       sl.state = s_resState;
       if (s_resState == LOGO_OK) backoffReset(sl.bad);
       else if (s_resBad) backoffFail(sl.bad, nowMs);
@@ -261,60 +280,44 @@ void logosLoop(uint32_t nowMs) {
       char icao[4];
       if (!logosIcaoFromFlight(g_tracks[g_orderIdx[i]].flight, icao)) continue;
       int s = slotFind(icao);
-      if (s >= 0) s_slots[s].lastUse = nowMs;
+      if (s >= 0) s_ent[s].lastUse = nowMs;
     }
     // Pass 2: request the first visible airline we still know nothing about.
     for (int i = 0; i < g_orderN; i++) {
       char icao[4];
       if (!logosIcaoFromFlight(g_tracks[g_orderIdx[i]].flight, icao)) continue;
       int s = slotFind(icao);
-      if (s >= 0 && s_slots[s].state != LOGO_UNKNOWN) continue;
-      if (s >= 0 && !backoffReady(s_slots[s].bad, nowMs)) continue;   // bad body
+      if (s >= 0 && s_ent[s].state != LOGO_UNKNOWN) continue;
+      if (s >= 0 && !backoffReady(s_ent[s].bad, nowMs)) continue;   // bad body
       logosRequest(icao);
       break;                            // one per interval — stay gentle
     }
   }
-  // Launch the queued request. Reuse the key's existing slot (UNKNOWN retry)
-  // so a retried airline never occupies two cache entries.
+  // Launch the queued request (logic/logo_slots logoLaunch): the TLS gate,
+  // then the pixel buffer, then the task -- and only a created task takes
+  // the slot. Every refusal leaves every slot as it was (SEC-M1: the gate
+  // used to be asked after the LRU victim had been overwritten) and sets a
+  // cooldown (SEC-L1). An UNKNOWN retry reuses its own slot.
   if (s_reqKey[0] && !s_fetching && g_wifiUp) {
-    int slot = slotFind(s_reqKey);
-    if (slot < 0) slot = slotAlloc();
-    LogoSlot& sl = s_slots[slot];
-    if (!sl.pix) {
-      sl.pix = (uint16_t*)heap_caps_malloc(kPixBytes, MALLOC_CAP_SPIRAM);
-      if (!sl.pix) { Serial.println("[logo] pix alloc failed"); s_reqKey[0] = 0; return; }
+    slotFind("");                                // the table is initialised
+    LogoTilePort port;
+    int slot = -1;
+    const uint32_t t = millis();
+    const LogoLaunch r = logoLaunch(s_ent, kSlots, s_reqKey, t, port, AR_LOGO_BAD_BACKOFF_MS,
+                                    AR_LOGO_BAD_BACKOFF_CAP_MS, &slot);
+    const uint32_t wait = logoLaunchRetryMs(r, kTlsShutRetryMs, kSpawnFailRetryMs);
+    if (wait) s_retryAfterMs = t + wait;
+    if (r == LOGOL_NO_PIX) Serial.println("[logo] pix alloc failed");
+    if (r == LOGOL_SPAWN_FAILED) Serial.println("[logo] task spawn failed");
+    if (r == LOGOL_STARTED) {
+      LogoPix& px = s_pix[slot];
+      memset(&px.dsc, 0, sizeof(px.dsc));
+      px.dsc.header.cf = LV_IMG_CF_TRUE_COLOR;
+      px.dsc.header.w  = LOGO_PX;
+      px.dsc.header.h  = LOGO_PX;
+      px.dsc.data_size = kPixBytes;
+      px.dsc.data      = (const uint8_t*)px.pix;
     }
-    if (strcmp(sl.key, s_reqKey) != 0)       // a new airline in this slot
-      backoffInit(sl.bad, AR_LOGO_BAD_BACKOFF_MS, AR_LOGO_BAD_BACKOFF_CAP_MS);
-    strlcpy(sl.key, s_reqKey, sizeof(sl.key));
-    sl.state   = LOGO_PENDING;
-    sl.lastUse = millis();
-    memset(&sl.dsc, 0, sizeof(sl.dsc));
-    sl.dsc.header.cf = LV_IMG_CF_TRUE_COLOR;
-    sl.dsc.header.w  = LOGO_PX;
-    sl.dsc.header.h  = LOGO_PX;
-    sl.dsc.data_size = kPixBytes;
-    sl.dsc.data      = (const uint8_t*)sl.pix;
-
-    // Network tier: check the gate HERE. logoTask used to spawn a 12 KB
-    // internal stack, discover the gate was shut, and die — several times a
-    // minute, burning the very heap the gate protects.
-    if (!tlsGateOpen()) {
-      sl.state = LOGO_UNKNOWN;                 // not an answer: retry later
-      s_retryAfterMs = millis() + kTlsShutRetryMs;
-      s_reqKey[0] = 0;
-      return;
-    }
-
-    strlcpy(s_jobKey, s_reqKey, sizeof(s_jobKey));
-    s_jobSlot  = slot;
-    s_reqKey[0] = 0;
-    s_fetching = true;
-    if (xTaskCreatePinnedToCore(logoTask, "logo", AR_NET_TASK_STACK,
-                                NULL, 1, NULL, 0) != pdPASS) {
-      s_fetching = false;
-      sl.state = LOGO_UNKNOWN;              // retry on a later request
-      Serial.println("[logo] task spawn failed");
-    }
+    s_reqKey[0] = 0;                             // retried by a later request
   }
 }
