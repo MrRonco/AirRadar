@@ -118,6 +118,36 @@ TEST(feed_strings_cleaned_at_ingress) {
   CHECK_EQ((const char*)p.flight, "UAL1<b>");   // input untouched
 }
 
+// The wire-to-Track path, not just the helper: readsb's padding is gone by the
+// time a plane reaches the track table.
+TEST(feed_strings_lose_feeder_padding_at_ingress) {
+  ApiPlane p;
+  memset(&p, 0, sizeof(p));
+  strcpy(p.hex, "abcdef");
+  strcpy(p.flight, "AMX004  ");
+  strcpy(p.reg, " XA-ABC");
+  strcpy(p.typeCode, "B788 ");
+  strcpy(p.category, "A5 ");
+  const ApiPlane c = feedCleanStrings(p);
+  CHECK_EQ((const char*)c.flight, "AMX004");
+  CHECK_EQ((const char*)c.reg, "XA-ABC");
+  CHECK_EQ((const char*)c.typeCode, "B788");
+  CHECK_EQ((const char*)c.category, "A5");
+}
+
+// The smallest capacities, against a sentinel: nothing written past cap.
+TEST(text_ident_small_caps_stay_in_bounds) {
+  char b[4];
+  memset(b, '#', sizeof(b));
+  textIdentClean("AB", b, 0);            CHECK(b[0] == '#');
+  textIdentClean("AB", b, 1);            CHECK(b[0] == '\0'); CHECK(b[1] == '#');
+  memset(b, '#', sizeof(b));
+  textIdentClean("  A", b, 2);           CHECK_EQ((const char*)b, "A"); CHECK(b[2] == '#');
+  memset(b, '#', sizeof(b));
+  textIdentClean(" ", b, 2);             CHECK_EQ((const char*)b, "");  CHECK(b[2] == '#');
+  textIdentClean("AB", nullptr, 4);      // must not crash
+}
+
 TEST(route_store_refuses_invalid_fields) {
   RouteRec recs[4];
   RouteTable t;
