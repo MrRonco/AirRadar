@@ -96,12 +96,13 @@ TEST(route_store_refuses_invalid_fields) {
   RouteRec recs[4];
   RouteTable t;
   routeTableInit(t, recs, 4);
-  CHECK(!routeStore(t, "UAL1", "<b>", "SFO", "United", 0));
-  CHECK(!routeStore(t, "UAL1", "ORD", "sfo", "United", 0));
-  CHECK(!routeStore(t, "UAL1", "ORD", "SFO", "Un<i>ted", 0));
+  CHECK(!routeStore(t, "UAL1", "<b>", "SFO", "United"));
+  CHECK(!routeStore(t, "UAL1", "ORD", "sfo", "United"));
+  CHECK(!routeStore(t, "UAL1", "ORD", "SFO", "Un<i>ted"));
+  CHECK(!routeStore(t, "UAL1", "ORD", "SFO", "Aerom\xc3\xa9xico"));   // not printable ASCII
   CHECK_EQ(t.n, 0);
-  CHECK(routeStore(t, "UAL1", "ORD", "SFO", "United", 0));
-  CHECK(routeStore(t, "DAL2", "", "", "", 0));      // a cached 404 is valid
+  CHECK(routeStore(t, "UAL1", "ORD", "SFO", "United"));
+  CHECK(routeStore(t, "DAL2", "", "", ""));          // a cached 404 is valid
 }
 
 TEST(route_clean_result_from_adsbdb) {
@@ -114,19 +115,4 @@ TEST(route_clean_result_from_adsbdb) {
   CHECK_EQ((const char*)org, "");
   CHECK_EQ((const char*)dst, "KSFO");
   CHECK_EQ((const char*)air, "Aeromxico");
-}
-
-// A v7.2.6 /rt/tbl holds whatever adsbdb said, unvalidated. A record today's
-// rules would not write must not be replayed into the UI, MQTT or the API.
-TEST(route_load_drops_records_failing_validation) {
-  RouteRec recs[4];
-  memset(recs, 0, sizeof(recs));
-  strcpy(recs[0].cs, "UAL1"); strcpy(recs[0].org, "ORD"); strcpy(recs[0].air, "United");
-  strcpy(recs[1].cs, "BAD1"); strcpy(recs[1].org, "<b>");
-  strcpy(recs[2].cs, "BAD2"); strcpy(recs[2].air, "<img src=x>");
-  strcpy(recs[3].cs, "BAD3"); strcpy(recs[3].air, "Aerom\xc3\xa9xico");
-  RouteTable t;
-  routeTableInit(t, recs, 4);
-  CHECK_EQ(routeLoadSanitize(t, 4), 1);
-  CHECK_EQ((const char*)t.recs[0].cs, "UAL1");
 }

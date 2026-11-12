@@ -8,7 +8,6 @@
 #include "../core/timezones.h"
 #include "../core/tracks.h"
 #include "../net/feeder.h"
-#include "../net/enrich.h"
 #include "../net/maptiles.h"
 #include "../svc/web.h"
 #include "../svc/mqtt.h"
@@ -21,7 +20,6 @@ static void rebootMsgboxCb(lv_event_t* e) {
   lv_obj_t* mb = lv_event_get_current_target(e);
   const char* txt = lv_msgbox_get_active_btn_text(mb);
   if (txt && !strcmp(txt, "Reboot")) {
-    enrichRouteCacheFlushNow();     // review M2: keep the routes learned this boot
     delay(150);
     ESP.restart();
   }

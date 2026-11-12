@@ -252,7 +252,7 @@ OTA keeps NVS, so settings survive. The merged image does not — see section C.
    that reading says why. See the README's Data sources.
 7. **Caches never mount?** The cache partition is formatted only when it is
    fully erased. A partition that is corrupted (for example by a power cut during
-   its very first format) stays unmounted, with the map, logo and route caches off
+   its very first format) stays unmounted, with the map cache off
    and everything else working, until you erase that partition. Erase only the
    cache region, which keeps NVS and so your settings:
    `esptool --chip esp32s3 erase-region 0x610000 0x9E0000` (the `ffat` entry of

@@ -5,8 +5,9 @@
 
 void flashGateInit(FlashGate& g) { g.lastOpMs = 0; g.any = false; }
 
-// Callers stamp with two clocks in one loop pass: the map notes millis(), the
-// route and logo writers the pass's `now`, taken earlier (R3-C2). So "a" may
+// Callers stamped with two clocks in one loop pass: the map notes millis(), the
+// route and logo writers (RAM only since v7.3.0) passed the pass's `now`,
+// taken earlier (R3-C2). The guard stays: it costs nothing. So "a" may
 // be a few ms AHEAD of "b" and still be the same moment. True when a is at
 // most `skewMs` ahead of b -- the window in which an apparent future stamp is
 // a same-pass write rather than one so old (> 2^31 ms) that int32 wrapped.

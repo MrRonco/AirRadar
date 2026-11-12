@@ -1,5 +1,8 @@
 // Host tests for logic/flash_gate (R2-C8): the optional FATFS writers wait
 // for a quiet bus instead of stacking their stalls on another writer's.
+// Since v7.3.0 the map cache is the only writer (logos and routes are RAM
+// only, rule 22); the three-writer scenarios stay as tests of the gate's
+// arithmetic, which the map's open still runs through.
 #include "minitest.h"
 #include "logic/flash_gate.h"
 

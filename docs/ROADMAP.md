@@ -10,7 +10,9 @@ only the forward-looking part.
 exclusion, capped at 8; "nearest N" was tried and is *worse*, because the
 nearest targets are by definition clustered at the centre) · feeder msg/s in
 the status line · airframe names · full-bleed base map with a coverage lens ·
-FATFS caches for maps, logos and routes · legend overlay · desktop web console.
+FATFS caches for maps, logos and routes (logos and routes are RAM only since
+v7.3.0: every flash write shakes the screen, rule 22) · legend overlay ·
+desktop web console.
 
 **v7.2 – v7.2.3** — the internal-heap drain, the whole-screen shake and an
 oversized repaint, all three measured rather than guessed at
@@ -165,10 +167,11 @@ down; none blocks the release.
   one, but `handleHeaderResponse` restarts its timer on each header line, so an
   upstream that sends a header line every few seconds is unbounded. It needs a
   library change or a replacement client.
-- **A 404 route is cached with no expiry.** A callsign adsbdb did not know is
-  stored as an empty route and not asked again for as long as the record is
-  kept, across reboots.
-  A TTL needs a field in the 48-byte record.
+- **A 404 route is cached with no expiry for the rest of the boot.** A
+  callsign adsbdb did not know is stored as an empty route and not asked
+  again until its record is evicted from the 192-entry table or the device
+  restarts (the table is RAM only since v7.3.0, so a reboot clears it). A
+  TTL needs a field in the 48-byte record.
 - **A corrupted cache partition needs a manual erase.** The partition is
   formatted only when it is fully erased (CLAUDE.md rule 38), so one damaged
   by, say, a power cut during its first format stays unmounted, with the caches

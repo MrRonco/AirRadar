@@ -36,6 +36,13 @@
 #                   and reject path in net/maptiles.cpp: the REJECT branch of
 #                   cacheLoad(), cacheHas() and cacheClassify(); or one of
 #                   those regions, or the file, gone
+#   fatfs-owner     a filesystem or flash operation -- FFat, LittleFS, SPIFFS,
+#                   a raw partition or flash write, VFS/FatFs calls, a /ffat
+#                   path, an FS header, a second mount, a flash-gate call -- in
+#                   firmware/AirRadar code outside net/maptiles.cpp and
+#                   net/fscache.{cpp,h}: the map cache is the only FATFS user
+#                   (rule 22, v7.3.0). A tripwire with known gaps, listed at
+#                   the rule; it does not prove the property
 #
 # The private identifier list
 # ---------------------------
@@ -72,7 +79,7 @@ while [ $# -gt 0 ]; do
     --commits)
       [ -n "${2:-}" ] || { echo "policy-check: --commits needs a range (base..head)" >&2; exit 2; }
       COMMITS=$2; shift 2 ;;
-    -h|--help) sed -n '5,48p' "$0"; exit 0 ;;
+    -h|--help) sed -n '5,52p' "$0"; exit 0 ;;
     *) echo "policy-check: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -409,6 +416,89 @@ else
     done < <(grep -E "$MAP_FLASH_OP" "$TMPD/region" | cut -f1)
   done
 fi
+
+# ---- fatfs-owner ---------------------------------------------------------------------------
+# Rule 22: every FATFS write blocks the MSPI bus for 150-330 ms and the whole
+# screen shakes. v7.3.0 took the logo tier and the route table off flash, so
+# the map cache (net/maptiles.cpp) is the only FATFS user and net/fscache.*
+# the only place the partition is mounted. Neither logos.cpp nor enrich.cpp is
+# compiled by a host test, so this rule is the tripwire that makes a tier
+# coming back show up in review. Reads count too: a read-only tier with no
+# writer only rots, and the next change adds the writer.
+#
+# What it catches, in code outside the owners (comments and the CONTENTS of
+# string and character literals removed first, by a small lexer, so a URL's
+# `//` hides nothing and a log message naming FFat is not an operation):
+#   FFat / LittleFS / SPIFFS as a whole identifier; fsFlash*( and
+#   fsCacheMount( (the flash gate and a second mount); esp_partition_,
+#   esp_flash_ and spi_flash_ write/erase; esp_vfs_fat_*; fopen/freopen; the
+#   FatFs f_*( calls; a string literal that starts "/ffat" (any VFS path:
+#   open, stat, unlink, rename all take one); and #include of FS.h, FFat.h,
+#   SD.h, SD_MMC.h, SPIFFS.h, LittleFS.h, ff.h, diskio.h, esp_vfs_fat.h or
+#   wear_levelling.h. Every C/C++ extension git tracks under firmware/AirRadar.
+#
+# What it does NOT catch -- it is a tripwire, not a proof: a name built by
+# token pasting or a macro, a call through a function pointer or a wrapper
+# defined in an owner (the owners are trusted wholesale), a C++ raw string
+# R"(...)" (lexed as an ordinary string, so it may hide or invent a hit),
+# code under #if 0, a path assembled at run time, and any file git does not
+# track. Code review is still what holds the property.
+FS_OWNERS=" firmware/AirRadar/src/net/maptiles.cpp firmware/AirRadar/src/net/fscache.cpp firmware/AirRadar/src/net/fscache.h "
+FS_W='(^|[^A-Za-z0-9_])'
+FS_OP="${FS_W}(FFat|LittleFS|SPIFFS)([^A-Za-z0-9_]|\$)"
+FS_OP="$FS_OP|${FS_W}(fsFlash[A-Za-z]*|fsCacheMount|fopen|freopen)[[:space:]]*\\("
+FS_OP="$FS_OP|${FS_W}f_(open|close|read|write|lseek|truncate|sync|forward|expand|opendir|readdir|stat|unlink|rename|chmod|utime|mkdir|mount|mkfs|fdisk|setlabel|putc|puts|printf)[[:space:]]*\\("
+FS_OP="$FS_OP|(esp_partition|esp_flash|spi_flash)_(write|erase)|${FS_W}esp_vfs_fat_"
+FS_INC='^([^>"]*/)?(FS|FFat|SD|SD_MMC|SPIFFS|LittleFS|ff|diskio|esp_vfs_fat|wear_levelling)[.]h$'
+# One state machine per file: in a block comment or not; a literal runs to
+# its closing quote (backslash escapes honoured) or the end of the line. A
+# quote after a digit is a C++14 digit separator, not a character literal.
+# Prints the number of every line with a hit.
+FS_LEX='
+BEGIN { blk = 0; re = ENVIRON["FS_RE"]; inc = ENVIRON["FS_INC"] }
+{
+  s = $0; n = length(s); code = ""; hit = 0; first = ""; nlit = 0; i = 1
+  while (i <= n) {
+    c = substr(s, i, 1); d = substr(s, i, 2)
+    if (blk) { if (d == "*/") { blk = 0; code = code " "; i += 2 } else i++; continue }
+    if (d == "/*") { blk = 1; i += 2; continue }
+    if (d == "//") break
+    if (c == "\"" || (c == "\047" && !(i > 1 && substr(s, i - 1, 1) ~ /[0-9]/))) {
+      q = c; lit = ""; i++
+      while (i <= n) {
+        e = substr(s, i, 1)
+        if (e == "\\") { lit = lit substr(s, i, 2); i += 2; continue }
+        i++
+        if (e == q) break
+        lit = lit e
+      }
+      if (q == "\"") {
+        if (substr(lit, 1, 5) == "/ffat") hit = 1
+        if (nlit++ == 0) first = lit
+      }
+      code = code q q
+      continue
+    }
+    code = code c; i++
+  }
+  if (code ~ re) hit = 1
+  if (code ~ /^[ \t]*#[ \t]*include[ \t]*</) {
+    p = code; sub(/^[ \t]*#[ \t]*include[ \t]*</, "", p); sub(/>.*/, "", p)
+    if (p ~ inc) hit = 1
+  }
+  if (code ~ /^[ \t]*#[ \t]*include[ \t]*""/ && first ~ inc) hit = 1
+  if (hit) print NR
+}'
+while IFS= read -r f; do
+  case "$FS_OWNERS" in *" $f "*) continue ;; esac
+  [ -f "$f" ] || continue
+  while IFS= read -r ln; do
+    [ -n "$ln" ] && fail fatfs-owner "$f:$ln"
+  done < <(FS_RE=$FS_OP FS_INC=$FS_INC awk "$FS_LEX" "$f")
+done < <(git ls-files -- 'firmware/AirRadar/*.ino' 'firmware/AirRadar/*.c' 'firmware/AirRadar/*.cc' \
+           'firmware/AirRadar/*.cpp' 'firmware/AirRadar/*.cxx' 'firmware/AirRadar/*.h' \
+           'firmware/AirRadar/*.hh' 'firmware/AirRadar/*.hpp' 'firmware/AirRadar/*.hxx' \
+           'firmware/AirRadar/*.inc' 'firmware/AirRadar/*.ipp' 'firmware/AirRadar/*.tpp')
 
 # ---- internal-docs -----------------------------------------------------------------------
 for p in UI_UX_REVIEW.md docs/mockups docs/V6_PLAN.md docs/V6_1_PLAN.md .playwright-mcp; do

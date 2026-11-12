@@ -308,7 +308,6 @@ static void webReboot(const String& msg) {
   h += msg;
   h += F("</body>");
   server.send(200, "text/html", h);
-  enrichRouteCacheFlushNow();       // review M2: keep the routes learned this boot
   delay(kRebootDelayMs);
   ESP.restart();
 }
@@ -935,7 +934,6 @@ static void handleForget() {
   server.send(200, "text/plain", "Forgetting WiFi, rebooting...");
   g_prefs.remove("ssid");
   g_prefs.remove("pass");
-  enrichRouteCacheFlushNow();
   delay(kRebootDelayMs);
   ESP.restart();
 }
@@ -1451,9 +1449,10 @@ static void handleMetrics() {
   s += F("# TYPE airradar_map_status gauge\n");
   snprintf(l, sizeof(l), "airradar_map_status{reason=\"%s\"} 1\n",
            mapStatusReason()); s += l;
-  // The cache partition (/mp, /lg, /rt). fs_ok 0 means no map, logo or route
-  // cache this boot; the label says why ("unmountable" needs a manual erase,
-  // see firmware/BUILD.md). A fixed firmware token, like the reasons above.
+  // The cache partition (/mp; logos and routes are RAM only since v7.3.0).
+  // fs_ok 0 means no map cache this boot; the label says why ("unmountable"
+  // needs a manual erase, see firmware/BUILD.md). A fixed firmware token, like
+  // the reasons above.
   s += F("# TYPE airradar_fs_ok gauge\n");
   snprintf(l, sizeof(l), "airradar_fs_ok{state=\"%s\"} %d\n",
            fsCacheState(), fsCacheOk() ? 1 : 0); s += l;
@@ -1645,10 +1644,8 @@ static int uploadFinish(uint32_t serial, MpDriveResult res, const char* detail, 
   return code;
 }
 
-// Only after Update.end(true) has committed and the reply has gone: no FATFS
-// write ever overlaps the image being written (review M2).
+// Only after Update.end(true) has committed and the reply has gone.
 static void uploadReboot() {
-  enrichRouteCacheFlushNow();
   delay(kRebootDelayMs);
   ESP.restart();
 }

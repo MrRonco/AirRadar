@@ -166,20 +166,22 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    Consequences: **chunking a small write makes it worse** (five 2 KB writes
    cost more than one 9 KB write — this was tried and reverted; the map chunks
    only because its write is 750 KB, where size genuinely dominates), and the
-   only lever at small sizes is **frequency**. The route cache is written
-   after 15 min with **no new route** and an hour after the last good write,
-   or 4 h after the first unsaved route, whichever comes first
-   (`AR_ROUTE_FLUSH_*`): continuous traffic once per 4 h, sparse traffic at
-   most once an hour, and a deliberate reboot writes first. Timing the
-   15 min from the *first* store (v7.3.0 rc2) was a shake every 15 min all
-   day, and the quiet period alone still shook after every route that came
-   more than 15 min after the last: a timer's semantics are its cost here,
-   not just its period. Logo saves one per 45 s, and
-   since v7.3.0 no writer *starts* within
-   `AR_FS_WRITE_GUARD_MS` (5 s) of any other flash write — `fsFlashQuiet()`
-   in `net/fscache`. The map waits at its open; its later chunks are one
-   write and never wait, but are noted, so the others keep clear of them.
-   All of it is mitigation, not cure.
+   only lever at small sizes is **frequency** — and frequency ran out. The
+   v7.3.0 release candidates wrote the route cache at most once per 4 h and
+   logos one per 45 s, behind a shared 5 s guard, and a 21 h soak still
+   logged 16 logo shakes and 9 route-cache shakes (the new logo header check
+   had made every v7.2.6 file stale, so each was saved again). A timer's
+   semantics were its cost: timing the route flush from the *first* store
+   (rc2) shook every 15 min all day. Two cures were measured on the panel
+   and failed: XIP from PSRAM (the CPU runs on, the panel still starves)
+   and esp_lcd bounce buffers (the refill already overruns its 586 µs slot
+   at idle). So since v7.3.0 **logos and routes are RAM only**, and the map
+   cache is the one thing that writes FATFS while the panel runs: after a
+   range or location change, a recipe bump, or a boot with no valid cache
+   (`tools/policy-check.sh` `fatfs-owner` is the tripwire for it: it trips on
+   the ordinary ways in, not on a macro, a function pointer or a wrapper, so
+   review still holds the line). A new persistent tier is a new shake, and
+   needs a reason that beats one.
 23. **Shake vs flicker is the triage.** A *whole-screen shake* is the RGB panel's
    DMA starved of PSRAM bandwidth — look for MSPI contention: flash writes, or
    rule 2's modem sleep. A *local flicker or tear* is an oversized LVGL repaint —
@@ -196,8 +198,9 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    Bump `AR_MAP_RECIPE` whenever the style, the tint or the resample changes.
    Since v7.3 the recipe is checked per file, in the trailer (rule 37);
    `/mp/key` decides only the place, so a recipe bump refetches each range
-   and overwrites it in place rather than wiping. The same trap exists for
-   `/lg/` and `/rt/tbl`.
+   and overwrites it in place rather than wiping. Any future persistent tier
+   has the same trap, and upgraded partitions already hold the dead `/lg/`
+   and `/rt/tbl` files of the RAM-only tiers (rule 22) for it to fall into.
 25. **(v7.2.4) Whoever decides WHETHER a label appears must decide WHERE.** The
    declutter pass chose which callsigns to draw; `blipLabelSide` independently
    chose which side each one hung on, knowing only about the disc edge and the
@@ -378,11 +381,12 @@ reviews.
    *file*: a stale `s_cacheOnlyRange` could write a 150 km map into `/mp/r50`
    for good, and a logo whose decode failed was stored as a white chip for
    good. `/mp/r<km>` now ends in a 24-byte trailer (recipe, range, lat/lon,
-   CRC-32) and each `/lg/<ICAO>` starts with an 8-byte header, both written in
-   the same pass as the pixels, so they cost no extra write (rule 22). A file
+   CRC-32), written in the same pass as the pixels, so it costs no extra
+   write. Until logos went RAM only (rule 22), each `/lg/<ICAO>` began with
+   an 8-byte header written the same way. A file
    that fails its check is **ignored, not deleted**: a delete is a flash write,
-   and the refetch overwrites it in place anyway. `/rt/tbl` is re-validated
-   record by record at load instead. A v7.2.x map (no trailer) and a file
+   and the refetch overwrites it in place anyway. `/rt/tbl` was re-validated
+   record by record at load instead, until routes went RAM only too. A v7.2.x map (no trailer) and a file
    whose trailer names an OLDER recipe are **not shown and not deleted**
    (`mapCacheClassify` returns `MAPC_REJECT`; v7.3.0 dropped the earlier
    "kept and shown until replaced" path): the boot load closes the file
@@ -597,7 +601,7 @@ README lists the sources; these are the details that matter in the code.
   stay retryable, or one hiccup blanks a route for the rest of the boot. The
   route table is **loop-owned**: the task posts its cleaned result through
   `g_routeRes*` and `enrichApplyRoute()` is the only writer. A 404 is stored as
-  an empty route with no expiry.
+  an empty route for the rest of the boot.
 - **ISS** — plain HTTP on purpose: one less ~35 KB mbedTLS handshake, and one
   less competitor for the single-slot TLS gate at a 15 s cadence. (The original
   "esp-tls leaks ~1.5 KB per connection" rationale is **retracted** — see
@@ -636,28 +640,26 @@ README lists the sources; these are the details that matter in the code.
   are skipped because `ui_scope` draws those as LVGL bars and owns them whether
   or not a map exists — with the map off, the scope degrades to its axes and
   its compass letters rather than losing them.
-- **Logos** — three tiers: RAM (24 slots) → FATFS `/lg/<ICAO>` → network. The
-  prefetch pass touches `lastUse` for every *visible* airline, otherwise live
-  entries become the LRU victim and a evicted `LOGO_MISS` causes repeat 404s
-  over TLS. The pack URL is pinned to a commit of the third-party repo. A logo
-  is `LOGO_OK` only if its body matched `Content-Length`, passed `pngCheck` and
-  decoded; a bad one backs that airline off (1 min to 1 h) and is never written.
-  `/lg` is capped at `AR_LOGO_FS_MAX` (512); when full, one 45 s gap evicts and
-  the next saves, so it is still one FATFS operation per gap (rule 22).
-- **Route cache** — 192 entries mirrored to FATFS `/rt/tbl`, flushed 15 min
-  after the last new route (but not within an hour of the last good write)
-  or 4 h after the first unsaved one, whichever is first (rule 22;
-  `logic/route_table`). A flush that fails stays dirty and is retried
-  `AR_ROUTE_FLUSH_RETRY_MS` after the failure, doubling while it keeps
-  failing, up to 4 h; no other timer moves the retry. The panel's Reboot and
-  every web restart call `enrichRouteCacheFlushNow()` first; OTA does so
-  only after `Update.end()` has committed, never during the upload. A
-  record that today's validation would not write is dropped at load and
-  fetched again. `/rt/tbl` is raw `RouteRec`s with no header, so **if
-  `RouteRec` ever changes layout, change the cache path or add a key**
-  (rule 24): an old file would otherwise load as valid-looking records.
-- **Cache partition** — mounted once per boot by `net/fscache.cpp` for all three
-  caches; formatted only when the raw partition is erased (rule 38).
+- **Logos** — two tiers: RAM (24 slots) → network. **No flash tier since
+  v7.3.0** (rule 22): every airline is fetched once per boot, one per 6 s
+  prefetch pass, and while the TLS gate is shut a logo not already in RAM
+  does not appear. The prefetch pass touches `lastUse` for every *visible*
+  airline, otherwise live entries become the LRU victim and an evicted
+  `LOGO_MISS` causes repeat 404s over TLS. The pack URL is pinned to a commit
+  of the third-party repo. A logo is `LOGO_OK` only if its body matched
+  `Content-Length`, passed `pngCheck` and decoded; a bad one backs that
+  airline off (1 min to 1 h). The `/lg/` files of earlier versions stay on
+  the partition as dead bytes: deleting them is a flash write too.
+- **Route cache** — 192 entries in PSRAM, **RAM only since v7.3.0** (rule
+  22): no flush, no boot load, no write before a reboot. After a reboot each
+  route is fetched again as its aircraft appears, one per `AR_POLL_ROUTE_MS`,
+  under the TLS gate. The store refuses any record `routeCleanResult()` could
+  not have produced (`logic/route_table`). Upgraded partitions keep the old
+  `/rt/tbl` as dead bytes: raw `RouteRec`s with no header, so **a future
+  persistent tier must not reuse that path** without a key (rule 24).
+- **Cache partition** — mounted once per boot by `net/fscache.cpp`, for the
+  map cache, its only user since v7.3.0; formatted only when the raw
+  partition is erased (rule 38).
 - **TLS discipline (non-negotiable):** one secure connection at a time via
   `tlsTryAcquire()`; the aircraft feed has priority (`essential=true`); optional
   fetches are shed below the internal-heap floor. Concurrent TLS starves mbedTLS.
