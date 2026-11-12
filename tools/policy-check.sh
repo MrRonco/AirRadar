@@ -36,6 +36,10 @@
 #                   and reject path in net/maptiles.cpp: the REJECT branch of
 #                   cacheLoad(), cacheHas() and cacheClassify(); or one of
 #                   those regions, or the file, gone
+#   fatfs-owner     FFat, LittleFS, SPIFFS, a raw partition or flash write, or a
+#                   flash-gate call (fsFlash*) in firmware/AirRadar code outside
+#                   net/maptiles.cpp and net/fscache.{cpp,h}: the map cache is
+#                   the only FATFS user (rule 22, v7.3.0)
 #
 # The private identifier list
 # ---------------------------
@@ -72,7 +76,7 @@ while [ $# -gt 0 ]; do
     --commits)
       [ -n "${2:-}" ] || { echo "policy-check: --commits needs a range (base..head)" >&2; exit 2; }
       COMMITS=$2; shift 2 ;;
-    -h|--help) sed -n '5,48p' "$0"; exit 0 ;;
+    -h|--help) sed -n '5,52p' "$0"; exit 0 ;;
     *) echo "policy-check: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -409,6 +413,25 @@ else
     done < <(grep -E "$MAP_FLASH_OP" "$TMPD/region" | cut -f1)
   done
 fi
+
+# ---- fatfs-owner ---------------------------------------------------------------------------
+# Rule 22: every FATFS write blocks the MSPI bus for 150-330 ms and the whole
+# screen shakes. v7.3.0 took the logo tier and the route table off flash, so
+# the map cache (net/maptiles.cpp) is the only FATFS user and net/fscache.*
+# the only place the partition is mounted. Neither logos.cpp nor enrich.cpp is
+# compiled by a host test, so this rule is what keeps a tier from coming back
+# unnoticed. Comments are stripped; an identifier that merely contains a name
+# (myFFat) does not match. Reads count too: a read-only tier with no writer
+# only rots, and the next change adds the writer.
+FS_OWNERS=" firmware/AirRadar/src/net/maptiles.cpp firmware/AirRadar/src/net/fscache.cpp firmware/AirRadar/src/net/fscache.h "
+FS_OP='(^|[^A-Za-z0-9_])(FFat|LittleFS|SPIFFS)([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_])fsFlash[A-Za-z]*[[:space:]]*\(|(esp_partition|esp_flash|spi_flash)_(write|erase)'
+while IFS= read -r f; do
+  case "$FS_OWNERS" in *" $f "*) continue ;; esac
+  [ -f "$f" ] || continue
+  while IFS= read -r ln; do
+    [ -n "$ln" ] && fail fatfs-owner "$f:$ln"
+  done < <(FS_RE=$FS_OP awk '{ line = $0; sub(/\/\/.*/, "", line); if (line ~ ENVIRON["FS_RE"]) print NR }' "$f")
+done < <(git ls-files -- 'firmware/AirRadar/*.ino' 'firmware/AirRadar/*.cpp' 'firmware/AirRadar/*.h' 'firmware/AirRadar/*.c')
 
 # ---- internal-docs -----------------------------------------------------------------------
 for p in UI_UX_REVIEW.md docs/mockups docs/V6_PLAN.md docs/V6_1_PLAN.md .playwright-mcp; do
