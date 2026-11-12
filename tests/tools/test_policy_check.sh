@@ -168,6 +168,10 @@ for SH in $BASHES; do
   # enrich.cpp on the host, so the gate holds the property: FFat, the other
   # flash filesystems, raw partition/flash writes and the flash gate's calls
   # appear in code only in net/maptiles.cpp and net/fscache.{cpp,h}.
+  # Review round 1 (SEC-M2, CODE-L1) added the cases from the URL line down:
+  # a `//` inside a string no longer hides the rest of the line, the other
+  # ways into the partition (a /ffat path, the VFS and FatFs calls, the FS
+  # headers, a second mount) count, and so do .hpp/.inc/.tpp files.
   SRC=firmware/AirRadar/src
   for v in "net/logos.cpp|#include <FFat.h>" \
            "net/enrich.cpp|  File f = FFat.open(kRouteFile, FILE_WRITE);" \
@@ -176,7 +180,20 @@ for SH in $BASHES; do
            "net/logos.cpp|  if (fsFlashQuiet(now)) save();" \
            "svc/web.cpp|  LittleFS.begin(true);" \
            "core/state.cpp|  esp_partition_erase_range(p, 0, 4096);" \
-           "../AirRadar.ino|  SPIFFS.remove(\"/x\");"; do
+           "../AirRadar.ino|  SPIFFS.remove(\"/x\");" \
+           "svc/web.cpp|  Serial.println(\"http://x\"); FFat.remove(\"/a\");" \
+           "net/logos.cpp|  FILE* f = fopen(\"/ffat/lg/AAA\", \"wb\");" \
+           "net/enrich.cpp|  const char* k = \"/ffat/rt/tbl\";" \
+           "net/logos.cpp|  esp_vfs_fat_spiflash_mount_rw_wl(\"/x\", \"ffat\", &cfg, &wl);" \
+           "net/enrich.cpp|  f_open(&fil, \"0:/rt/tbl\", FA_WRITE | FA_CREATE_ALWAYS);" \
+           "net/logos.cpp|#include <FS.h>" \
+           "net/enrich.cpp|#include \"FFat.h\"" \
+           "net/logos.cpp|  if (!fsCacheMount()) return;" \
+           "net/logos.cpp|  /* a block comment */ FFat.remove(p);" \
+           "net/logos.cpp|  char q = '\"'; FFat.end();" \
+           "net/logo_cache.hpp|  FFat.remove(p);" \
+           "net/logo_cache.inc|  FFat.remove(p);" \
+           "net/logo_cache.tpp|  FFat.remove(p);"; do
     file=${v%%|*}; code=${v#*|}
     F="$T/fso-$RANDOM"; mkfixture "$F"
     mkdir -p "$(dirname "$F/$SRC/$file")"
@@ -198,11 +215,28 @@ for SH in $BASHES; do
   printf '%s\n' 'void fsFlashNote(uint32_t nowMs);' > "$F/$SRC/net/fscache.h"
   printf '%s\n' '// v7.2.6 called FFat.remove(path) here; a delete is a flash write.' \
     '#include "../net/fscache.h"' 'const char* s = fsCacheState();' \
-    'int myFFatCount = 0;   // an identifier that merely contains the name' > "$F/$SRC/net/logos.cpp"
+    'int myFFatCount = 0;   // an identifier that merely contains the name' \
+    '/* FFat.remove(p) in a one-line block comment */ int a = 0;' \
+    '/* a block comment over three lines:' '   FFat.remove(p); f_unlink("0:/x"); fopen("/ffat/x", "w");' \
+    '   end of it */ int b = 0;' \
+    'Serial.println("FFat mount failed: http://x // not a comment");' \
+    'Serial.println("http://x"); int c = 1;   // a URL, then ordinary code' \
+    'const char* d = "a \" FFat.remove(p) \" b";   // escaped quotes stay inside' \
+    'const char* e = "/lg/AAA";   // a path that is not on the VFS' > "$F/$SRC/net/logos.cpp"
   commit_all "$F" "owners"
   AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
-  [ $rc -eq 0 ] && ok "$tag fatfs-owner allows the owners, comments and lookalikes" ||
+  [ $rc -eq 0 ] && ok "$tag fatfs-owner allows the owners, comments, strings and lookalikes" ||
     bad "$tag fatfs-owner allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
+  # A block comment that closes mid-line: the code after it counts, on its line.
+  F="$T/fso-blk-$RANDOM"; mkfixture "$F"
+  printf '%s\n' '// fixture' '/* opened here,' '   closed here */ FFat.remove(p);' 'int z = 0;' \
+    > "$F/$SRC/net/logos.cpp"
+  commit_all "$F" "block close"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -ne 0 ] && grep -q "FAIL \[fatfs-owner\] $SRC/net/logos.cpp:3" "$T/out" &&
+    [ "$(grep -c "FAIL \[fatfs-owner\]" "$T/out")" -eq 1 ] &&
+    ok "$tag fatfs-owner sees code after a block comment closes" ||
+    bad "$tag fatfs-owner after a block comment (rc $rc): $(grep FAIL "$T/out" | head -2)"
 
   # -- L10: an identifier inside a flasher binary must fail the gate ----------------
   F="$T/l10-$RANDOM"; mkfixture "$F"
