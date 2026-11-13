@@ -168,33 +168,39 @@ preflight, and only the release files themselves are ever replaced.
 because the compile is `--clean` and arduino-cli empties the build path it is
 given. The script builds in its `arduino/` subfolder, which is all `--clean`
 ever empties, and refuses a build path that is `--out`, holds it or sits
-inside it. The default, `build/release-obj/`, is the script's own.
+inside it. Because anyone can write a marker, `arduino/` itself must be a real
+directory, not a symlink, holding nothing or an earlier arduino-cli build (with
+its `build.options.json`); that holds for the default, `build/release-obj/`,
+too, which is otherwise the script's own.
 
 1. **Preflight**, before any compile: `arduino-cli`, core **3.3.10**, `esptool`,
    `boot_app0.bin`, `tools/ota-sign.sh` present and executable, and the signing key
    named by **`$AR_OTA_KEY`** (default `~/.config/airradar/ota-signing-key.pem`)
    present with mode 0600. A missing signer or key stops it with a message saying so.
-2. **Compile** `--clean`, with `-ffile-prefix-map=$HOME=~` on the C, C++ and assembler flags
+2. **Host tests**: `make -C tests/host test`, and any failure stops the release.
+   The core-lock check (step 4) reads the image, not `coreLockRun()`'s decisions;
+   the host suite is what tests those (`CLAUDE.md` rule 42).
+3. **Compile** `--clean`, with `-ffile-prefix-map=$HOME=~` on the C, C++ and assembler flags
    (`compiler.{c,cpp,S}.extra_flags`). Without it every `__FILE__` and `assert()`
    string carries the builder's home directory — the username was in every binary
    released up to v7.2.6. The app, bootloader and partition table are then searched
    with `strings`, and any `$HOME`, `/Users/<name>`, `/home/<name>` or `/private/tmp/`
    path fails the build.
-3. **Core-lock check** (`CLAUDE.md` rule 42): `tests/release/dns-clear-locked.sh`
+4. **Core-lock check** (`CLAUDE.md` rule 42): `tests/release/dns-clear-locked.sh`
    disassembles the linked ELF and fails unless the core's `hostByName()` calls
    `ar_dns_clear_cache_locked()`, nothing else reaches lwIP's `dns_clear_cache()`,
    and the wrapper's glue is straight-line code that takes and releases the TCPIP
-   core lock. The compile is `--clean` (step 2), so a failure here is a source
+   core lock. The compile is `--clean` (step 3), so a failure here is a source
    problem, never a stale object. `tests/release/test_dns_clear_locked.sh` is the
    check's own test: it rebuilds the sketch with every known mutant of the glue
    and requires each to fail. Run it by hand after changing the glue or the check.
-4. **Sign** the app: `tools/ota-sign.sh <app.bin> build/release/airradar-ota.bin`. The
+5. **Sign** the app: `tools/ota-sign.sh <app.bin> build/release/airradar-ota.bin`. The
    script checks the result is the app with the signature *appended*, so the app in the
    merged image and the app in the OTA image are the same bytes.
-5. **Merge** with `--flash-mode keep` (below), then the **component check**: each part
+6. **Merge** with `--flash-mode keep` (below), then the **component check**: each part
    byte-identical to the build output, byte 2 = `0x02` (DIO), and NVS
    (`0x9000-0xdfff`) all `0xFF`.
-6. **Hashes**: `airradar-merged.bin.sha256`, `airradar-ota.bin.sha256` and `SHA256SUMS`.
+7. **Hashes**: `airradar-merged.bin.sha256`, `airradar-ota.bin.sha256` and `SHA256SUMS`.
 
 It never writes to `flasher/`. Copying the two images and their `.sha256` files there,
 with `manifest.json` and `index.html` at the new version, is the release commit.

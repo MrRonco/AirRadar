@@ -533,10 +533,14 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    round-2 re-check built a lock taken on alternate calls, and an unlocked
    else-branch that objdump never printed (it lost sync after an alignment
    pad). Both passed. The counters therefore live in `ar_dns_note_clear()`,
-   outside the glue. `tests/release/test_dns_clear_locked.sh` rebuilds the
-   real sketch with 17 source mutants (both reviews' and these) plus a
-   reproduced stale Network object. Every one must fail, and the real build
-   must pass. Run it after touching any of this.
+   outside the glue, and `retw` is allowed only as the last instruction.
+   `tests/release/test_dns_clear_locked.sh` rebuilds the real sketch with
+   every source mutant in `tests/release/dns_clear_mutants.py` (both
+   reviews' and the builder's) plus a reproduced stale Network object.
+   Every one must fail, and the real build must pass. Run it after touching
+   any of this. The check does not read `coreLockRun()`, which has real
+   control flow: the host suite tests that, and `release-build.sh` runs
+   the host suite and refuses to release if it fails.
    **What it cannot see statically:** an address computed at run time, or a
    call into the middle of a function. Both need code written to defeat the
    check, and review is the guard there.
