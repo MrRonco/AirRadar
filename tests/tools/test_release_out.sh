@@ -64,8 +64,18 @@ bp_accepted() {  # name, then --build-path argument
   grep -q "arduino-cli not found" "$T/out" && ok "$1" || bad "$1: $(head -2 "$T/out")"
 }
 mkdir -p "$T/bp-empty" "$T/bp-prev/arduino/sketch" "$T/bp-link-target"
-touch "$T/bp-prev/.airradar-build" "$T/bp-prev/arduino/sketch/x.o"
+touch "$T/bp-prev/.airradar-build" "$T/bp-prev/arduino/sketch/x.o" "$T/bp-prev/arduino/build.options.json"
 ln -s "$T/bp-link-target" "$T/bp-link"
+# Round-3 re-check (R3-1 security, R3-2 code): the marker only proves the top
+# folder; --clean empties arduino/ inside it, so that is checked too. A
+# planted symlink there would empty its target, and a forged marker beside
+# a real arduino/ folder would cost whatever that folder held.
+mkdir -p "$T/bp-armlink" "$T/bp-armlink-target" "$T/bp-forged/arduino" "$T/bp-armfile" "$T/bp-armempty/arduino"
+touch "$T/bp-armlink/.airradar-build" "$T/bp-armlink-target/keep.txt"
+ln -s "$T/bp-armlink-target" "$T/bp-armlink/arduino"
+touch "$T/bp-forged/.airradar-build" "$T/bp-forged/arduino/notes.txt"
+touch "$T/bp-armfile/.airradar-build" "$T/bp-armfile/arduino"
+touch "$T/bp-armempty/.airradar-build"
 bp_refused  "--build-path: refuses a directory with files of its own"  "$T/home"
 bp_refused  "--build-path: refuses one holding a single stray file"    "$T/onefile"
 bp_refused  "--build-path: refuses . (the working directory)"          .
@@ -76,6 +86,10 @@ bp_refused  "--build-path: refuses a symlink"                          "$T/bp-li
 bp_refused  "--build-path: refuses the same directory as --out"        "$T/bp-same" "$T/bp-same"
 bp_refused  "--build-path: refuses a directory inside --out"           "$T/bp-o/obj" "$T/bp-o"
 bp_refused  "--build-path: refuses a directory holding --out"          "$T/bp-h" "$T/bp-h/rel"
+bp_refused  "--build-path: refuses a marked one whose arduino/ is a symlink"  "$T/bp-armlink"
+bp_refused  "--build-path: refuses a marked one whose arduino/ arduino-cli did not write" "$T/bp-forged"
+bp_refused  "--build-path: refuses a marked one whose arduino/ is a file"    "$T/bp-armfile"
+bp_accepted "--build-path: accepts a marked one with an empty arduino/"      "$T/bp-armempty"
 bp_accepted "--build-path: accepts a directory that does not exist yet" "$T/bp-new/obj"
 bp_accepted "--build-path: accepts an existing empty directory"        "$T/bp-empty"
 bp_accepted "--build-path: accepts its own previous build path"        "$T/bp-prev"
@@ -96,6 +110,34 @@ chmod +x "$T/fakebin/arduino-cli"
 env PATH="$T/fakebin:$SAFE_PATH" bash "$T/xbin.sh" > "$T/out" 2>&1
 if grep -q "^release-build: .*arduino-cli" "$T/out"; then ok "a failing arduino-cli --show-properties is reported"
 else bad "a failing arduino-cli --show-properties is not reported: $(head -1 "$T/out")"; fi
+
+# Round-3 re-check R3-L2: the ELF check proves the wrapper calls coreLockRun,
+# not what coreLockRun does; only the host suite tests that. The release must
+# run it and refuse to go on when it fails. Runs the step's own lines (from
+# its "---- host tests" banner to the next banner) with a make that fails, and
+# with one that passes.
+hoststep() {   # make's exit status -> the step's output in $T/out, rc returned
+  mkdir -p "$T/fakemake"
+  printf '#!/bin/sh\necho "42 tests, 3 failed checks"\nexit %s\n' "$1" > "$T/fakemake/make"
+  chmod +x "$T/fakemake/make"
+  { echo 'set -euo pipefail'
+    echo 'die() { echo "release-build: $*" >&2; exit 1; }'
+    echo 'step() { echo "== $*"; }'
+    echo "REPO='$ROOT'"
+    awk '/^# ---- host tests/{p=1; print; next} p && /^# ---- /{exit} p' "$ROOT/tools/release-build.sh"
+    echo 'echo "reached the end"'
+  } > "$T/host.sh"
+  env PATH="$T/fakemake:$SAFE_PATH" bash "$T/host.sh" > "$T/out" 2>&1
+}
+if ! grep -q '^# ---- host tests' "$ROOT/tools/release-build.sh"; then
+  bad "release-build.sh has no host-test step"
+else
+  if hoststep 2; then bad "a failing host suite does not stop the release"
+  elif grep -q '^release-build: .*host' "$T/out"; then ok "a failing host suite stops the release, and says so"
+  else bad "a failing host suite stops the release without saying why: $(tail -1 "$T/out")"; fi
+  hoststep 0 && grep -q 'reached the end' "$T/out" && ok "a passing host suite lets the release go on" ||
+    bad "a passing host suite stops the release: $(tail -1 "$T/out")"
+fi
 
 # Every case above stops at the arduino-cli check, so bash never reaches the
 # rest of the script: a syntax error after the compile step would pass them
