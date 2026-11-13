@@ -30,9 +30,14 @@
 #     ROM boot-loops forever.
 #   - component check: the merged image is verified by byte comparison against
 #     the build output, never by installing it on a configured device.
+#   - --clean: a release is built from scratch. arduino-cli does not rebuild
+#     an object when build_opt.h changes (it is a response file, never a
+#     dependency), so a reused build path can link objects compiled with other
+#     flags -- rule 42's redirect among them.
 #   - core-lock check: rule 42. The core's hostByName() must reach lwIP's
-#     dns_clear_cache() only through the locked wrapper; read off the linked
-#     ELF, because a stale library object would pass every compile-time check.
+#     dns_clear_cache() only through the locked wrapper, and the wrapper's
+#     glue must really take the lock; read off the linked ELF, because a
+#     stale library object passes every compile-time check.
 #
 # Environment:
 #   AR_OTA_KEY   signing key for tools/ota-sign.sh
@@ -58,7 +63,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT=${2:?--out needs a directory}; shift 2 ;;
     --build-path) BUILD_PATH=${2:?--build-path needs a directory}; shift 2 ;;
-    -h|--help) sed -n '5,42p' "$0"; exit 0 ;;
+    -h|--help) sed -n '5,47p' "$0"; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
   esac
 done
@@ -123,7 +128,7 @@ step "compile"
 mkdir -p "$OUT" "$BUILD_PATH"
 for f in "${OUT_FILES[@]}"; do rm -f "$OUT/$f"; done   # ours only, never the directory
 : > "$OUT/$MARKER"
-args=(compile --fqbn "$FQBN" --warnings default --build-path "$BUILD_PATH"
+args=(compile --clean --fqbn "$FQBN" --warnings default --build-path "$BUILD_PATH"
       --build-property "compiler.c.extra_flags=$MAP"
       --build-property "compiler.cpp.extra_flags=$MAP"
       --build-property "compiler.S.extra_flags=$MAP")
@@ -138,11 +143,18 @@ for f in "$APP" "$BOOT" "$PART" "$ELF"; do [ -s "$f" ] || die "build output miss
 
 # ---- rule 42: the core's DNS cache clear holds the TCPIP core lock -----------------
 step "core-lock check (rule 42)"
-XBIN=$(ls -d "$ARDUINO15"/packages/esp32/tools/esp-x32/*/bin 2>/dev/null | sort -V | tail -1 || true)
-[ -n "$XBIN" ] || die "xtensa toolchain not found under $ARDUINO15/packages/esp32/tools/esp-x32"
+# The disassembler from the toolchain this build used, not the newest installed.
+XBIN=$(arduino-cli compile --fqbn "$FQBN" --show-properties "$SKETCH" 2>/dev/null |
+       sed -n 's/^compiler\.path=//p' | head -1)
+XBIN=${XBIN%/}
+[ -n "$XBIN" ] && [ -x "$XBIN/xtensa-esp32s3-elf-objdump" ] ||
+  die "could not find the build's xtensa toolchain (arduino-cli compiler.path: '${XBIN:-unset}')"
 if ! lockout=$("$REPO/tests/release/dns-clear-locked.sh" "$ELF" "$XBIN"); then
   echo "$lockout" | sed 's/^/   /'
-  die "hostByName() can clear the DNS cache without the TCPIP core lock (build_opt.h, net/dns_lock.cpp); not releasing"
+  die "the core's DNS cache clear is not provably under the TCPIP core lock (rule 42).
+  This build was --clean, so a stale object is not the cause: check that
+  firmware/AirRadar/build_opt.h carries both rule 42 redirects and that
+  src/net/dns_lock.cpp is intact. Never edit the check to pass. Not releasing"
 fi
 echo "$lockout" | sed 's/^/   /'
 

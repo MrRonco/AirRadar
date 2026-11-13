@@ -1,2 +1,3 @@
 -DUPDATE_SIGN
 -Ddns_clear_cache=ar_dns_clear_cache_locked
+-Dlwip_getaddrinfo=ar_lwip_getaddrinfo_counted
