@@ -112,31 +112,63 @@ if grep -q "^release-build: .*arduino-cli" "$T/out"; then ok "a failing arduino-
 else bad "a failing arduino-cli --show-properties is not reported: $(head -1 "$T/out")"; fi
 
 # Round-3 re-check R3-L2: the ELF check proves the wrapper calls coreLockRun,
-# not what coreLockRun does; only the host suite tests that. The release must
-# run it and refuse to go on when it fails. Runs the step's own lines (from
-# its "---- host tests" banner to the next banner) with a make that fails, and
-# with one that passes.
-hoststep() {   # make's exit status -> the step's output in $T/out, rc returned
-  mkdir -p "$T/fakemake"
-  printf '#!/bin/sh\necho "42 tests, 3 failed checks"\nexit %s\n' "$1" > "$T/fakemake/make"
-  chmod +x "$T/fakemake/make"
+# not what coreLockRun decides; only the host suite tests that. The release must
+# run it and refuse to go on unless it ran and passed. These run the step's own
+# lines (from its "---- host tests" banner to the next banner) with the REAL
+# make against a fixture tests/host/Makefile whose two "suites" print what the
+# real ones do. Round-4 re-check R4-M1: make obeys MAKEFLAGS from the
+# environment, and with MAKEFLAGS=i a failing suite exited 0, with MAKEFLAGS=n
+# nothing ran at all, and the step only looked at the exit status.
+hostfix() {   # variant -> fixture repo at $T/hf-<variant>
+  local d="$T/hf-$1" m="411 tests, 0 failed checks" c="44 tests, 0 failed checks" mrc=0
+  case "$1" in
+    fail)     m="411 tests, 13 failed checks"; mrc=1 ;;
+    onesum)   c="" ;;
+    zero)     m="0 tests, 0 failed checks"; c="0 tests, 0 failed checks" ;;
+    hidden)   m="411 tests, 0 failed checks"; c="44 tests, 2 failed checks
+44 tests, 0 failed checks" ;;
+  esac
+  mkdir -p "$d/tests/host"
+  printf '#!/bin/sh\n[ -n "%s" ] && printf "%%s\\n" "%s"\nexit %s\n' "$m" "$m" "$mrc" > "$d/tests/host/run_main"
+  printf '#!/bin/sh\n[ -n "%s" ] && printf "%%s\\n" "%s"\nexit 0\n' "$c" "$c" > "$d/tests/host/run_core"
+  chmod +x "$d/tests/host/run_main" "$d/tests/host/run_core"
+  printf 'test:\n\t./run_main\n\t./run_core\n' > "$d/tests/host/Makefile"
+}
+hoststep() {   # variant, then VAR=value pairs for the environment -> $T/out, rc
+  local v="$1"; shift
+  hostfix "$v"
   { echo 'set -euo pipefail'
     echo 'die() { echo "release-build: $*" >&2; exit 1; }'
     echo 'step() { echo "== $*"; }'
-    echo "REPO='$ROOT'"
+    echo "REPO='$T/hf-$v'"
     awk '/^# ---- host tests/{p=1; print; next} p && /^# ---- /{exit} p' "$ROOT/tools/release-build.sh"
     echo 'echo "reached the end"'
   } > "$T/host.sh"
-  env PATH="$T/fakemake:$SAFE_PATH" bash "$T/host.sh" > "$T/out" 2>&1
+  env PATH="$SAFE_PATH" "$@" bash "$T/host.sh" > "$T/out" 2>&1
+}
+host_refused() {   # name, variant, env...
+  local name="$1"; shift
+  if hoststep "$@"; then bad "$name (the release went on: $(grep -m1 'failed checks' "$T/out"))"
+  elif grep -q '^release-build: .*host' "$T/out"; then ok "$name"
+  else bad "$name (stopped, but not by the host step: $(tail -1 "$T/out"))"; fi
 }
 if ! grep -q '^# ---- host tests' "$ROOT/tools/release-build.sh"; then
   bad "release-build.sh has no host-test step"
 else
-  if hoststep 2; then bad "a failing host suite does not stop the release"
-  elif grep -q '^release-build: .*host' "$T/out"; then ok "a failing host suite stops the release, and says so"
-  else bad "a failing host suite stops the release without saying why: $(tail -1 "$T/out")"; fi
-  hoststep 0 && grep -q 'reached the end' "$T/out" && ok "a passing host suite lets the release go on" ||
-    bad "a passing host suite stops the release: $(tail -1 "$T/out")"
+  host_refused "host suite: a failing suite stops the release"                fail
+  host_refused "host suite: a failing suite stops it under MAKEFLAGS=i"       fail MAKEFLAGS=i
+  host_refused "host suite: a failing suite stops it under MAKEFLAGS=-i"      fail MAKEFLAGS=-i
+  host_refused "host suite: MAKEFLAGS=n (nothing runs) stops it"              fail MAKEFLAGS=n
+  host_refused "host suite: MFLAGS=-n stops it"                               fail MFLAGS=-n
+  # MAKEFLAGS=n must be neutralised, not merely refused: the suite really runs.
+  hoststep pass MAKEFLAGS=n && grep -q 'reached the end' "$T/out" && [ "$(grep -c ' 0 failed checks' "$T/out")" -eq 2 ] &&
+    ok "host suite: under MAKEFLAGS=n the suite still really runs" ||
+    bad "host suite: under MAKEFLAGS=n the suite did not run: $(tail -1 "$T/out")"
+  host_refused "host suite: a missing summary line stops it"                  onesum
+  host_refused "host suite: zero tests run stops it"                          zero
+  host_refused "host suite: a failed summary beside a clean one stops it"     hidden
+  hoststep pass && grep -q 'reached the end' "$T/out" && ok "host suite: a passing suite lets the release go on" ||
+    bad "host suite: a passing suite stops the release: $(tail -1 "$T/out")"
 fi
 
 # Every case above stops at the arduino-cli check, so bash never reaches the
