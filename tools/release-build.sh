@@ -40,6 +40,8 @@
 #     an object when build_opt.h changes (it is a response file, never a
 #     dependency), so a reused build path can link objects compiled with other
 #     flags -- rule 42's redirect among them.
+#   - host tests: the core-lock check reads the image, not coreLockRun's
+#     decisions; tests/host is what tests those, and a release runs it.
 #   - core-lock check: rule 42. The core's hostByName() must reach lwIP's
 #     dns_clear_cache() only through the locked wrapper, and the wrapper's
 #     glue must really take the lock; read off the linked ELF, because a
@@ -109,6 +111,19 @@ cb=$(canon "$BUILD_PATH"); co=$(canon "$OUT")
 case "$cb/" in "$co"/*) die "--build-path $BUILD_PATH is --out or inside it: refusing it" ;; esac
 case "$co/" in "$cb"/*) die "--out $OUT is inside --build-path $BUILD_PATH: refusing it" ;; esac
 ARD_BUILD="$BUILD_PATH/arduino"
+# The marker only vouches for the top folder, and anyone can write one. What
+# --clean empties is arduino/, so it must be a real directory holding nothing
+# but an earlier arduino-cli build (which always writes build.options.json),
+# or nothing at all. This applies to the default path too (review R3-L1/R3-2).
+if [ -L "$ARD_BUILD" ]; then
+  die "--build-path $BUILD_PATH: its arduino/ is a symlink, which --clean would follow and empty: refusing it"
+fi
+if [ -e "$ARD_BUILD" ]; then
+  [ -d "$ARD_BUILD" ] || die "--build-path $BUILD_PATH: its arduino/ is not a directory: refusing it"
+  if [ -n "$(ls -A "$ARD_BUILD")" ] && [ ! -f "$ARD_BUILD/build.options.json" ]; then
+    die "--build-path $BUILD_PATH: its arduino/ holds files arduino-cli did not write (no build.options.json): refusing it, because the clean build would empty it"
+  fi
+fi
 
 # ---- preflight: everything that can fail without a compile fails first ------
 step "preflight"
@@ -143,6 +158,19 @@ BOOTAPP="$ARDUINO15/packages/esp32/hardware/esp32/$CORE_VERSION/tools/partitions
 VERSION=$(sed -n 's/^#define AR_VERSION *"\([^"]*\)".*/\1/p' "$SKETCH/src/config.h")
 [ -n "$VERSION" ] || die "could not read AR_VERSION from config.h"
 echo "   AirRadar $VERSION, core $CORE_VERSION, $(basename "$(dirname "$ESPTOOL")") esptool"
+
+# ---- host tests: the logic layer, coreLockRun among it (review R3-L2) -------
+# The core-lock check below reads the linked image: it proves the wrapper calls
+# coreLockRun(ar_core_lock_ops, ...), not what coreLockRun decides. That
+# function has real control flow, and the host suite is what tests it (rule 42,
+# tests/host/test_core_lock.cpp). With no CI, the release runs the suite itself.
+step "host tests"
+command -v make >/dev/null || die "make not found in PATH: the host tests cannot run"
+if ! hostout=$(make -C "$REPO/tests/host" test 2>&1); then
+  printf '%s\n' "$hostout" | grep -E '^FAIL|failed checks|error' | tail -20 | sed 's/^/   /' || true
+  die "the host tests failed, so the logic layer this build compiles (coreLockRun among it) is not the one that was tested: not releasing"
+fi
+printf '%s\n' "$hostout" | grep 'failed checks' | sed 's/^/   /' || true
 
 # ---- compile ------------------------------------------------------------------
 # -ffile-prefix-map covers __FILE__, assert strings and debug info alike

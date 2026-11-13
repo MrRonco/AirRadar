@@ -14,6 +14,8 @@ What it establishes, and how:
    flow there is one path through each, so the calls listed below are the
    calls made, in that order, every time. A decode that loses sync (padding,
    data) shows up as an instruction off the allowlist or a gap, and fails.
+   retw is allowed only as the last instruction: anything after an early
+   return would be counted as called without ever running.
    (Round 2 listed calls without this, and the security re-check found a lock
    taken on alternate calls, and an unlocked else-branch that objdump never
    printed, both passing.)
@@ -216,6 +218,10 @@ def straight_line(name, insns, start, size):
         a, n, mn, _ = ins
         if mn not in ALLOWED:
             bad.append(f"{mn} at {a:#x}")
+        elif mn == "retw" and a + n != start + size:
+            # Code after it never runs, but would still be counted as called
+            # (round-3 re-check R3-1).
+            bad.append(f"retw at {a:#x} before the end")
         at += n
     if at != start + size:
         return [f"{name}() decodes to {at - start} bytes, nm says {size}"]
@@ -223,7 +229,7 @@ def straight_line(name, insns, start, size):
     if last[2] != "retw":
         bad.append(f"ends in {last[2]}, not retw")
     if bad:
-        return [f"{name}() is not straight-line ({', '.join(bad)}): the glue may not branch"]
+        return [f"{name}() is not straight-line ({', '.join(bad)}): the glue must be one straight path"]
     return []
 
 
