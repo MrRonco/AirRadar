@@ -89,10 +89,12 @@ redirect missing from the Network library object, that is RC5's crash, in an
 image every compile-time check passed. That is why:
 
 - the command above is `--clean`. Do not drop it;
-- `tests/release/dns-clear-locked.sh` is the only proof of what was linked: it
-  disassembles the ELF and fails unless `hostByName()` goes through the locked
-  wrapper and the wrapper's glue really takes the lock. Run it on every image
-  you flash. `tools/release-build.sh` runs it and builds `--clean` too;
+- `tests/release/dns-clear-locked.sh` is the only check of what was linked: it
+  reads the ELF and fails unless `hostByName()` goes through the locked
+  wrapper, the glue is straight-line code that takes and releases the lock,
+  and nothing else in the image reaches the bare clear (`CLAUDE.md` rule 42
+  says what it cannot see). Run it on every image you flash.
+  `tools/release-build.sh` runs it and builds `--clean` too;
 - `src/net/dns_lock.cpp`'s `#error` and `static_assert` only catch a missing
   flag in a **clean** build.
 
@@ -141,7 +143,9 @@ when copying the sketch elsewhere. On the device, `airradar_dns_cache_clears_tot
 on `/metrics` must be above 0 once the panel has fetched anything by hostname
 (the map, weather, or a hostname feeder): every boot clears once, at its first
 hostname lookup. A panel that has and still reads 0 is running a build whose
-Network library missed the redirect.
+Network library missed the redirect. With weather on, the firmware says so
+itself: `airradar_dns_redirect_missing 1` and one `[dns] WARNING` line on
+serial.
 
 ## C. Merged image for the web flasher (ESP Web Tools)
 
@@ -160,6 +164,11 @@ AR_CTAGS=/path/to/native/ctags tools/release-build.sh   # Apple silicon without 
 `--out` must not exist yet, be empty, or be an earlier output of the script (it
 holds a `.airradar-release` marker). Anything else is refused before the
 preflight, and only the release files themselves are ever replaced.
+`--build-path` follows the same rule with its own marker, `.airradar-build`,
+because the compile is `--clean` and arduino-cli empties the build path it is
+given. The script builds in its `arduino/` subfolder, which is all `--clean`
+ever empties, and refuses a build path that is `--out`, holds it or sits
+inside it. The default, `build/release-obj/`, is the script's own.
 
 1. **Preflight**, before any compile: `arduino-cli`, core **3.3.10**, `esptool`,
    `boot_app0.bin`, `tools/ota-sign.sh` present and executable, and the signing key
@@ -174,8 +183,11 @@ preflight, and only the release files themselves are ever replaced.
 3. **Core-lock check** (`CLAUDE.md` rule 42): `tests/release/dns-clear-locked.sh`
    disassembles the linked ELF and fails unless the core's `hostByName()` calls
    `ar_dns_clear_cache_locked()`, nothing else reaches lwIP's `dns_clear_cache()`,
-   and the wrapper's glue takes and releases the TCPIP core lock. The compile is
-   `--clean` (step 2), so a failure here is a source problem, never a stale object.
+   and the wrapper's glue is straight-line code that takes and releases the TCPIP
+   core lock. The compile is `--clean` (step 2), so a failure here is a source
+   problem, never a stale object. `tests/release/test_dns_clear_locked.sh` is the
+   check's own test: it rebuilds the sketch with every known mutant of the glue
+   and requires each to fail. Run it by hand after changing the glue or the check.
 4. **Sign** the app: `tools/ota-sign.sh <app.bin> build/release/airradar-ota.bin`. The
    script checks the result is the app with the signature *appended*, so the app in the
    merged image and the app in the OTA image are the same bytes.

@@ -272,7 +272,8 @@ New in v7.3.0, `/metrics` also says **why** something is missing:
 | `airradar_cloud_failures_total` | Cloud fallback attempts that failed since boot. Rising means the local feeder is not reachable and the cloud is not answering usably either; attempts are backed off from 8 s to 5 min. A cloud body that does not parse counts here, not in `airradar_feed_parse_failures` |
 | `airradar_cloud_last_failure{reason="..."}` | `none`, `transport` (DNS, connect, TLS or a timeout, including the header deadline), `http_status` (anything but 200), `framing_refused` (a 200 whose framing is not read), `body_framing`, `body_budget` (the body's deadline or byte cap) or `parse` |
 | `airradar_dns_cache_clears_total` | Clears of the DNS cache by the Wi-Fi core's name lookup, each made under lwIP's core lock. Every boot makes at least one at its first hostname fetch, so 0 after the map or weather has loaded means the firmware was built from a stale build folder (see `firmware/BUILD.md`) |
-| `airradar_dns_cache_clears_pending_total` | Of those, the clears that ran while another lookup was still waiting: the condition that rebooted an early v7.3.0 release candidate on a Wi-Fi rejoin |
+| `airradar_dns_cache_clears_pending_total` | Of those, the clears that ran while another lookup was still waiting: an indicator of the condition that rebooted an early v7.3.0 release candidate on a Wi-Fi rejoin |
+| `airradar_dns_redirect_missing` | `1` once weather has arrived with no DNS cache clear ever counted: the firmware was built from a stale build folder and can reboot on a Wi-Fi rejoin. Rebuild it as `firmware/BUILD.md` says. Stays `0` with weather off |
 | `airradar_tracks_evicted` | Stale tracks displaced by a nearer new aircraft when the 40-track table is full |
 | `airradar_tracks_dropped` | New aircraft that found no slot at all. Should stay 0 |
 

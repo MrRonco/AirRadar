@@ -520,16 +520,36 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    no clean at all. So every documented build is `--clean`, and the only
    proof of what was linked is `tests/release/dns-clear-locked.sh` on the
    ELF, which `release-build.sh` runs and `firmware/BUILD.md` chains before
-   every upload. It proves from the disassembly that `hostByName()` calls the
-   wrapper, that only `ar_dns_clear_cache_bare()` calls `dns_clear_cache()`
-   and only through `coreLockRun(ar_core_lock_ops, ...)`, and that each port
-   function in that table makes exactly the lwIP calls it stands for. Seven
-   deliberately broken builds (a no-op lock, half a lock, a swapped table, a
-   negated or wrong query, a direct bare call) each fail it.
-   `/metrics` counts the clears (`airradar_dns_cache_clears_total`: 0 after
-   any hostname fetch means a stale build) and the ones that met a lookup in
-   flight (`..._pending_total`, HIL item 28's precondition). If lwIP is ever
-   built from source, the `-D` would rename lwIP's own definition too.
+   every upload. Reading the disassembly, it requires the four port
+   functions, `ar_dns_clear_cache_bare()` and the wrapper to be
+   **straight-line** (their decode tiles their `nm -S` size, allowlisted
+   instructions only, no branch), so each has one path. On that path each
+   must make exactly its calls: the port's lock and query calls, then
+   `coreLockRun(ar_core_lock_ops, ...)` for the wrapper and
+   `dns_clear_cache()` for the helper.
+   It scans the whole image, not the listing, for any call or jump encoding,
+   and any stored address, that reaches the helper or `dns_clear_cache()`.
+   The straight-line rule exists because listing calls was not enough: the
+   round-2 re-check built a lock taken on alternate calls, and an unlocked
+   else-branch that objdump never printed (it lost sync after an alignment
+   pad). Both passed. The counters therefore live in `ar_dns_note_clear()`,
+   outside the glue. `tests/release/test_dns_clear_locked.sh` rebuilds the
+   real sketch with 17 source mutants (both reviews' and these) plus a
+   reproduced stale Network object. Every one must fail, and the real build
+   must pass. Run it after touching any of this.
+   **What it cannot see statically:** an address computed at run time, or a
+   call into the middle of a function. Both need code written to defeat the
+   check, and review is the guard there.
+   `/metrics` counts the clears (`airradar_dns_cache_clears_total`) and
+   those that met a lookup in flight (`..._pending_total`). That second
+   count is an indicator for HIL item 28, not a bound: a counted lookup may
+   be past its DNS stage, and lookups outside the Network library, such as
+   SNTP, esp-mqtt or a prebuilt archive, are not counted.
+   Once weather has arrived with zero clears counted,
+   `airradar_dns_redirect_missing` and a serial `[dns] WARNING` flag a stale
+   build. That needs a hostname lookup, so it is silent with weather off.
+   If lwIP is ever built from source, the `-D` would rename lwIP's own
+   definition too.
    **A raw lwIP call (anything that is not the `lwip_*` socket or `netconn_*`
    API) from a task goes through `LOCK_TCPIP_CORE()`, and a core bump
    re-reads `hostByName()`.**
