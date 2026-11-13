@@ -11,8 +11,10 @@
 #include "../logic/map_sched.h"
 #include <lvgl.h>
 
-void mapBegin();                       // allocate buffers (PSRAM); safe if PSRAM absent
-void mapLoop(uint32_t nowMs);          // swap-in finished images; retry failed fetches
+// setupDone: the first run is over (!uiFirstRunActive()). Until it is, the
+// map neither fetches nor touches flash beyond the mount (logic/map_sched).
+void mapBegin(bool setupDone);         // allocate buffers (PSRAM); safe if PSRAM absent
+void mapLoop(uint32_t nowMs, bool setupDone);   // swap-in finished images; retry failed fetches
 void mapRequestRefresh();              // call on boot / range / location change
 
 // Front image for the UI (stable between mapLoop calls). NULL until first

@@ -96,8 +96,8 @@ bool enrichApplyRoute() { return false; }
 void enrichKickWeather() {}
 
 // The base map is synthetic but present — see fakemap.cpp for why that matters.
-void mapBegin() { fakeMapBuild(); }
-void mapLoop(uint32_t) {}
+void mapBegin(bool) { fakeMapBuild(); }
+void mapLoop(uint32_t, bool) {}
 void mapRequestRefresh() { fakeMapBuild(); }
 const lv_img_dsc_t* mapImage() { return fakeMapImage(); }
 uint32_t mapGeneration() { return fakeMapGen(); }

@@ -267,7 +267,7 @@ int main(int argc, char** argv) {
   if (!openConsole) g_set.panelPass = "placeholder";
   g_wifiUp = true;
   themeInit();
-  mapBegin();          // same order as the firmware's setup()
+  mapBegin(true);      // same order as the firmware's setup(); a configured device
   if (tintNum > 0) fakeMapSetTint(tintNum, 10);
   if (mapFile && !fakeMapLoadRaw(mapFile)) return 1;
   if (imperial) g_set.units = AR_UNITS_IMPERIAL;

@@ -235,6 +235,31 @@ static MapLoad cacheLoad(int km, uint16_t* dst) {
   return MAPL_OK;
 }
 
+// The boot open: settle /mp/key, then load `km` into FRONT. mapBegin() runs
+// it on a configured boot; during the first run the scheduler runs it on its
+// first pass after setup is done (MapPort::cacheOpen), so an erased panel's
+// "no usable key" wipe and key write come after "[firstrun] done", not under
+// the keyboards.
+static MapLoad cacheOpen(int km) {
+  if (!s_fsOk) return MAPL_MISS;
+  if (!FFat.exists(kCacheDir)) FFat.mkdir(kCacheDir);
+  char keyOld[40] = "";
+  File kf = FFat.open("/mp/key", FILE_READ);
+  if (kf) { size_t n = kf.read((uint8_t*)keyOld, sizeof(keyOld) - 1);
+            keyOld[n] = 0; kf.close(); }
+  // R2-C1: an upgrade at the same home touches nothing on flash. Only a
+  // missing key or another place wipes; a recipe change is settled file by
+  // file by the trailer, as each range is refetched.
+  if (mapKeyBootPlan(keyOld, g_set.homeLat, g_set.homeLon) == MAPKEY_REKEY) {
+    MapKey k;
+    cacheWipe(mapKeyParse(keyOld, &k) ? "location changed" : "no usable key");
+    cacheWriteKey();
+  }
+  // A cache hit means the map is on screen before Wi-Fi even associates.
+  s_keyLat = g_set.homeLat; s_keyLon = g_set.homeLon;
+  return cacheLoad(km, s_front);
+}
+
 // Queue a chunked write. Flash WRITES disable the cache and stall the LCD DMA
 // (flash and PSRAM share the MSPI bus), so a single 750 KB blocking write would
 // visibly tear the panel for over a second. Dribbling it out kCacheChunk at a
@@ -617,7 +642,7 @@ static void mapFetchTask(void*) {
 //  Loop-context API
 // ============================================================
 
-void mapBegin() {
+void mapBegin(bool setupDone) {
   s_bufA    = (uint16_t*)heap_caps_malloc(MAP_BUF_BYTES, MALLOC_CAP_SPIRAM);
   s_bufB    = (uint16_t*)heap_caps_malloc(MAP_BUF_BYTES, MALLOC_CAP_SPIRAM);
   // s_mosaic is allocated per fetch and freed again — at 1.9 MB it is not worth
@@ -642,29 +667,24 @@ void mapBegin() {
   s_imgDsc.data_size = MAP_BUF_BYTES;
   s_imgDsc.data      = (const uint8_t*)s_front;
 
-  // One mount decision for all three caches (net/fscache.h).
+  // One mount decision for all three caches (net/fscache.h). The mount stays
+  // at boot even during the first run: rule 38 decides format-or-not before
+  // the first mount, and setup() has not returned: lv_timer_handler() does
+  // not run again until loop(), so LVGL reads no touch while a format runs.
   s_fsOk = fsCacheMount();              // C13: formats an erased partition only
-  if (s_fsOk) {
-    if (!FFat.exists(kCacheDir)) FFat.mkdir(kCacheDir);
-    char keyOld[40] = "";
-    File kf = FFat.open("/mp/key", FILE_READ);
-    if (kf) { size_t n = kf.read((uint8_t*)keyOld, sizeof(keyOld) - 1);
-              keyOld[n] = 0; kf.close(); }
-    // R2-C1: an upgrade at the same home touches nothing on flash. Only a
-    // missing key or another place wipes; a recipe change is settled file by
-    // file by the trailer, as each range is refetched.
-    if (mapKeyBootPlan(keyOld, g_set.homeLat, g_set.homeLon) == MAPKEY_REKEY) {
-      MapKey k;
-      cacheWipe(mapKeyParse(keyOld, &k) ? "location changed" : "no usable key");
-      cacheWriteKey();
-    }
-    // A cache hit means the map is on screen before Wi-Fi even associates.
-    s_keyLat = g_set.homeLat; s_keyLon = g_set.homeLon;
-    const MapLoad got = cacheLoad(g_set.rangeKm, s_front);
+  // Whatever the mount said, so the HIL can rely on it (code review L).
+  if (!setupDone) Serial.println("[map] first run - cache and fetch wait for setup");
+  if (s_fsOk && setupDone) {
+    const MapLoad got = cacheOpen(g_set.rangeKm);
     if (got != MAPL_MISS)
       mapSchedBootLoaded(s_sched, g_set.rangeKm, g_set.homeLat, g_set.homeLon);
     else                    // the scheduler fetches; it need not reopen the file
       mapSchedBootMissed(s_sched, g_set.rangeKm, g_set.homeLat, g_set.homeLon);
+  } else if (s_fsOk) {
+    // First run: the home is 0,0 or about to change, so the key plan would
+    // only wipe and re-key for a place nobody wants. The scheduler opens the
+    // cache on its first pass after the run is done (logic/map_sched).
+    mapSchedBootDeferred(s_sched);
   } else {
     Serial.println("[map] FATFS unavailable - map will re-fetch every boot");
   }
@@ -695,6 +715,7 @@ class TilePort : public MapPort {
   bool tlsGateOpen() override { return ::tlsGateOpen(); }
   bool cacheHas(int km) override { return ::cacheHas(km); }
   MapLoad cacheLoadFront(int km) override { return cacheLoad(km, s_front); }
+  MapLoad cacheOpen(int km) override { return ::cacheOpen(km); }
   void cacheValidateKey() override { ::cacheValidateKey(); }
   // s_job is the job whose pixels are being published (one fetch at a time).
   bool cacheQueueWrite(int km, MapBuf src) override {
@@ -711,9 +732,10 @@ class TilePort : public MapPort {
 };
 static TilePort s_port;
 
-void mapLoop(uint32_t nowMs) {
+void mapLoop(uint32_t nowMs, bool setupDone) {
   if (!s_bufA) return;                          // boot allocation failed
   MapEnv env;
+  env.setupDone = setupDone;
   env.mapEn   = g_set.mapEn;
   env.wifiUp  = g_wifiUp;
   env.fsOk    = s_fsOk;

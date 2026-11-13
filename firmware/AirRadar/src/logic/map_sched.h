@@ -33,6 +33,12 @@ struct MapJob {
 // The settings and link state mapLoop() reads, captured once per pass.
 struct MapEnv {
   bool   mapEn, wifiUp, fsOk;
+  // The first run is over (logic/first_run: no step active). Until it is,
+  // the scheduler does nothing at all: no fetch, no flash load, no write,
+  // no key check and so no wipe. Owner decision after the RC5 first install,
+  // where eight ~750 KB map writes (four of them for 0,0) and a wipe shook
+  // the screen under the location numpad and both keyboards (rules 22/23).
+  bool   setupDone;
   double homeLat, homeLon;
   int    rangeKm;
 };
@@ -56,6 +62,10 @@ class MapPort {
   virtual bool tlsGateOpen() = 0;
   virtual bool cacheHas(int km) = 0;         // verified files only
   virtual MapLoad cacheLoadFront(int km) = 0;   // cached range -> FRONT buffer
+  // The boot open mapBegin() skips while the first run is active: settle
+  // /mp/key (wipe and re-key if it names another place, or none) and load
+  // `km` into FRONT. Called once, on the first pass after setup is done.
+  virtual MapLoad cacheOpen(int km) = 0;
   virtual void cacheValidateKey() = 0;       // wipe + re-key if home moved
   virtual bool cacheQueueWrite(int km, MapBuf src) = 0;   // false: not queued
   virtual MapWrite cachePump() = 0;          // one chunk; DONE_* exactly once
@@ -99,6 +109,9 @@ struct MapSched {
   bool     missKnown;
   int      missKm;
   double   missLat, missLon;
+  // mapBegin() ran during the first run, so it opened nothing on flash: no
+  // key plan, no boot load. The first pass with setupDone does both.
+  bool     openDeferred;
 };
 
 // The Mercator band the tile maths is valid in. Every job's latitude, and
@@ -110,6 +123,8 @@ void mapSchedInit(MapSched& s);
 void mapSchedBootLoaded(MapSched& s, int km, double lat, double lon);
 // mapBegin()'s load of `km` missed (absent or rejected): not asked again.
 void mapSchedBootMissed(MapSched& s, int km, double lat, double lon);
+// mapBegin() during the first run: flash untouched; opened after setup.
+void mapSchedBootDeferred(MapSched& s);
 // mapRequestRefresh(): range button, location edit.
 void mapSchedRequestRefresh(MapSched& s);
 void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port);

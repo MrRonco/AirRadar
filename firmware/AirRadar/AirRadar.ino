@@ -96,7 +96,9 @@ void setup() {
   connectWiFiBlocking();
 
   feederUpdateSrcName();
-  mapBegin();                                 // mounts the FATFS map cache (net/fscache)
+  // Mounts the FATFS map cache (net/fscache). During the first run it opens
+  // nothing on flash, and mapLoop() fetches nothing, until "[firstrun] done".
+  mapBegin(!uiFirstRunActive());
   enrichRouteCacheBegin();                    // route cache: PSRAM, RAM only (rule 22)
   if (g_wifiUp) {
     webBegin();
@@ -152,7 +154,7 @@ void loop() {
   STAGE(ST_WEB,    webLoop());
   STAGE(ST_FEEDER, feederLoop(now));
   STAGE(ST_ENRICH, enrichLoop(now));
-  STAGE(ST_MAP,    mapLoop(now));
+  STAGE(ST_MAP,    mapLoop(now, !uiFirstRunActive()));
   STAGE(ST_MQTT,   mqttLoop(now));
   STAGE(ST_LOGOS,  logosLoop(now));
 
