@@ -632,6 +632,12 @@ README lists the sources; these are the details that matter in the code.
   Zoom is chosen as before; zoom+1 is a roadmap item. Every automatic fetch
   shares one backoff, 30 s doubling to 1 h (`logic/map_sched.cpp`); only a range
   or location change by the user bypasses it.
+  **No map until the first run is done** (`MapEnv::setupDone`): on RC5's
+  erased panel eight ~750 KB cache writes and a wipe, four of them a map of
+  0,0, shook the screen under the location numpad and both keyboards, so
+  until `[firstrun] done` the scheduler fetches, loads, re-keys and writes
+  nothing, and `mapBegin()` defers its key plan and boot load to the first
+  pass after it (the mount stays at boot, rule 38).
   **Flash writes are chunked at 32 KB** — one large write stalls the LCD DMA.
 - **Bearing bezel** (`ui/bezel.cpp`) — a tick every 10°, longer every 30°,
   engraved into the map buffer *after* the coverage lens so it is not dimmed
