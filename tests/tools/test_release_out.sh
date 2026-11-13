@@ -47,5 +47,12 @@ mkdir -p "$T/empty"
 accepted "accepts an existing empty directory"           "$T/empty"
 accepted "accepts its own previous output"               "$T/prev"
 
+# Every case above stops at the arduino-cli check, so bash never reaches the
+# rest of the script: a syntax error after the compile step would pass them
+# all and surface only in a real release run, after minutes of compiling.
+for f in tools/release-build.sh tests/release/dns-clear-locked.sh; do
+  bash -n "$ROOT/$f" 2>"$T/out" && ok "$f parses" || bad "$f does not parse: $(head -1 "$T/out")"
+done
+
 [ $fails -eq 0 ] && echo "release-out: all checks passed" || echo "release-out: $fails check(s) failed"
 exit $((fails > 0))

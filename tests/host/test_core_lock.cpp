@@ -57,9 +57,12 @@ void reset(bool stackUp, int holder) {
 
 }  // namespace
 
-// The model must be able to fail, or passing it proves nothing (rule 27):
-// RC5's path, the core calling dns_clear_cache() straight from a task.
-TEST(core_lock_model_trips_on_the_rc5_path) {
+// A check on the MODEL, not on the firmware: the fake must be able to fail,
+// or the tests below that pass against it prove nothing (rule 27). A bare
+// call from a task that does not hold the lock trips its assert, as the
+// RC5 call did on the device. What runs on the device is checked by
+// tests/release/dns-clear-locked.sh.
+TEST(core_lock_model_asserts_on_a_bare_call) {
   reset(true, 0);
   fakeDnsClearCache();
   CHECK_EQ(g.asserts, 1);
@@ -130,4 +133,26 @@ TEST(core_lock_null_call_takes_nothing) {
   CHECK_EQ((int)coreLockRun(kOps, nullptr), (int)CORE_LOCK_TAKE);
   CHECK_EQ(g.log, std::string(""));
   CHECK_EQ(g.locks, 0);
+}
+
+// Review L2: the already-holder case reached for real, by nesting. The
+// inner run finds this task holding the lock the outer run took, so it must
+// call without locking again (a second lock would hang: the mutex is not
+// recursive), and the outer run still releases it exactly once.
+namespace {
+CoreLockPlan g_innerPlan = CORE_LOCK_TAKE;
+void nestedClear() { g_innerPlan = coreLockRun(kOps, fakeDnsClearCache); }
+}  // namespace
+
+TEST(core_lock_nested_run_does_not_relock) {
+  reset(true, 0);
+  g_innerPlan = CORE_LOCK_TAKE;
+  CHECK_EQ((int)coreLockRun(kOps, nestedClear), (int)CORE_LOCK_TAKE);
+  CHECK_EQ((int)g_innerPlan, (int)CORE_LOCK_HELD);
+  CHECK_EQ(g.log, std::string("LCU"));
+  CHECK_EQ(g.deadlocks, 0);
+  CHECK_EQ(g.asserts, 0);
+  CHECK_EQ(g.locks, 1);
+  CHECK_EQ(g.unlocks, 1);
+  CHECK_EQ(g.holder, 0);
 }
