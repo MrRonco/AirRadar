@@ -120,6 +120,11 @@ static void openDeferred(MapSched& s, const MapEnv& env, MapPort& port) {
   if (env.fsOk) {
     if (port.cacheOpen(env.rangeKm) != MAPL_MISS) {
       mapSchedBootLoaded(s, env.rangeKm, env.homeLat, env.homeLon);
+      // The map asked for is on screen: settle any refresh set during the
+      // run, as 2c does for its own hit. Left set, 2c re-read the same file
+      // in this pass and repainted the map twice (security review LOW-1).
+      s.refreshWanted = false;
+      s.retryArmed = false;
       return;
     }
     mapSchedBootMissed(s, env.rangeKm, env.homeLat, env.homeLon);

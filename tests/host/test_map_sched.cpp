@@ -770,6 +770,36 @@ TEST(map_deferred_open_hit_shows_from_flash) {
   CHECK_EQ(displayFetches(p, 100), 0);
 }
 
+// Security review LOW-1: the usual case has a refresh pending at done
+// (setup() asked for one with Wi-Fi up, or the location save did). A hit
+// must settle it, as a boot hit does: v1 of the gate then reloaded the same
+// 750 KB in the same pass and repainted the map a second time right after
+// "Setup complete".
+TEST(map_deferred_open_hit_settles_a_pending_refresh) {
+  MapSched s;
+  FakePort p;
+  p.files = {100};                     // keyed at 12,34 (the fake's default)
+  MapEnv e = env(100);
+  e.setupDone = false;
+  mapSchedInit(s);
+  mapSchedBootDeferred(s);
+  mapSchedRequestRefresh(s);           // setup(): g_wifiUp at boot
+  run(s, p, e, 30000);
+  CHECK_EQ(touches(p), 0);
+  const uint32_t gen = s.generation;
+  e.setupDone = true;
+  run(s, p, e, 30010);                 // the pass after done
+  CHECK_EQ(p.opens, 1);
+  CHECK_EQ(p.loadCalls, 1);            // one read of the file, not two
+  CHECK(s.generation == gen + 1);      // one repaint, not two
+  CHECK(!s.refreshWanted);
+  CHECK(!s.retryArmed);
+  run(s, p, e, 60000);
+  CHECK_EQ(p.loadCalls, 1);
+  CHECK(s.generation == gen + 1);
+  CHECK_EQ(displayFetches(p, 100), 0);
+}
+
 // No usable filesystem: there is nothing to open, and the map is fetched
 // after done like any boot without a cache.
 TEST(map_deferred_without_fs_fetches_only) {

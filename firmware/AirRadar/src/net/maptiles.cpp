@@ -669,8 +669,11 @@ void mapBegin(bool setupDone) {
 
   // One mount decision for all three caches (net/fscache.h). The mount stays
   // at boot even during the first run: rule 38 decides format-or-not before
-  // the first mount, and setup() is still blocking, so nobody is typing.
+  // the first mount, and setup() has not returned: lv_timer_handler() does
+  // not run again until loop(), so LVGL reads no touch while a format runs.
   s_fsOk = fsCacheMount();              // C13: formats an erased partition only
+  // Whatever the mount said, so the HIL can rely on it (code review L).
+  if (!setupDone) Serial.println("[map] first run - cache and fetch wait for setup");
   if (s_fsOk && setupDone) {
     const MapLoad got = cacheOpen(g_set.rangeKm);
     if (got != MAPL_MISS)
@@ -682,7 +685,6 @@ void mapBegin(bool setupDone) {
     // only wipe and re-key for a place nobody wants. The scheduler opens the
     // cache on its first pass after the run is done (logic/map_sched).
     mapSchedBootDeferred(s_sched);
-    Serial.println("[map] first run - cache and fetch wait for setup");
   } else {
     Serial.println("[map] FATFS unavailable - map will re-fetch every boot");
   }
