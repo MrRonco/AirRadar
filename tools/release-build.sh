@@ -30,6 +30,9 @@
 #     ROM boot-loops forever.
 #   - component check: the merged image is verified by byte comparison against
 #     the build output, never by installing it on a configured device.
+#   - core-lock check: rule 42. The core's hostByName() must reach lwIP's
+#     dns_clear_cache() only through the locked wrapper; read off the linked
+#     ELF, because a stale library object would pass every compile-time check.
 #
 # Environment:
 #   AR_OTA_KEY   signing key for tools/ota-sign.sh
@@ -55,7 +58,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT=${2:?--out needs a directory}; shift 2 ;;
     --build-path) BUILD_PATH=${2:?--build-path needs a directory}; shift 2 ;;
-    -h|--help) sed -n '5,39p' "$0"; exit 0 ;;
+    -h|--help) sed -n '5,42p' "$0"; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
   esac
 done
@@ -130,7 +133,18 @@ arduino-cli "${args[@]}" "$SKETCH"
 APP="$BUILD_PATH/AirRadar.ino.bin"
 BOOT="$BUILD_PATH/AirRadar.ino.bootloader.bin"
 PART="$BUILD_PATH/AirRadar.ino.partitions.bin"
-for f in "$APP" "$BOOT" "$PART"; do [ -s "$f" ] || die "build output missing: $f"; done
+ELF="$BUILD_PATH/AirRadar.ino.elf"
+for f in "$APP" "$BOOT" "$PART" "$ELF"; do [ -s "$f" ] || die "build output missing: $f"; done
+
+# ---- rule 42: the core's DNS cache clear holds the TCPIP core lock -----------------
+step "core-lock check (rule 42)"
+XBIN=$(ls -d "$ARDUINO15"/packages/esp32/tools/esp-x32/*/bin 2>/dev/null | sort -V | tail -1 || true)
+[ -n "$XBIN" ] || die "xtensa toolchain not found under $ARDUINO15/packages/esp32/tools/esp-x32"
+if ! lockout=$("$REPO/tests/release/dns-clear-locked.sh" "$ELF" "$XBIN"); then
+  echo "$lockout" | sed 's/^/   /'
+  die "hostByName() can clear the DNS cache without the TCPIP core lock (build_opt.h, net/dns_lock.cpp); not releasing"
+fi
+echo "$lockout" | sed 's/^/   /'
 
 # ---- prove no host path survived -------------------------------------------------
 # The bootloader is prebuilt by Espressif and the app is ours; both are checked.
