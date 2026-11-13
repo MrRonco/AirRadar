@@ -84,7 +84,7 @@ while [ $# -gt 0 ]; do
     --commits)
       [ -n "${2:-}" ] || { echo "policy-check: --commits needs a range (base..head)" >&2; exit 2; }
       COMMITS=$2; shift 2 ;;
-    -h|--help) sed -n '5,57p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR>=5 && !/^#/{exit} NR>=5' "$0"; exit 0 ;;   # the whole header, however long
     *) echo "policy-check: unknown argument $1" >&2; exit 2 ;;
   esac
 done

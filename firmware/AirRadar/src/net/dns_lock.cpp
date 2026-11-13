@@ -22,9 +22,12 @@
 // The compile-time checks below see only THIS file. A Network library object
 // compiled before build_opt.h changed is not rebuilt by arduino-cli, and would
 // still call dns_clear_cache() bare; only tests/release/dns-clear-locked.sh,
-// on the linked ELF, can see that (firmware/BUILD.md). It also proves this
-// file's glue from the disassembly, which is why the port functions and the
-// table carry fixed C names.
+// on the linked ELF, can see that (firmware/BUILD.md). It also reads this
+// file's glue from the disassembly, which is why the port functions, the
+// table and the helpers carry fixed C names, and why the port functions, the
+// bare helper and the wrapper must stay straight-line code: no if, no ?:, no
+// loop. Anything conditional belongs in ar_dns_note_clear().
+// tests/release/test_dns_clear_locked.sh is that check's own test.
 #include <Arduino.h>
 #include <atomic>
 #include <lwip/tcpip.h>
@@ -83,16 +86,24 @@ static std::atomic<uint32_t> s_lookupsInFlight{0};
 static std::atomic<uint32_t> s_clears{0};
 static std::atomic<uint32_t> s_clearsPending{0};
 
+// Counts and logs one clear. Its own function, never inlined, so that the
+// wrapper below stays straight-line code: the ELF check requires the wrapper,
+// the bare helper and the four port functions to have no branch at all, which
+// is what lets it read every path through them (rule 42).
+extern "C" __attribute__((noinline)) void ar_dns_note_clear(uint32_t inFlight) {
+  const uint32_t n = s_clears.fetch_add(1) + 1;
+  if (inFlight) s_clearsPending.fetch_add(1);
+  Serial.printf("[dns] cache cleared under the core lock (#%lu, %lu lookup(s) in flight)\n",
+                (unsigned long)n, (unsigned long)inFlight);
+}
+
 extern "C" void ar_dns_clear_cache_locked(void) {
   // Lookups other tasks have in flight right now (the clearing task is not
   // inside getaddrinfo yet). Each one is waiting on a DNS entry that the
   // clear is about to fail: the RC5 precondition, made visible.
   const uint32_t inFlight = s_lookupsInFlight.load();
   coreLockRun(ar_core_lock_ops, ar_dns_clear_cache_bare);
-  const uint32_t n = s_clears.fetch_add(1) + 1;
-  if (inFlight) s_clearsPending.fetch_add(1);
-  Serial.printf("[dns] cache cleared under the core lock (#%lu, %lu lookup(s) in flight)\n",
-                (unsigned long)n, (unsigned long)inFlight);
+  ar_dns_note_clear(inFlight);
 }
 
 extern "C" int ar_lwip_getaddrinfo_counted(const char* nodename, const char* servname,
@@ -105,3 +116,13 @@ extern "C" int ar_lwip_getaddrinfo_counted(const char* nodename, const char* ser
 
 uint32_t dnsCacheClears() { return s_clears.load(); }
 uint32_t dnsCacheClearsPending() { return s_clearsPending.load(); }
+
+static bool s_redirectMissing = false;
+void dnsRedirectWatch(bool hostnameFetchOk) {
+  if (s_redirectMissing || !coreLockRedirectMissing(hostnameFetchOk, dnsCacheClears())) return;
+  s_redirectMissing = true;
+  Serial.println("[dns] WARNING: a hostname fetch succeeded but no DNS cache clear was ever "
+                 "counted. This image's Network library missed build_opt.h's rule 42 redirect "
+                 "(a stale build folder: firmware/BUILD.md) and can reboot on a Wi-Fi rejoin.");
+}
+bool dnsRedirectMissing() { return s_redirectMissing; }

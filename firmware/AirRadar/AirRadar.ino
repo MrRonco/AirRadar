@@ -22,6 +22,7 @@
 #include "src/net/enrich.h"
 #include "src/net/maptiles.h"
 #include "src/net/logos.h"
+#include "src/net/dns_lock.h"
 #include "src/hal/hal_display.h"
 #include "src/ui/theme.h"
 #include "src/ui/ui.h"
@@ -148,6 +149,9 @@ void loop() {
     }
     g_wifiUp = up;
   }
+  // Rule 42: a weather reading needs a hostname lookup, and every boot's first
+  // one clears the DNS cache. None counted by then means a stale build.
+  dnsRedirectWatch(g_wx.valid);
 
   STAGE(ST_WEB,    webLoop());
   STAGE(ST_FEEDER, feederLoop(now));

@@ -48,5 +48,5 @@ trap 'rm -rf "$tmp"' EXIT
 "$objcopy" --remove-section=.xt.prop --remove-section=.xt.lit "$elf" "$tmp/code.elf" 2>/dev/null ||
   { echo "FAIL objcopy could not read $elf"; exit 1; }
 "$objdump" -d "$tmp/code.elf" > "$tmp/code.dis" || { echo "FAIL objdump could not disassemble $elf"; exit 1; }
-"$nm" "$elf" > "$tmp/nm.txt" || { echo "FAIL nm could not read $elf"; exit 1; }
+"$nm" -S "$elf" > "$tmp/nm.txt" || { echo "FAIL nm could not read $elf"; exit 1; }
 python3 -I "$here/dns_clear_locked.py" "$tmp/code.dis" "$tmp/nm.txt" "$elf"

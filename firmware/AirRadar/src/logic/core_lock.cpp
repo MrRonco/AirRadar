@@ -21,3 +21,7 @@ CoreLockPlan coreLockRun(const CoreLockOps& ops, void (*fn)()) {
   ops.unlock();
   return plan;
 }
+
+bool coreLockRedirectMissing(bool hostnameFetchOk, uint32_t clears) {
+  return hostnameFetchOk && clears == 0;
+}

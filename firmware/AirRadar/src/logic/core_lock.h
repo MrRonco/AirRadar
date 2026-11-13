@@ -39,3 +39,10 @@ struct CoreLockOps {
 // Runs fn as coreLockPlan() decides and returns the plan it used. A null fn
 // runs nothing and takes no lock.
 CoreLockPlan coreLockRun(const CoreLockOps& ops, void (*fn)());
+
+// True when a hostname fetch has succeeded and no DNS cache clear was ever
+// counted. hostByName()'s IP-state statics start false, so the first hostname
+// lookup of every boot clears the cache; zero clears after one means this
+// image's Network library was compiled without build_opt.h's redirect (a
+// stale build folder, firmware/BUILD.md) and has RC5's crash.
+bool coreLockRedirectMissing(bool hostnameFetchOk, uint32_t clears);

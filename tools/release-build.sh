@@ -17,6 +17,12 @@
 # directory itself is never deleted (review R2-S8: `--out .` used to run
 # rm -rf on the working directory).
 #
+# --build-path (default build/release-obj/) follows the same rule with its own
+# marker, .airradar-build, because the compile is --clean and arduino-cli
+# empties the build path it is given. The script hands arduino-cli the
+# subfolder arduino/ inside it, which is all that --clean ever empties. It
+# must not be --out, contain it or sit inside it.
+#
 # It never touches flasher/. Copying these into flasher/ is the release commit,
 # made by a person, after the RC soak (CLAUDE.md "Testing and review" 6-7).
 #
@@ -63,7 +69,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT=${2:?--out needs a directory}; shift 2 ;;
     --build-path) BUILD_PATH=${2:?--build-path needs a directory}; shift 2 ;;
-    -h|--help) sed -n '5,47p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR>=5 && !/^#/{exit} NR>=5' "$0"; exit 0 ;;   # the whole header, however long
     *) die "unknown argument: $1 (try --help)" ;;
   esac
 done
@@ -80,6 +86,29 @@ if [ -e "$OUT" ] || [ -L "$OUT" ]; then
     die "--out $OUT is not empty and is not a previous release output (no $MARKER): refusing to touch it"
   fi
 fi
+
+# ---- --build-path: the same rule, because --clean empties it (review N1) ----
+# arduino-cli compile --clean deletes everything in the build path it is given.
+# The script therefore owns --build-path (marker at its top) and hands
+# arduino-cli a subfolder, ARD_BUILD, which is the only thing --clean touches.
+# The default path is the script's own, under the checkout's gitignored build/.
+BMARKER=.airradar-build
+DEFAULT_BUILD_PATH="$REPO/build/release-obj"
+canon() { python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+if [ "$BUILD_PATH" != "$DEFAULT_BUILD_PATH" ] && { [ -e "$BUILD_PATH" ] || [ -L "$BUILD_PATH" ]; }; then
+  { [ -d "$BUILD_PATH" ] && [ ! -L "$BUILD_PATH" ]; } ||
+    die "--build-path $BUILD_PATH exists and is not a directory: refusing to touch it"
+  { [ -r "$BUILD_PATH" ] && [ -x "$BUILD_PATH" ]; } ||
+    die "--build-path $BUILD_PATH is not readable: refusing to touch it"
+  if [ ! -f "$BUILD_PATH/$BMARKER" ] && [ -n "$(ls -A "$BUILD_PATH")" ]; then
+    die "--build-path $BUILD_PATH is not empty and is not a previous build path of this script (no $BMARKER): refusing it, because the clean build would empty it"
+  fi
+fi
+command -v python3 >/dev/null || die "python3 not found in PATH"
+cb=$(canon "$BUILD_PATH"); co=$(canon "$OUT")
+case "$cb/" in "$co"/*) die "--build-path $BUILD_PATH is --out or inside it: refusing it" ;; esac
+case "$co/" in "$cb"/*) die "--out $OUT is inside --build-path $BUILD_PATH: refusing it" ;; esac
+ARD_BUILD="$BUILD_PATH/arduino"
 
 # ---- preflight: everything that can fail without a compile fails first ------
 step "preflight"
@@ -125,27 +154,31 @@ case "$HOME" in *[[:space:]]*) die "\$HOME contains whitespace; the prefix map c
 MAP="-ffile-prefix-map=$HOME=~"
 
 step "compile"
-mkdir -p "$OUT" "$BUILD_PATH"
+mkdir -p "$OUT" "$ARD_BUILD"
+: > "$BUILD_PATH/$BMARKER"
 for f in "${OUT_FILES[@]}"; do rm -f "$OUT/$f"; done   # ours only, never the directory
 : > "$OUT/$MARKER"
-args=(compile --clean --fqbn "$FQBN" --warnings default --build-path "$BUILD_PATH"
+args=(compile --clean --fqbn "$FQBN" --warnings default --build-path "$ARD_BUILD"
       --build-property "compiler.c.extra_flags=$MAP"
       --build-property "compiler.cpp.extra_flags=$MAP"
       --build-property "compiler.S.extra_flags=$MAP")
 [ -n "${AR_CTAGS:-}" ] && args+=(--build-property "tools.ctags.path=$AR_CTAGS")
 arduino-cli "${args[@]}" "$SKETCH"
 
-APP="$BUILD_PATH/AirRadar.ino.bin"
-BOOT="$BUILD_PATH/AirRadar.ino.bootloader.bin"
-PART="$BUILD_PATH/AirRadar.ino.partitions.bin"
-ELF="$BUILD_PATH/AirRadar.ino.elf"
+APP="$ARD_BUILD/AirRadar.ino.bin"
+BOOT="$ARD_BUILD/AirRadar.ino.bootloader.bin"
+PART="$ARD_BUILD/AirRadar.ino.partitions.bin"
+ELF="$ARD_BUILD/AirRadar.ino.elf"
 for f in "$APP" "$BOOT" "$PART" "$ELF"; do [ -s "$f" ] || die "build output missing: $f"; done
 
 # ---- rule 42: the core's DNS cache clear holds the TCPIP core lock -----------------
 step "core-lock check (rule 42)"
 # The disassembler from the toolchain this build used, not the newest installed.
-XBIN=$(arduino-cli compile --fqbn "$FQBN" --show-properties "$SKETCH" 2>/dev/null |
-       sed -n 's/^compiler\.path=//p' | head -1)
+# Captured first: under pipefail a failing arduino-cli inside a pipeline in an
+# assignment would end the script with no message at all (review N4).
+props=$(arduino-cli compile --fqbn "$FQBN" --show-properties "$SKETCH" 2>&1) ||
+  die "arduino-cli could not report the build properties, so the core-lock check cannot run: $(printf '%s\n' "$props" | tail -1)"
+XBIN=$(printf '%s\n' "$props" | sed -n 's/^compiler\.path=//p' | head -1)
 XBIN=${XBIN%/}
 [ -n "$XBIN" ] && [ -x "$XBIN/xtensa-esp32s3-elf-objdump" ] ||
   die "could not find the build's xtensa toolchain (arduino-cli compiler.path: '${XBIN:-unset}')"

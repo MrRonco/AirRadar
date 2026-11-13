@@ -1481,6 +1481,8 @@ static void handleMetrics() {
   s += F("# TYPE airradar_dns_cache_clears_pending_total counter\n");
   snprintf(l, sizeof(l), "airradar_dns_cache_clears_pending_total %lu\n",
            (unsigned long)dnsCacheClearsPending()); s += l;
+  s += F("# TYPE airradar_dns_redirect_missing gauge\n");
+  snprintf(l, sizeof(l), "airradar_dns_redirect_missing %d\n", dnsRedirectMissing() ? 1 : 0); s += l;
   s += F("# TYPE airradar_wifi_rssi gauge\n");
   snprintf(l, sizeof(l), "airradar_wifi_rssi %d\n", g_wifiUp ? (int)WiFi.RSSI() : 0); s += l;
   s += F("# TYPE airradar_heap_free gauge\n");
