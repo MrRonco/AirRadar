@@ -166,9 +166,21 @@ echo "   AirRadar $VERSION, core $CORE_VERSION, $(basename "$(dirname "$ESPTOOL"
 # tests/host/test_core_lock.cpp). With no CI, the release runs the suite itself.
 step "host tests"
 command -v make >/dev/null || die "make not found in PATH: the host tests cannot run"
-if ! hostout=$(make -C "$REPO/tests/host" test 2>&1); then
-  printf '%s\n' "$hostout" | grep -E '^FAIL|failed checks|error' | tail -20 | sed 's/^/   /' || true
-  die "the host tests failed, so the logic layer this build compiles (coreLockRun among it) is not the one that was tested: not releasing"
+# make takes orders from the environment: MAKEFLAGS=i turns a failing suite
+# into exit 0 and MAKEFLAGS=n runs nothing at all (review R4-M1). So the
+# inherited make variables are removed, -B rebuilds rather than trusting an
+# old binary, and the exit status alone is not believed: both suites must
+# report a non-zero test count with 0 failed checks, and nothing may report
+# a failure.
+HOST_SUITES=2
+hostrc=0
+hostout=$(env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u GNUMAKEFLAGS -u MAKELEVEL -u MAKEFILES \
+          make -B -C "$REPO/tests/host" test 2>&1) || hostrc=$?
+hostpass=$(printf '%s\n' "$hostout" | grep -cE '^[1-9][0-9]* tests, 0 failed checks$' || true)
+hostfail=$(printf '%s\n' "$hostout" | grep -cE '^[0-9]+ tests, [0-9]*[1-9][0-9]* failed checks$' || true)
+if [ "$hostrc" -ne 0 ] || [ "$hostpass" -ne "$HOST_SUITES" ] || [ "$hostfail" -ne 0 ]; then
+  printf '%s\n' "$hostout" | grep -E '^FAIL|failed checks|[Ee]rror' | tail -20 | sed 's/^/   /' || true
+  die "the host tests did not pass (make exit $hostrc, $hostpass of $HOST_SUITES suites reported 0 failed checks, $hostfail reported failures), so the logic layer this build compiles (coreLockRun among it) is not the one that was tested: not releasing"
 fi
 printf '%s\n' "$hostout" | grep 'failed checks' | sed 's/^/   /' || true
 

@@ -177,7 +177,11 @@ too, which is otherwise the script's own.
    `boot_app0.bin`, `tools/ota-sign.sh` present and executable, and the signing key
    named by **`$AR_OTA_KEY`** (default `~/.config/airradar/ota-signing-key.pem`)
    present with mode 0600. A missing signer or key stops it with a message saying so.
-2. **Host tests**: `make -C tests/host test`, and any failure stops the release.
+2. **Host tests**: `make -B -C tests/host test`, run with the caller's `MAKEFLAGS`,
+   `MFLAGS`, `MAKEOVERRIDES`, `GNUMAKEFLAGS`, `MAKELEVEL` and `MAKEFILES` removed
+   (`MAKEFLAGS=i` once turned a failing suite into exit 0, and `MAKEFLAGS=n` ran
+   nothing). The exit status is not enough: both suites must print
+   `N tests, 0 failed checks` with N above 0, and nothing may report a failure.
    The core-lock check (step 4) reads the image, not `coreLockRun()`'s decisions;
    the host suite is what tests those (`CLAUDE.md` rule 42).
 3. **Compile** `--clean`, with `-ffile-prefix-map=$HOME=~` on the C, C++ and assembler flags
