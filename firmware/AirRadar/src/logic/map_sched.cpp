@@ -44,6 +44,10 @@ void mapSchedBootMissed(MapSched& s, int km, double lat, double lon) {
   noteMiss(s, km, lat, lon);
 }
 
+void mapSchedBootDeferred(MapSched& s) {
+  s.openDeferred = true;
+}
+
 // Flash load of the wanted range, unless the same load already missed for
 // the same range and place and nothing has been written since (M2/L1).
 static MapLoad loadFront(MapSched& s, const MapEnv& env, MapPort& port) {
@@ -108,7 +112,29 @@ static void showFromCache(MapSched& s, const MapEnv& env) {
   s.appliedLon = env.homeLon;
 }
 
+// The boot open mapBegin() skipped during the first run. A miss fetches at
+// once rather than on the heal timer, which counts from boot and may not have
+// run yet: HIL wants "[map] fetch" within 5 s of "[firstrun] done".
+static void openDeferred(MapSched& s, const MapEnv& env, MapPort& port) {
+  s.openDeferred = false;
+  if (env.fsOk) {
+    if (port.cacheOpen(env.rangeKm) != MAPL_MISS) {
+      mapSchedBootLoaded(s, env.rangeKm, env.homeLat, env.homeLon);
+      return;
+    }
+    mapSchedBootMissed(s, env.rangeKm, env.homeLat, env.homeLon);
+  }
+  mapSchedRequestRefresh(s);
+}
+
 void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port) {
+  // Owner decision (v7.3.0 RC5 first install): no map until setup is done.
+  // Nothing below runs -- no spawn, no flash load, no key check (so no wipe),
+  // no write. A refresh asked for meanwhile (Wi-Fi joined, location saved)
+  // stays wanted and runs on the first pass after the run ends. Nothing can
+  // be in flight here: the first run is only ever entered at boot.
+  if (!env.setupDone) return;
+  if (s.openDeferred) openDeferred(s, env, port);
   noteHome(s, env);
   const MapWrite w = port.cachePump();
   if (w == MAPW_DONE_OK || w == MAPW_DONE_FAIL) s.writeBusy = false;

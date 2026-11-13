@@ -95,7 +95,24 @@ struct FakePort : MapPort {
     keyLat = homeLat;
     keyLon = homeLon;
   }
+  // The boot open (mapBegin(), or the first pass after the first run): the
+  // key plan, modelled like net/maptiles -- a key naming another place, or
+  // none (keyLat 999: an erased partition), wipes and re-keys -- then a load.
+  int opens = 0;
+  MapLoad cacheOpen(int km) override {
+    opens++;
+    if (keyLat != homeLat || keyLon != homeLon) {
+      files.clear();
+      staleFiles.clear();
+      wipes++;
+      keyLat = homeLat;
+      keyLon = homeLon;
+    }
+    return cacheLoadFront(km);
+  }
+  int queued = 0;                  // cacheQueueWrite calls, accepted or not
   bool cacheQueueWrite(int km, MapBuf src) override {
+    queued++;
     if (writing) return false;
     writing = true;
     wrKm = km;
@@ -128,6 +145,7 @@ MapEnv env(int rangeKm) {
   e.homeLat = 12.0;      // synthetic, nowhere in particular
   e.homeLon = 34.0;
   e.rangeKm = rangeKm;
+  e.setupDone = true;
   return e;
 }
 
@@ -564,4 +582,221 @@ TEST(map_credit_follows_the_front_image) {
   mapSchedInit(b);
   mapSchedBootLoaded(b, 100, e.homeLat, e.homeLon);   // a verified boot file
   CHECK_EQ((int)mapSchedCredit(b), (int)MAPCR_PROVIDER);
+}
+
+// ---- v7.3.0: no map until the first run is done (owner decision) ----
+// RC5 on an erased panel, first run: Wi-Fi joined at step 1 and the map
+// fetched 0,0 and wrote four ranges under the location numpad, then the
+// location save wiped them and four more were written under the password
+// and feeder keyboards -- eight ~750 KB writes and a wipe, 72 map stalls.
+
+// Every way the scheduler can reach the network or flash, summed.
+static int touches(const FakePort& p) {
+  return p.spawns + p.opens + p.loadCalls + p.cacheHasCalls + p.validateCalls +
+         p.wipes + p.queued + (int)p.writes.size();
+}
+
+// The first job spawned, or an empty one (rangeKm 0) when none was: the
+// checks then fail rather than read past an empty vector.
+static MapJob firstJob(const FakePort& p) {
+  if (p.jobs.empty()) return MapJob{0.0, 0.0, 0, true};
+  return p.jobs.front();
+}
+
+static bool anyJobAt(const FakePort& p, double lat, double lon) {
+  for (const MapJob& j : p.jobs)
+    if (j.lat == lat && j.lon == lon) return true;
+  return false;
+}
+
+// The RC5 sequence, step by step. An erased partition: no key, no files.
+// mapBegin() ran with the first run active, so it opened nothing.
+static MapEnv firstRunEnv() {
+  MapEnv e = env(100);
+  e.setupDone = false;
+  e.homeLat = 0.0;                     // AR_DEFAULT_LAT/LON: "never set"
+  e.homeLon = 0.0;
+  return e;
+}
+
+static void eraseFlash(FakePort& p) {
+  p.keyLat = p.keyLon = 999;           // no /mp/key
+  p.homeLat = p.homeLon = 0.0;
+}
+
+TEST(map_first_run_touches_neither_network_nor_flash) {
+  MapSched s;
+  FakePort p;
+  eraseFlash(p);
+  p.cdnUp = true;
+  MapEnv e = firstRunEnv();
+  mapSchedInit(s);
+  mapSchedBootDeferred(s);
+  run(s, p, e, 30000);                 // step 1: the Wi-Fi list
+  mapSchedRequestRefresh(s);           // ui_wifi: connected
+  run(s, p, e, p.now + 10 * 60000);    // step 2: typing on the numpad
+  e.homeLat = 12.0;                    // the location is saved...
+  e.homeLon = 34.0;
+  p.homeLat = 12.0;
+  p.homeLon = 34.0;
+  mapSchedRequestRefresh(s);           // ...applyNewLocation() asks for a map
+  run(s, p, e, p.now + 10 * 60000);    // steps 3 and 4: both keyboards
+  std::printf("    first run, 20 min: %d spawns, %d writes, %d wipes, %d flash calls\n",
+              p.spawns, (int)p.writes.size(), p.wipes, touches(p) - p.spawns);
+  CHECK_EQ(p.spawns, 0);
+  CHECK_EQ(p.opens, 0);
+  CHECK_EQ(p.loadCalls, 0);
+  CHECK_EQ(p.cacheHasCalls, 0);
+  CHECK_EQ(p.validateCalls, 0);
+  CHECK_EQ(p.wipes, 0);
+  CHECK_EQ(p.queued, 0);
+  CHECK(p.writes.empty());
+  CHECK(!s.haveImage);
+  CHECK_EQ((int)mapSchedCredit(s), (int)MAPCR_NONE);
+}
+
+// Then "[firstrun] done": the saved home is fetched on the very next pass
+// (HIL: "[map] fetch" within 5 s), never 0,0, and the existing behaviour
+// carries on -- the other ranges are prefetched into the cache.
+TEST(map_after_first_run_fetches_saved_home_at_once) {
+  MapSched s;
+  FakePort p;
+  eraseFlash(p);
+  p.cdnUp = true;
+  MapEnv e = firstRunEnv();
+  mapSchedInit(s);
+  mapSchedBootDeferred(s);
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 60000);
+  e.homeLat = p.homeLat = 12.0;
+  e.homeLon = p.homeLon = 34.0;
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 120000);
+  CHECK_EQ(touches(p), 0);
+  e.setupDone = true;                  // [firstrun] done
+  const uint32_t doneAt = p.now;
+  run(s, p, e, doneAt + 10);           // one pass
+  CHECK_EQ(p.opens, 1);                // the deferred boot open, now
+  CHECK_EQ(p.spawns, 1);
+  CHECK(!firstJob(p).cacheOnly);
+  CHECK(firstJob(p).lat == 12.0 && firstJob(p).lon == 34.0);
+  CHECK_EQ(firstJob(p).rangeKm, 100);
+  run(s, p, e, doneAt + 2 * 3600000u, 50);
+  CHECK(!anyJobAt(p, 0.0, 0.0));
+  CHECK_EQ(p.opens, 1);                // once per boot
+  CHECK_EQ((int)p.files.size(), 4);    // the prefetch still fills the cache
+  for (const Write& w : p.writes) CHECK_EQ(w.fileKm, w.pixelsKm);
+  CHECK_EQ(p.wipes, 1);                // the erased key, re-keyed after done
+  CHECK_EQ(p.frontKm, 100);
+  CHECK(s.haveImage);
+}
+
+// A boot that resumes the first run part-way: Wi-Fi stored and up, so setup()
+// asks for a map at once, but no location. Flash still holds RC5's maps of
+// 0,0 under a 0,0 key. Nothing is loaded (the 0,0 map is never drawn),
+// fetched, written or wiped until done; then the key moves to the saved
+// home, wiping the 0,0 files, and the saved home is fetched.
+TEST(map_resumed_first_run_waits_for_done) {
+  MapSched s;
+  FakePort p;
+  p.cdnUp = true;
+  p.keyLat = p.keyLon = 0.0;           // RC5 keyed its cache at 0,0
+  p.homeLat = p.homeLon = 0.0;
+  p.files = {50, 100, 150, 250};
+  MapEnv e = firstRunEnv();
+  mapSchedInit(s);
+  mapSchedBootDeferred(s);
+  mapSchedRequestRefresh(s);           // setup(): g_wifiUp at boot
+  run(s, p, e, 5 * 60000);
+  CHECK_EQ(touches(p), 0);
+  CHECK(!s.haveImage);
+  CHECK_EQ(p.frontKm, 0);
+  e.homeLat = p.homeLat = 12.0;
+  e.homeLon = p.homeLon = 34.0;
+  mapSchedRequestRefresh(s);
+  e.setupDone = true;
+  run(s, p, e, p.now + 10);
+  CHECK_EQ(p.opens, 1);
+  CHECK_EQ(p.wipes, 1);
+  CHECK_EQ(p.loads, 0);                // nothing of 0,0 reached the screen
+  CHECK_EQ(p.spawns, 1);
+  CHECK(firstJob(p).lat == 12.0 && firstJob(p).lon == 34.0);
+  run(s, p, e, p.now + 3600000u, 50);
+  CHECK(!anyJobAt(p, 0.0, 0.0));
+  CHECK_EQ(p.wipes, 1);
+}
+
+// Done soon after boot with nothing asked for (the heal timer, 15 s from
+// boot, has not run yet): the miss still fetches at once.
+TEST(map_deferred_open_miss_fetches_without_a_request) {
+  MapSched s;
+  FakePort p;
+  eraseFlash(p);
+  p.homeLat = 12.0;
+  p.homeLon = 34.0;
+  MapEnv e = env(100);
+  e.setupDone = false;
+  mapSchedInit(s);
+  mapSchedBootDeferred(s);
+  run(s, p, e, 2000);
+  CHECK_EQ(touches(p), 0);
+  e.setupDone = true;
+  run(s, p, e, 2010);
+  CHECK_EQ(p.opens, 1);
+  CHECK_EQ(p.spawns, 1);
+  CHECK(!firstJob(p).cacheOnly);
+}
+
+// A verified file for the saved home is shown from flash after done, with no
+// display fetch, exactly as mapBegin()'s boot load would have shown it.
+TEST(map_deferred_open_hit_shows_from_flash) {
+  MapSched s;
+  FakePort p;
+  p.files = {100};                     // keyed at 12,34 (the fake's default)
+  MapEnv e = env(100);
+  e.setupDone = false;
+  mapSchedInit(s);
+  mapSchedBootDeferred(s);
+  run(s, p, e, 30000);
+  CHECK_EQ(touches(p), 0);
+  const uint32_t gen = s.generation;
+  e.setupDone = true;
+  run(s, p, e, 30010);
+  CHECK_EQ(p.opens, 1);
+  CHECK_EQ(p.wipes, 0);
+  CHECK(s.haveImage);
+  CHECK_EQ(p.frontKm, 100);
+  CHECK(s.generation == gen + 1);
+  CHECK_EQ(displayFetches(p, 100), 0);
+}
+
+// No usable filesystem: there is nothing to open, and the map is fetched
+// after done like any boot without a cache.
+TEST(map_deferred_without_fs_fetches_only) {
+  MapSched s;
+  FakePort p;
+  MapEnv e = env(100);
+  e.fsOk = false;
+  e.setupDone = false;
+  mapSchedInit(s);
+  mapSchedBootDeferred(s);
+  run(s, p, e, 30000);
+  CHECK_EQ(touches(p), 0);
+  e.setupDone = true;
+  run(s, p, e, 30010);
+  CHECK_EQ(p.opens, 0);
+  CHECK_EQ(p.spawns, 1);
+}
+
+// A configured boot is untouched: mapBegin() opened the cache itself, and
+// the scheduler never opens it a second time.
+TEST(map_configured_boot_never_reopens) {
+  MapSched s;
+  FakePort p;
+  p.cdnUp = true;
+  const MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  run(s, p, e, 3600000u, 50);
+  CHECK_EQ(p.opens, 0);
+  CHECK_EQ((int)p.files.size(), 4);
 }
