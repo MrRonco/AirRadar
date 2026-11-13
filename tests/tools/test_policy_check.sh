@@ -380,5 +380,17 @@ feeder lives at $PRIV_IP"
     bad "$tag --commits --require-private on an empty list passed"
 done
 
+# Review N6: -h printed a fixed line range and cut the header mid-paragraph.
+# It must print the whole leading comment block: its last line is the one
+# just before the first line of code.
+helptest() {  # script path, label
+  local want got
+  want=$(awk 'NR>=5 && /^#/{l=$0} NR>=5 && !/^#/{print l; exit}' "$1" | sed 's/^# \{0,1\}//')
+  got=$(bash "$1" -h 2>&1 | tail -1 | sed 's/^# \{0,1\}//')
+  [ -n "$want" ] && [ "$got" = "$want" ] && ok "$2 -h prints its whole header" ||
+    bad "$2 -h stops at '$got', the header ends at '$want'"
+}
+helptest "$ROOT/tools/policy-check.sh" policy-check.sh
+
 [ $fails -eq 0 ] && echo "policy-check tests: all passed" || echo "policy-check tests: $fails failed"
 exit $((fails > 0))

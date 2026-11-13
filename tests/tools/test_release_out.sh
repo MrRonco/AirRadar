@@ -47,12 +47,74 @@ mkdir -p "$T/empty"
 accepted "accepts an existing empty directory"           "$T/empty"
 accepted "accepts its own previous output"               "$T/prev"
 
+# --build-path (round-3 review N1). arduino-cli --clean empties the directory
+# it is given, so --build-path gets the same rule as --out: absent, empty, or
+# carrying the script's own marker. The default path is the script's own.
+bp_refused() {   # name, then --build-path argument (and optionally --out)
+  local name="$1" target="$2" out="${3:-$T/bp-out}" before after
+  before=$(cd "$T" && find . -path ./out -prune -o -print | sort | shasum)
+  if run --out "$out" --build-path "$target"; then bad "$name (exit 0)"; return; fi
+  grep -q "arduino-cli not found" "$T/out" && { bad "$name (accepted)"; return; }
+  grep -q -- "--build-path" "$T/out" || { bad "$name (refused, but not for --build-path: $(head -1 "$T/out"))"; return; }
+  after=$(cd "$T" && find . -path ./out -prune -o -print | sort | shasum)
+  [ "$before" = "$after" ] && ok "$name" || bad "$name (files changed)"
+}
+bp_accepted() {  # name, then --build-path argument
+  run --out "$T/bp-out" --build-path "$2"
+  grep -q "arduino-cli not found" "$T/out" && ok "$1" || bad "$1: $(head -2 "$T/out")"
+}
+mkdir -p "$T/bp-empty" "$T/bp-prev/arduino/sketch" "$T/bp-link-target"
+touch "$T/bp-prev/.airradar-build" "$T/bp-prev/arduino/sketch/x.o"
+ln -s "$T/bp-link-target" "$T/bp-link"
+bp_refused  "--build-path: refuses a directory with files of its own"  "$T/home"
+bp_refused  "--build-path: refuses one holding a single stray file"    "$T/onefile"
+bp_refused  "--build-path: refuses . (the working directory)"          .
+bp_refused  "--build-path: refuses the checkout itself"                "$ROOT"
+bp_refused  "--build-path: refuses /"                                  /
+bp_refused  "--build-path: refuses a path that is a file"              "$T/plain"
+bp_refused  "--build-path: refuses a symlink"                          "$T/bp-link"
+bp_refused  "--build-path: refuses the same directory as --out"        "$T/bp-same" "$T/bp-same"
+bp_refused  "--build-path: refuses a directory inside --out"           "$T/bp-o/obj" "$T/bp-o"
+bp_refused  "--build-path: refuses a directory holding --out"          "$T/bp-h" "$T/bp-h/rel"
+bp_accepted "--build-path: accepts a directory that does not exist yet" "$T/bp-new/obj"
+bp_accepted "--build-path: accepts an existing empty directory"        "$T/bp-empty"
+bp_accepted "--build-path: accepts its own previous build path"        "$T/bp-prev"
+
+# Review N4: the core-lock step reads the toolchain from arduino-cli. When that
+# call fails the script must say so, not stop silently under pipefail. Runs the
+# step's own lines (from the comment above them to XBIN=${XBIN%/}) with an
+# arduino-cli that fails.
+mkdir -p "$T/fakebin"
+printf '#!/bin/sh\necho "Error: no such board" >&2\nexit 1\n' > "$T/fakebin/arduino-cli"
+chmod +x "$T/fakebin/arduino-cli"
+{ echo 'set -euo pipefail'
+  echo 'die() { echo "release-build: $*" >&2; exit 1; }'
+  echo 'FQBN=x; SKETCH=y'
+  sed -n '/^# The disassembler from the toolchain this build used/,/^XBIN=\${XBIN%\/}/p' "$ROOT/tools/release-build.sh"
+  echo 'echo "no error: reached the end"'
+} > "$T/xbin.sh"
+env PATH="$T/fakebin:$SAFE_PATH" bash "$T/xbin.sh" > "$T/out" 2>&1
+if grep -q "^release-build: .*arduino-cli" "$T/out"; then ok "a failing arduino-cli --show-properties is reported"
+else bad "a failing arduino-cli --show-properties is not reported: $(head -1 "$T/out")"; fi
+
 # Every case above stops at the arduino-cli check, so bash never reaches the
 # rest of the script: a syntax error after the compile step would pass them
 # all and surface only in a real release run, after minutes of compiling.
 for f in tools/release-build.sh tests/release/dns-clear-locked.sh; do
   bash -n "$ROOT/$f" 2>"$T/out" && ok "$f parses" || bad "$f does not parse: $(head -1 "$T/out")"
 done
+
+# Review N6: -h printed a fixed line range and cut the header mid-paragraph.
+# It must print the whole leading comment block: its last line is the one
+# just before the first line of code.
+helptest() {  # script path, label
+  local want got
+  want=$(awk 'NR>=5 && /^#/{l=$0} NR>=5 && !/^#/{print l; exit}' "$1" | sed 's/^# \{0,1\}//')
+  got=$(bash "$1" -h 2>&1 | tail -1 | sed 's/^# \{0,1\}//')
+  [ -n "$want" ] && [ "$got" = "$want" ] && ok "$2 -h prints its whole header" ||
+    bad "$2 -h stops at '$got', the header ends at '$want'"
+}
+helptest "$ROOT/tools/release-build.sh" release-build.sh
 
 [ $fails -eq 0 ] && echo "release-out: all checks passed" || echo "release-out: $fails check(s) failed"
 exit $((fails > 0))

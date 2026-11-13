@@ -156,3 +156,16 @@ TEST(core_lock_nested_run_does_not_relock) {
   CHECK_EQ(g.unlocks, 1);
   CHECK_EQ(g.holder, 0);
 }
+
+// Review N5: an IDE build from a stale build folder ships the RC5 crash with
+// every compile-time check green. Every boot clears the DNS cache at its
+// first hostname lookup (hostByName()'s statics start false), and a weather
+// reading needs one, so "weather arrived, zero clears" can only mean the
+// Network library missed the redirect.
+TEST(core_lock_redirect_missing_only_after_a_hostname_fetch_with_no_clear) {
+  CHECK(!coreLockRedirectMissing(false, 0));   // nothing fetched yet: no evidence
+  CHECK(coreLockRedirectMissing(true, 0));     // fetched by name, never cleared
+  CHECK(!coreLockRedirectMissing(true, 1));
+  CHECK(!coreLockRedirectMissing(false, 3));
+  CHECK(!coreLockRedirectMissing(true, 0xFFFFFFFFu));
+}
