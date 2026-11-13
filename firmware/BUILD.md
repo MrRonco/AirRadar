@@ -61,10 +61,25 @@ arduino-cli monitor -p /dev/cu.wchusbserial* -c baudrate=115200
 `PSRAM=opi` is the setting that black-screens the device if missed.
 
 `firmware/AirRadar/build_opt.h` must stay beside the `.ino`. The core's
-`platform.txt` copies it into the build, and it defines `UPDATE_SIGN`, which
-turns on the core's signed-update support. `src/svc/ota.cpp` refuses to compile
-without it, so a missing file fails loudly rather than producing firmware that
-accepts unsigned updates.
+`platform.txt` copies it into the build and passes it to every compile: the
+sketch, the core's own libraries (built from source with each sketch) and the
+core itself. It carries two things, and both fail loudly when it is missing:
+
+- `-DUPDATE_SIGN` turns on the core's signed-update support. `src/svc/ota.cpp`
+  refuses to compile without it, rather than producing firmware that accepts
+  unsigned updates.
+- `-Ddns_clear_cache=ar_dns_clear_cache_locked` sends the core's one bare call to
+  lwIP's `dns_clear_cache()` (in `NetworkManager::hostByName()`) to
+  `src/net/dns_lock.cpp`, which makes it under the TCPIP core lock (`CLAUDE.md`
+  rule 42). Without it a Wi-Fi rejoin can reboot the panel on an lwIP assert.
+  `dns_lock.cpp` refuses to compile without it, and `tools/release-build.sh`
+  also checks the linked ELF (`tests/release/dns-clear-locked.sh`).
+
+This is how the fix reaches every build below with no change to the command:
+the core's link step takes no flags from the sketch, so a linker `--wrap` could
+only be passed by `arduino-cli --build-property`, never by the IDE. Do not move
+either flag out of `build_opt.h`. The file is a compiler response file, so it
+cannot hold comments.
 
 The bench-only `/api/heapwalk` endpoint (heap blocks *with their contents*) is
 compiled in only when `AR_DIAG` is defined: uncomment it in `src/config.h`, or
@@ -88,6 +103,10 @@ to anyone.
    | PSRAM | **OPI PSRAM** |
    | Upload Speed | 921600 |
 6. Upload.
+
+The IDE reads `build_opt.h` from the sketch folder exactly as `arduino-cli` does
+(section 3), so nothing extra is needed for the signed-update or the rule 42
+flags. Keep the file in the folder when copying the sketch elsewhere.
 
 ## C. Merged image for the web flasher (ESP Web Tools)
 
@@ -117,13 +136,18 @@ preflight, and only the release files themselves are ever replaced.
    released up to v7.2.6. The app, bootloader and partition table are then searched
    with `strings`, and any `$HOME`, `/Users/<name>`, `/home/<name>` or `/private/tmp/`
    path fails the build.
-3. **Sign** the app: `tools/ota-sign.sh <app.bin> build/release/airradar-ota.bin`. The
+3. **Core-lock check** (`CLAUDE.md` rule 42): `tests/release/dns-clear-locked.sh`
+   disassembles the linked ELF and fails unless the core's `hostByName()` calls
+   `ar_dns_clear_cache_locked()` and nothing else reaches lwIP's
+   `dns_clear_cache()`. It reads the image rather than trusting the compile, so it
+   also catches a Network library object left over from a build without the flag.
+4. **Sign** the app: `tools/ota-sign.sh <app.bin> build/release/airradar-ota.bin`. The
    script checks the result is the app with the signature *appended*, so the app in the
    merged image and the app in the OTA image are the same bytes.
-4. **Merge** with `--flash-mode keep` (below), then the **component check**: each part
+5. **Merge** with `--flash-mode keep` (below), then the **component check**: each part
    byte-identical to the build output, byte 2 = `0x02` (DIO), and NVS
    (`0x9000-0xdfff`) all `0xFF`.
-5. **Hashes**: `airradar-merged.bin.sha256`, `airradar-ota.bin.sha256` and `SHA256SUMS`.
+6. **Hashes**: `airradar-merged.bin.sha256`, `airradar-ota.bin.sha256` and `SHA256SUMS`.
 
 It never writes to `flasher/`. Copying the two images and their `.sha256` files there,
 with `manifest.json` and `index.html` at the new version, is the release commit.

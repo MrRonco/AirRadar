@@ -264,7 +264,7 @@ Rules 31-38 came out of the v7.3.0 security review rather than out of a
 failure on the panel, which is the point of most of them: they are the
 failures nobody would have seen until the day they mattered. Rules 39 and 40
 came out of the owner's first-run report on an erased panel, and their
-reviews.
+reviews. Rule 42 came out of the RC5 first-install HIL run.
 
 31. **(v7.3) The core confirms every OTA image before `setup()` runs unless
    `verifyRollbackLater()` is overridden.** `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`
@@ -486,6 +486,37 @@ reviews.
    time. It is `AR_USER_AGENT`, the public project name, version and
    repository URL, which CARTO and Esri already receive. It carries nothing
    about the device, the network or the owner.
+42. **(v7.3) A raw lwIP call needs the TCPIP core lock, and the core makes one
+   without it.** RC5, first install: a wrong network, then the right one, and
+   `[net] reconnected (#1)` was followed by `assert failed: udp_remove ...
+   udp.c:1199 (Required to lock TCPIP core functionality!)` and
+   `RTC_SW_CPU_RST`. Decoded against the RC5 ELF, the backtrace runs from the
+   feeder's `tryLocalUrl` through HTTPClient into
+   `NetworkManager::hostByName()`, `dns_clear_cache()`, `dns_call_found()`
+   and `udp_remove()`. arduino-esp32 3.3.10 keeps the last IPv4/IPv6 state in
+   two statics inside `hostByName()` and, when it changes, clears lwIP's DNS
+   cache from whichever task is resolving, with no `LOCK_TCPIP_CORE()`
+   (`NetworkManager.cpp:80-86`). A lookup still in flight then has its UDP
+   pcb freed off the lwIP thread, and the prebuilt libraries have
+   `CONFIG_LWIP_TCPIP_CORE_LOCKING` and `CONFIG_LWIP_CHECK_THREAD_SAFETY` on.
+   Every disconnect clears `hasIP()`, so every rejoin arms it, and a hostname
+   that never answers over unicast DNS (`adsb.local`, the default feeder)
+   keeps a lookup in flight. v7.2.6 had it too; the 24 h soak never rejoined.
+   `build_opt.h` now carries `-Ddns_clear_cache=ar_dns_clear_cache_locked`.
+   The Network library is compiled from source with the sketch and reads
+   `build_opt.h` like it, so that one call lands in `net/dns_lock.cpp`, which
+   takes the lock unless the caller already holds it (`logic/core_lock`: the
+   lock is a plain mutex, and taking it twice hangs the task) and then calls
+   lwIP's. A linker `--wrap` would do the same, but the core's link step takes
+   no flags from the sketch, so the IDE could never carry it. `dns_lock.cpp`
+   refuses to compile without the define, and `release-build.sh` runs
+   `tests/release/dns-clear-locked.sh` on the linked ELF: `hostByName()` must
+   call the wrapper and nothing else may reach `dns_clear_cache()`, which also
+   catches a stale library object. The port's behaviour (the holder query is
+   true before the lwIP thread exists; the lock is not recursive) was read
+   from the shipped `liblwip.a`, not assumed. **A raw lwIP call (anything
+   that is not the `lwip_*` socket or `netconn_*` API) from a task goes
+   through `LOCK_TCPIP_CORE()`, and a core bump re-reads `hostByName()`.**
 
 
 ## Threading contract
