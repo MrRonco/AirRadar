@@ -52,9 +52,13 @@ From the repo root:
 
 ```bash
 FQBN='esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,UploadSpeed=921600'
+OUT=firmware/AirRadar/build/esp32.esp32.esp32s3
 
-arduino-cli compile --fqbn "$FQBN" --export-binaries firmware/AirRadar
-arduino-cli upload  --fqbn "$FQBN" -p /dev/cu.wchusbserial* firmware/AirRadar
+# One command on purpose: nothing is uploaded unless the build was clean AND
+# the linked image passes the rule 42 check (below).
+arduino-cli compile --clean --fqbn "$FQBN" --export-binaries firmware/AirRadar &&
+  tests/release/dns-clear-locked.sh "$OUT/AirRadar.ino.elf" &&
+  arduino-cli upload --fqbn "$FQBN" -p /dev/cu.wchusbserial* --input-dir "$OUT" firmware/AirRadar
 arduino-cli monitor -p /dev/cu.wchusbserial* -c baudrate=115200
 ```
 
@@ -63,7 +67,7 @@ arduino-cli monitor -p /dev/cu.wchusbserial* -c baudrate=115200
 `firmware/AirRadar/build_opt.h` must stay beside the `.ino`. The core's
 `platform.txt` copies it into the build and passes it to every compile: the
 sketch, the core's own libraries (built from source with each sketch) and the
-core itself. It carries two things, and both fail loudly when it is missing:
+core itself. It carries three flags:
 
 - `-DUPDATE_SIGN` turns on the core's signed-update support. `src/svc/ota.cpp`
   refuses to compile without it, rather than producing firmware that accepts
@@ -72,14 +76,31 @@ core itself. It carries two things, and both fail loudly when it is missing:
   lwIP's `dns_clear_cache()` (in `NetworkManager::hostByName()`) to
   `src/net/dns_lock.cpp`, which makes it under the TCPIP core lock (`CLAUDE.md`
   rule 42). Without it a Wi-Fi rejoin can reboot the panel on an lwIP assert.
-  `dns_lock.cpp` refuses to compile without it, and `tools/release-build.sh`
-  also checks the linked ELF (`tests/release/dns-clear-locked.sh`).
+- `-Dlwip_getaddrinfo=ar_lwip_getaddrinfo_counted` counts the lookups in flight,
+  so `/metrics` can say whether a cache clear met one (HIL item 28).
 
-This is how the fix reaches every build below with no change to the command:
-the core's link step takes no flags from the sketch, so a linker `--wrap` could
-only be passed by `arduino-cli --build-property`, never by the IDE. Do not move
-either flag out of `build_opt.h`. The file is a compiler response file, so it
-cannot hold comments.
+**A change to `build_opt.h` is not seen by a build folder that already exists.**
+The file reaches the compiler as a response file (`@build_opt.h`), which is
+never a dependency: measured with arduino-cli 1.5.1, changing only
+`build_opt.h` and rebuilding recompiled **nothing**, not one of the 335 library
+objects and not even `dns_lock.cpp`, so its compile-time check never ran. A
+reused folder therefore links whatever was compiled before. With the rule 42
+redirect missing from the Network library object, that is RC5's crash, in an
+image every compile-time check passed. That is why:
+
+- the command above is `--clean`. Do not drop it;
+- `tests/release/dns-clear-locked.sh` is the only proof of what was linked: it
+  disassembles the ELF and fails unless `hostByName()` goes through the locked
+  wrapper and the wrapper's glue really takes the lock. Run it on every image
+  you flash. `tools/release-build.sh` runs it and builds `--clean` too;
+- `src/net/dns_lock.cpp`'s `#error` and `static_assert` only catch a missing
+  flag in a **clean** build.
+
+This is how the fix reaches every build with no linker flag: the core's link
+step takes no flags from the sketch, so a linker `--wrap` could only be passed
+by `arduino-cli --build-property`, never by the IDE. Do not move the flags out
+of `build_opt.h`. The file is a compiler response file, so it cannot hold
+comments.
 
 The bench-only `/api/heapwalk` endpoint (heap blocks *with their contents*) is
 compiled in only when `AR_DIAG` is defined: uncomment it in `src/config.h`, or
@@ -102,11 +123,25 @@ to anyone.
    | Partition Scheme | 16M Flash (3MB APP/9.9MB FATFS) |
    | PSRAM | **OPI PSRAM** |
    | Upload Speed | 921600 |
-6. Upload.
+6. **First, if this sketch was ever built in the IDE before you pulled a change
+   to `build_opt.h`** (including the one that added rule 42's flags): quit the
+   IDE and delete its build folders. The IDE has no clean build; it keeps one
+   folder per sketch under the OS cache (macOS `~/Library/Caches/arduino/sketches/`,
+   Linux `~/.cache/arduino/sketches/`), and it does not rebuild on a
+   `build_opt.h` change (section 3). Deleting the whole `sketches` folder is safe.
+7. Sketch › **Export Compiled Binary**, then check the image before uploading:
+   `tests/release/dns-clear-locked.sh firmware/AirRadar/build/esp32.esp32.esp32s3/AirRadar.ino.elf`.
+   The IDE cannot run this check itself; it is the only proof that the rule 42
+   redirect was linked.
+8. Upload.
 
-The IDE reads `build_opt.h` from the sketch folder exactly as `arduino-cli` does
-(section 3), so nothing extra is needed for the signed-update or the rule 42
-flags. Keep the file in the folder when copying the sketch elsewhere.
+The IDE reads `build_opt.h` from the sketch folder exactly as `arduino-cli` does,
+so nothing extra is needed for the flags themselves. Keep the file in the folder
+when copying the sketch elsewhere. On the device, `airradar_dns_cache_clears_total`
+on `/metrics` must be above 0 once the panel has fetched anything by hostname
+(the map, weather, or a hostname feeder): every boot clears once, at its first
+hostname lookup. A panel that has and still reads 0 is running a build whose
+Network library missed the redirect.
 
 ## C. Merged image for the web flasher (ESP Web Tools)
 
@@ -130,7 +165,7 @@ preflight, and only the release files themselves are ever replaced.
    `boot_app0.bin`, `tools/ota-sign.sh` present and executable, and the signing key
    named by **`$AR_OTA_KEY`** (default `~/.config/airradar/ota-signing-key.pem`)
    present with mode 0600. A missing signer or key stops it with a message saying so.
-2. **Compile** with `-ffile-prefix-map=$HOME=~` on the C, C++ and assembler flags
+2. **Compile** `--clean`, with `-ffile-prefix-map=$HOME=~` on the C, C++ and assembler flags
    (`compiler.{c,cpp,S}.extra_flags`). Without it every `__FILE__` and `assert()`
    string carries the builder's home directory — the username was in every binary
    released up to v7.2.6. The app, bootloader and partition table are then searched
@@ -138,9 +173,9 @@ preflight, and only the release files themselves are ever replaced.
    path fails the build.
 3. **Core-lock check** (`CLAUDE.md` rule 42): `tests/release/dns-clear-locked.sh`
    disassembles the linked ELF and fails unless the core's `hostByName()` calls
-   `ar_dns_clear_cache_locked()` and nothing else reaches lwIP's
-   `dns_clear_cache()`. It reads the image rather than trusting the compile, so it
-   also catches a Network library object left over from a build without the flag.
+   `ar_dns_clear_cache_locked()`, nothing else reaches lwIP's `dns_clear_cache()`,
+   and the wrapper's glue takes and releases the TCPIP core lock. The compile is
+   `--clean` (step 2), so a failure here is a source problem, never a stale object.
 4. **Sign** the app: `tools/ota-sign.sh <app.bin> build/release/airradar-ota.bin`. The
    script checks the result is the app with the signature *appended*, so the app in the
    merged image and the app in the OTA image are the same bytes.

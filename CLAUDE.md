@@ -508,16 +508,31 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    takes the lock unless the caller already holds it (`logic/core_lock`: the
    lock is a plain mutex, and taking it twice hangs the task) and then calls
    lwIP's. A linker `--wrap` would do the same, but the core's link step takes
-   no flags from the sketch, so the IDE could never carry it. `dns_lock.cpp`
-   refuses to compile without the define, and `release-build.sh` runs
-   `tests/release/dns-clear-locked.sh` on the linked ELF: `hostByName()` must
-   call the wrapper and nothing else may reach `dns_clear_cache()`, which also
-   catches a stale library object. The port's behaviour (the holder query is
-   true before the lwIP thread exists; the lock is not recursive) was read
-   from the shipped `liblwip.a`, not assumed. **A raw lwIP call (anything
-   that is not the `lwip_*` socket or `netconn_*` API) from a task goes
-   through `LOCK_TCPIP_CORE()`, and a core bump re-reads `hostByName()`.**
-
+   no flags from the sketch, so the IDE could never carry it. The port's
+   behaviour (the holder query is true before the lwIP thread exists; the
+   lock is not recursive) was read from the shipped `liblwip.a`, not assumed.
+   **A `build_opt.h` change is invisible to an existing build folder.** It
+   reaches the compiler as `@build_opt.h`, which is never a dependency:
+   arduino-cli 1.5.1 rebuilt **0 of 335** library objects, and not even
+   `dns_lock.cpp`, when only `build_opt.h` changed, so a reused folder links
+   the old `hostByName()` while every compile-time check in `dns_lock.cpp`
+   passes (they see only that file, and only in a clean build). The IDE has
+   no clean at all. So every documented build is `--clean`, and the only
+   proof of what was linked is `tests/release/dns-clear-locked.sh` on the
+   ELF, which `release-build.sh` runs and `firmware/BUILD.md` chains before
+   every upload. It proves from the disassembly that `hostByName()` calls the
+   wrapper, that only `ar_dns_clear_cache_bare()` calls `dns_clear_cache()`
+   and only through `coreLockRun(ar_core_lock_ops, ...)`, and that each port
+   function in that table makes exactly the lwIP calls it stands for. Seven
+   deliberately broken builds (a no-op lock, half a lock, a swapped table, a
+   negated or wrong query, a direct bare call) each fail it.
+   `/metrics` counts the clears (`airradar_dns_cache_clears_total`: 0 after
+   any hostname fetch means a stale build) and the ones that met a lookup in
+   flight (`..._pending_total`, HIL item 28's precondition). If lwIP is ever
+   built from source, the `-D` would rename lwIP's own definition too.
+   **A raw lwIP call (anything that is not the `lwip_*` socket or `netconn_*`
+   API) from a task goes through `LOCK_TCPIP_CORE()`, and a core bump
+   re-reads `hostByName()`.**
 
 ## Threading contract
 
