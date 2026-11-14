@@ -33,9 +33,20 @@ ID2="okapi-tapir-$((4000 + 242))"
 PRIV_IP="10.$((1 + 0)).2.3"                     # RFC 1918, synthetic
 HOST_PATH="/Us""ers/fixture-account/project"
 
+# fixdir PREFIX -- sets F to a fixture path no earlier case has used. A counter,
+# not $RANDOM: two equal draws reused a tree that still held the last case's
+# injected file.
+FIXN=0
+fixdir() { FIXN=$((FIXN + 1)); F="$T/$1-$FIXN"; }
 # mkfixture DIR -- a tree the gate passes as clean, committed to a new repo.
+# DIR must not exist yet: a reused directory carries the previous case's files,
+# so a collision stops the whole run instead of passing or failing a case.
 mkfixture() {
   local d=$1
+  if [ -e "$d" ] || [ -L "$d" ]; then
+    echo "FAIL mkfixture: $d already exists; every fixture needs a directory of its own"
+    exit 1
+  fi
   mkdir -p "$d/tools" "$d/desktop" "$d/firmware/AirRadar/src" "$d/flasher"
   cp "$ROOT/tools/policy-check.sh" "$d/tools/"
   printf '#define AR_DEMO_LAT 0.0\n#define AR_DEMO_LON 0.0\n' > "$d/desktop/demo_home.h"
@@ -139,12 +150,28 @@ leaks() {  # true if the last output printed any synthetic value
 printf '%s\n%s\n' "$ID1" "$ID2_RE" > "$T/ids.txt"
 chmod 600 "$T/ids.txt"
 
+# mkfixture must refuse a directory that already exists. Fixtures were named
+# $T/<prefix>-$RANDOM, and a repeated $RANDOM reused the previous case's tree
+# with its injected file still in it: fatfs-owner then saw two hits where the
+# case expected one. With 42 fso draws a run that is ~2.6% (the round-5
+# flake), and a same-variant reuse passed silently. A collision must stop the
+# run, never pass or fail a case silently.
+mkdir -p "$T/pre-existing"
+if ( mkfixture "$T/pre-existing" ) >/dev/null 2>&1; then
+  bad "mkfixture accepted a directory that already exists"
+elif [ -n "$(ls -A "$T/pre-existing")" ]; then
+  bad "mkfixture refused an existing directory, but wrote into it first"
+else
+  ok "mkfixture refuses a directory that already exists"
+fi
+rm -rf "$T/pre-existing"
+
 for SH in $BASHES; do
   V=$("$SH" -c 'echo $BASH_VERSION')
   tag="[bash $V]"
 
   # -- the fixture is clean -------------------------------------------------------
-  F="$T/clean-$RANDOM"; mkfixture "$F"
+  fixdir "clean"; mkfixture "$F"
   AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F" --require-private
   [ $rc -eq 0 ] && grep -q "policy-check: clean" "$T/out" && ok "$tag clean fixture passes" ||
     bad "$tag clean fixture: $(grep FAIL "$T/out" | head -3)"
@@ -154,7 +181,7 @@ for SH in $BASHES; do
   # net/maptiles.cpp, which no host test compiles, so the gate holds it.
   MT=firmware/AirRadar/src/net/maptiles.cpp
   for v in reject-remove reject-rename reject-wipe has-write classify-note; do
-    F="$T/mapr-$v-$RANDOM"; mkfixture "$F"
+    fixdir "mapr-$v"; mkfixture "$F"
     mkmaptiles "$F/$MT" "$v"; commit_all "$F" "$v"
     AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
     if [ $rc -ne 0 ] && grep -q "FAIL \[map-reject\] $MT:[0-9]*: a flash operation in" "$T/out" &&
@@ -164,14 +191,14 @@ for SH in $BASHES; do
       bad "$tag map-reject on $v (rc $rc): $(grep FAIL "$T/out" | head -2)"
     fi
   done
-  F="$T/mapr-gone-$RANDOM"; mkfixture "$F"
+  fixdir "mapr-gone"; mkfixture "$F"
   sed 's/if (use == MAPC_REJECT) {/if (use != MAPC_USE) {/' "$F/$MT" > "$F/x" && mv "$F/x" "$F/$MT"
   commit_all "$F" "renamed branch"
   AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
   [ $rc -ne 0 ] && grep -q "FAIL \[map-reject\] $MT: the REJECT branch of cacheLoad not found" "$T/out" &&
     ok "$tag map-reject fails when a region it reads is gone" ||
     bad "$tag map-reject with the REJECT branch renamed (rc $rc): $(grep FAIL "$T/out" | head -2)"
-  F="$T/mapr-none-$RANDOM"; mkfixture "$F"; git -C "$F" rm -q "$MT"; commit_all "$F" "no maptiles"
+  fixdir "mapr-none"; mkfixture "$F"; git -C "$F" rm -q "$MT"; commit_all "$F" "no maptiles"
   AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
   [ $rc -ne 0 ] && grep -q "FAIL \[map-reject\] $MT is missing" "$T/out" &&
     ok "$tag map-reject fails when maptiles.cpp is missing" ||
@@ -181,13 +208,13 @@ for SH in $BASHES; do
   # Security review LOW-2: without this, a change that drops the build_opt.h
   # line and dns_lock.cpp together is stopped only at release time.
   for v in no-dns no-gai no-gai-def; do
-    F="$T/cl-$v-$RANDOM"; mkfixture "$F"; mkcorelock "$F" "$v"; commit_all "$F" "$v"
+    fixdir "cl-$v"; mkfixture "$F"; mkcorelock "$F" "$v"; commit_all "$F" "$v"
     AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
     [ $rc -ne 0 ] && [ "$(grep -c "FAIL \[core-lock\]" "$T/out")" -eq 1 ] &&
       ok "$tag core-lock fails on $v" || bad "$tag core-lock on $v (rc $rc): $(grep FAIL "$T/out" | head -2)"
   done
   for gone in firmware/AirRadar/build_opt.h firmware/AirRadar/src/net/dns_lock.cpp; do
-    F="$T/cl-gone-$RANDOM"; mkfixture "$F"; git -C "$F" rm -q "$gone"; commit_all "$F" "no $gone"
+    fixdir "cl-gone"; mkfixture "$F"; git -C "$F" rm -q "$gone"; commit_all "$F" "no $gone"
     AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
     [ $rc -ne 0 ] && grep -q "FAIL \[core-lock\] $gone is missing" "$T/out" &&
       ok "$tag core-lock fails when $(basename "$gone") is missing" || bad "$tag core-lock with no $gone (rc $rc)"
@@ -226,7 +253,7 @@ for SH in $BASHES; do
            "net/logo_cache.inc|  FFat.remove(p);" \
            "net/logo_cache.tpp|  FFat.remove(p);"; do
     file=${v%%|*}; code=${v#*|}
-    F="$T/fso-$RANDOM"; mkfixture "$F"
+    fixdir "fso"; mkfixture "$F"
     mkdir -p "$(dirname "$F/$SRC/$file")"
     { echo '// fixture'; echo "$code"; } > "$F/$SRC/$file"; commit_all "$F" "fatfs $file"
     AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
@@ -240,7 +267,7 @@ for SH in $BASHES; do
   done
   # Allowed: the owners themselves, a comment naming an operation, an include
   # of fscache.h (web.cpp reads fsCacheState() for /metrics) and a lookalike.
-  F="$T/fso-ok-$RANDOM"; mkfixture "$F"
+  fixdir "fso-ok"; mkfixture "$F"
   printf '%s\n' '#include <FFat.h>' 'bool fsCacheMount() { return FFat.begin(false); }' \
     'void fsFlashNote(uint32_t nowMs) { flashGateNote(s_gate, nowMs); }' > "$F/$SRC/net/fscache.cpp"
   printf '%s\n' 'void fsFlashNote(uint32_t nowMs);' > "$F/$SRC/net/fscache.h"
@@ -259,7 +286,7 @@ for SH in $BASHES; do
   [ $rc -eq 0 ] && ok "$tag fatfs-owner allows the owners, comments, strings and lookalikes" ||
     bad "$tag fatfs-owner allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
   # A block comment that closes mid-line: the code after it counts, on its line.
-  F="$T/fso-blk-$RANDOM"; mkfixture "$F"
+  fixdir "fso-blk"; mkfixture "$F"
   printf '%s\n' '// fixture' '/* opened here,' '   closed here */ FFat.remove(p);' 'int z = 0;' \
     > "$F/$SRC/net/logos.cpp"
   commit_all "$F" "block close"
@@ -270,7 +297,7 @@ for SH in $BASHES; do
     bad "$tag fatfs-owner after a block comment (rc $rc): $(grep FAIL "$T/out" | head -2)"
 
   # -- L10: an identifier inside a flasher binary must fail the gate ----------------
-  F="$T/l10-$RANDOM"; mkfixture "$F"
+  fixdir "l10"; mkfixture "$F"
   mkbin "$F/flasher/fw.bin" "$ID1"
   git -C "$F" add -f flasher/fw.bin flasher/fw.bin.sha256; commit_all "$F" "bin"
   AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
@@ -283,7 +310,7 @@ for SH in $BASHES; do
   leaks && bad "$tag L10 printed a matched value"
 
   # -- L11: --require-private fails closed on a missing, empty or comment-only list
-  F="$T/l11-$RANDOM"; mkfixture "$F"
+  fixdir "l11"; mkfixture "$F"
   : > "$T/empty.txt"
   printf '# only a comment\n\n#another\n' > "$T/comments.txt"
   for case in "missing:$T/none.txt" "empty:$T/empty.txt" "comment-only:$T/comments.txt"; do
@@ -308,7 +335,7 @@ for SH in $BASHES; do
   [ $rc -eq 0 ] && ok "$tag L11 the right entry count passes" || bad "$tag L11 the right entry count failed"
 
   # -- outside a git checkout every git grep fails: that must not read as clean
-  F="$T/export-$RANDOM"; mkfixture "$F"; rm -rf "$F/.git"
+  fixdir "export"; mkfixture "$F"; rm -rf "$F/.git"
   echo "feeder at $PRIV_IP" >> "$F/README.md"
   AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
   if [ $rc -ne 0 ] && grep -q "FAIL \[git\]" "$T/out" && ! grep -q "policy-check: clean" "$T/out"; then
@@ -320,7 +347,7 @@ for SH in $BASHES; do
   grep -qF "$F" "$T/out" && bad "$tag the export case printed the tree's path"
 
   # -- an invalid regex entry is an error, not "no match" -------------------------
-  F="$T/badre-$RANDOM"; mkfixture "$F"
+  fixdir "badre"; mkfixture "$F"
   mkbin "$F/flasher/fw.bin" "nothing-listed"
   git -C "$F" add -f flasher/fw.bin flasher/fw.bin.sha256; commit_all "$F" "bin"
   printf '%s\n%s\n' "$ID1" 're:okapi-([a-z' > "$T/badre.txt"
@@ -334,7 +361,7 @@ for SH in $BASHES; do
   grep -qF "okapi-([a-z" "$T/out" && bad "$tag the invalid entry was printed"
 
   # -- the vendor bundle is excluded from the identifier check only ----------------
-  F="$T/vendor-$RANDOM"; mkfixture "$F"
+  fixdir "vendor"; mkfixture "$F"
   mkdir -p "$F/flasher/vendor/pkg"
   printf 'var a="%s";\nvar b="%s";\nvar c="%s";\n' "$PRIV_IP" "$HOST_PATH" "$ID1" > "$F/flasher/vendor/pkg/x.js"
   (cd "$F/flasher/vendor/pkg" && shasum -a 256 x.js > SHA256SUMS)
@@ -350,7 +377,7 @@ for SH in $BASHES; do
   leaks && bad "$tag the vendor case printed a matched value"
 
   # -- --commits RANGE scans commit messages ------------------------------------------
-  F="$T/msgs-$RANDOM"; mkfixture "$F"
+  fixdir "msgs"; mkfixture "$F"
   base=$(git -C "$F" rev-parse HEAD)
   echo a >> "$F/README.md"; commit_all "$F" "docs: tidy
 
