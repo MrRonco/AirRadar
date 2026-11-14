@@ -21,15 +21,24 @@ namespace {
 //    `upAt`): an attempt in that window fails AUTH_FAIL. This is the brief's
 //    probable cause, modelled; it is not measured.
 //  - A link lost to a dead AP is noticed after a beacon timeout.
+//  - Round 2 (both reviews' MEDIUM-1): an association made before the AP's
+//    DHCP server answers (`dhcpAt`) can stay associated with no address
+//    for good -- the stalled-lease shape. `reconnect()` (STA.cpp:572-577:
+//    esp_wifi_disconnect, then esp_wifi_connect, no config write) drops the
+//    association and starts a fresh one; `begin()` on an associated station
+//    would erase the core's config first (STA.cpp:381), so the model counts
+//    it as a violation.
 struct FakeNet {
   // the access point
-  uint32_t downAt = UINT32_MAX, upAt = 0, authAt = 0;
+  uint32_t downAt = UINT32_MAX, upAt = 0, authAt = 0, dhcpAt = 0;
   // the station
   enum St { IDLE, TRYING, ASSOC, UP } st = IDLE;
   uint32_t until = 0;          // when the current phase ends
   bool firstConnect = true;
   int begins = 0, coreRetries = 0, authFails = 0, events = 0;
   int beginsWhileAssoc = 0, beginsWhileUp = 0;
+  int reconnects = 0, reconnectsWhileUp = 0;
+  bool stuck = false;          // this association will never get an address
   uint32_t upSince = UINT32_MAX;
 
   static constexpr uint32_t kScanMs = 3000, kAuthMs = 1000, kDhcpMs = 2000,
@@ -46,6 +55,12 @@ struct FakeNet {
     if (st == UP) beginsWhileUp++;
     st = TRYING;
     until = t + (apBeacons(t) ? kAuthMs : kScanMs);
+  }
+  void reconnect(uint32_t t) {
+    reconnects++;
+    if (st == UP) reconnectsWhileUp++;
+    st = TRYING;                 // ASSOC_LEAVE is never retried by the core,
+    until = t + (apBeacons(t) ? kAuthMs : kScanMs);   // but this connect is
   }
   // a STA_DISCONNECTED event, and what the core does about it
   void disconnected(uint32_t t, bool reconnectable) {
@@ -68,11 +83,11 @@ struct FakeNet {
         if (t < until) break;
         if (!apBeacons(t)) disconnected(t, true);                 // NO_AP_FOUND
         else if (!apAuth(t)) { authFails++; disconnected(t, false); }   // AUTH_FAIL
-        else { st = ASSOC; until = t + kDhcpMs; }
+        else { st = ASSOC; until = t + kDhcpMs; stuck = (t < dhcpAt); }
         break;
       case ASSOC:
         if (!apBeacons(t)) { st = TRYING; until = t + kBeaconLossMs; break; }
-        if (t >= until) { st = UP; upSince = t; }
+        if (t >= until && !stuck) { st = UP; upSince = t; }
         break;
       case UP:   // BEACON_TIMEOUT once the AP has gone, then NO_AP_FOUND
         if (!apBeacons(t)) { st = TRYING; until = t + kBeaconLossMs; }
@@ -88,7 +103,7 @@ struct Rig {
   WifiRejoin r;
   uint32_t now = 0;
   bool ssid = true, busy = false, appOn = true;
-  int begins = 0, downs = 0, ups = 0;
+  int begins = 0, reconnects = 0, downs = 0, ups = 0;
   uint32_t lastBegin = 0, gaps[16] = {}, nGaps = 0;
 
   WifiRejoinIn in() const { return {ssid, net.linkUp(), net.associated(), busy}; }
@@ -110,6 +125,10 @@ struct Rig {
       lastBegin = now;
       begins++;
       net.begin(now);
+    }
+    if (a & WRJ_RECONNECT) {
+      reconnects++;
+      net.reconnect(now);
     }
   }
   void run(uint32_t ms) { for (uint32_t t = 0; t < ms; t += kTick) { now += kTick; poll(); } }
@@ -270,17 +289,154 @@ TEST(rejoin_never_while_up) {
 
 // Associated but no address yet (DHCP), or the lease lost: begin() would
 // make the core disconnect with eraseap=true first (STA.cpp:381), an NVS
-// erase and rewrite. The core is still working on it; hold, and restart.
+// erase and rewrite. The core is still working on it; hold -- below the
+// ceiling -- and leaving the association restarts the wait at 30 s.
 TEST(rejoin_never_while_associated) {
   WifiRejoin r;
   wifiRejoinInit(&r, 0, false);
   const WifiRejoinIn assoc = {true, false, true, false};
   int n = 0;
-  for (uint32_t t = 0; t <= 600000; t += 100) n += (wifiRejoinPoll(&r, t, assoc) & WRJ_BEGIN) ? 1 : 0;
+  for (uint32_t t = 0; t < 179000; t += 100) n += wifiRejoinPoll(&r, t, assoc) ? 1 : 0;
   CHECK_EQ(n, 0);
   const WifiRejoinIn down = {true, false, false, false};
-  CHECK(!(wifiRejoinPoll(&r, 600000 + 29900, down) & WRJ_BEGIN));
-  CHECK(wifiRejoinPoll(&r, 600000 + 30000, down) & WRJ_BEGIN);
+  CHECK(!(wifiRejoinPoll(&r, 179000, down) & WRJ_BEGIN));
+  CHECK(!(wifiRejoinPoll(&r, 179000 + 29900, down) & WRJ_BEGIN));
+  CHECK(wifiRejoinPoll(&r, 179000 + 30000, down) & WRJ_BEGIN);
+}
+
+// Round 2, MEDIUM-1 (both reviews). Associated with no address for the
+// ceiling (180 s, literal: HIL 30 quotes it) gets the non-erasing action,
+// never BEGIN; then the backoff paces it: 60, 120, then 180 s.
+TEST(rejoin_associated_without_address_reconnects_after_the_ceiling) {
+  CHECK_EQ((uint32_t)AR_WIFI_REJOIN_ASSOC_CEIL_MS, 180000u);
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, true);
+  const WifiRejoinIn assoc = {true, false, true, false};
+  CHECK_EQ(wifiRejoinPoll(&r, 1000, assoc), (uint8_t)WRJ_DOWN);   // lease lost
+  uint32_t t = 1000, last = 1000;
+  int begins = 0;
+  const uint32_t want[] = {180000, 60000, 120000, 180000, 180000};
+  for (uint32_t w : want) {
+    uint32_t got = 0;
+    while (t - last < 400000) {
+      t += 50;
+      const uint8_t a = wifiRejoinPoll(&r, t, assoc);
+      if (a & WRJ_BEGIN) begins++;
+      if (a & WRJ_RECONNECT) { got = t - last; break; }
+    }
+    CHECK_EQ(got, w);
+    last = t;
+  }
+  CHECK_EQ(begins, 0);
+  CHECK_EQ(r.attempts, 5u);
+  CHECK_EQ(r.outageAttempts, 5u);
+}
+
+// The ceiling is continuous association: a hold for the Wi-Fi screen or a
+// spell unassociated starts it again.
+TEST(rejoin_association_ceiling_is_continuous) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, false);
+  const WifiRejoinIn assoc = {true, false, true, false};
+  const WifiRejoinIn busy = {true, false, true, true};
+  const WifiRejoinIn down = {true, false, false, false};
+  int n = 0;
+  for (uint32_t t = 0; t < 170000; t += 100) n += (wifiRejoinPoll(&r, t, assoc) & WRJ_RECONNECT) ? 1 : 0;
+  for (uint32_t t = 170000; t < 175000; t += 100) n += wifiRejoinPoll(&r, t, busy) ? 1 : 0;
+  for (uint32_t t = 175000; t < 340000; t += 100) n += (wifiRejoinPoll(&r, t, assoc) & WRJ_RECONNECT) ? 1 : 0;
+  CHECK_EQ(n, 0);                                 // 165 s since the hold ended
+  CHECK(wifiRejoinPoll(&r, 355000, assoc) & WRJ_RECONNECT);
+  CHECK(!(wifiRejoinPoll(&r, 355100, down) & WRJ_BEGIN));
+  n = 0;
+  for (uint32_t t = 355100; t < 355100 + 179000; t += 100) {
+    const WifiRejoinIn& in = (t < 356000) ? down : assoc;   // reassociated
+    n += (wifiRejoinPoll(&r, t, in) & WRJ_RECONNECT) ? 1 : 0;
+  }
+  CHECK_EQ(n, 0);
+}
+
+// The stalled-lease shape end to end: the AP and its authenticator are back,
+// its DHCP server answers 20 s later, and the association made before that
+// never gets an address. RC6-with-the-round-1-rejoin held for good; the
+// ceiling's reconnect recovers within ceiling + 60 s of DHCP answering, with
+// no begin() while associated.
+TEST(rejoin_stuck_association_recovers_unaided) {
+  Rig g = restartRig(60000, 0);
+  g.net.dhcpAt = g.net.authAt + 20000;
+  const uint32_t up = g.runUntilUp(3600000);
+  CHECK(up != UINT32_MAX);
+  if (up != UINT32_MAX) CHECK(up - g.net.dhcpAt <= 240000u);
+  CHECK(g.reconnects >= 1);
+  CHECK_EQ(g.net.beginsWhileAssoc, 0);
+  CHECK_EQ(g.net.reconnectsWhileUp, 0);
+}
+
+// Round 2, LOW-4. A first provisioning is not an outage: with no network
+// stored there is no DOWN to report and no "link back" when the first run's
+// connect lands.
+TEST(rejoin_no_outage_lines_without_a_stored_network) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, false);
+  const WifiRejoinIn none = {false, false, false, false};
+  const WifiRejoinIn up = {true, true, true, false};
+  for (uint32_t t = 0; t < 60000; t += 100) wifiRejoinPoll(&r, t, none);
+  CHECK_EQ(wifiRejoinPoll(&r, 60000, up), (uint8_t)WRJ_NONE);
+  WifiRejoin q;
+  wifiRejoinInit(&q, 0, true);
+  const WifiRejoinIn upNoSsid = {false, true, true, false};
+  wifiRejoinPoll(&q, 100, upNoSsid);
+  CHECK_EQ(wifiRejoinPoll(&q, 200, none), (uint8_t)WRJ_NONE);
+  // a boot with a stored network that failed is an outage, and says so
+  WifiRejoin b;
+  wifiRejoinInit(&b, 0, false);
+  const WifiRejoinIn down = {true, false, false, false};
+  wifiRejoinPoll(&b, 100, down);
+  CHECK_EQ(wifiRejoinPoll(&b, 200, up), (uint8_t)WRJ_UP);
+}
+
+// Round 2, MEDIUM-2. The rejoin skips begin()'s esp_wifi_set_config() (an
+// NVS write with WiFi.persistent on) when the core already holds the stored
+// network. wifi_config_t carries the SSID in 32 bytes and the passphrase in
+// 64, NUL-terminated only when shorter (STA.cpp:43-53, :400-405).
+namespace {
+struct CoreCfg { uint8_t ssid[32]; uint8_t pass[64]; };
+CoreCfg cfg(const char* ssid, size_t ns, const char* pass, size_t np) {
+  CoreCfg c;
+  memset(&c, 0, sizeof c);
+  memcpy(c.ssid, ssid, ns);
+  memcpy(c.pass, pass, np);
+  return c;
+}
+}  // namespace
+
+TEST(rejoin_core_config_match) {
+  CoreCfg c = cfg("home-net", 9, "secret-pass", 12);
+  CHECK(wifiCoreConfigMatches(c.ssid, c.pass, "home-net", "secret-pass"));
+  CHECK(!wifiCoreConfigMatches(c.ssid, c.pass, "home-ne", "secret-pass"));
+  CHECK(!wifiCoreConfigMatches(c.ssid, c.pass, "home-net2", "secret-pass"));
+  CHECK(!wifiCoreConfigMatches(c.ssid, c.pass, "home-net", "secret-pas"));
+  CHECK(!wifiCoreConfigMatches(c.ssid, c.pass, "home-net", ""));
+  CHECK(!wifiCoreConfigMatches(c.ssid, c.pass, nullptr, "secret-pass"));
+  CHECK(!wifiCoreConfigMatches(c.ssid, c.pass, "", ""));        // never an empty SSID
+  // an open network: no passphrase was copied, the field is all zeros
+  CoreCfg o = cfg("open", 5, "", 0);
+  CHECK(wifiCoreConfigMatches(o.ssid, o.pass, "open", ""));
+  CHECK(!wifiCoreConfigMatches(o.ssid, o.pass, "open", "x"));
+  // the core cleared by disconnect(eraseap): nothing matches
+  CoreCfg z = cfg("", 0, "", 0);
+  CHECK(!wifiCoreConfigMatches(z.ssid, z.pass, "open", ""));
+}
+
+TEST(rejoin_core_config_match_full_width_fields) {
+  const char* s32 = "abcdefghijklmnopqrstuvwxyz012345";                 // 32
+  const char* p64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  CoreCfg c = cfg(s32, 32, p64, 64);                                      // no NULs
+  CHECK(wifiCoreConfigMatches(c.ssid, c.pass, s32, p64));
+  CHECK(!wifiCoreConfigMatches(c.ssid, c.pass, "abcdefghijklmnopqrstuvwxyz0123456", p64));  // 33
+  CoreCfg d = cfg(s32, 31, p64, 63);   // one short, NUL after
+  CHECK(!wifiCoreConfigMatches(d.ssid, d.pass, s32, p64));
+  CHECK(wifiCoreConfigMatches(d.ssid, d.pass, "abcdefghijklmnopqrstuvwxyz01234",
+                              "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde"));
 }
 
 // The Wi-Fi screen owns the station while it is up: no attempt however long,

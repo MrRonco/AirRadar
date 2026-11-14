@@ -61,3 +61,7 @@ uint32_t wifiRejoinNextInMs(const WifiRejoin* r, uint32_t now) {
 uint32_t wifiRejoinOfflineMs(const WifiRejoin* r, uint32_t now) {
   return r->down ? now - r->downSince : 0;
 }
+
+bool wifiCoreConfigMatches(const uint8_t*, const uint8_t*, const char*, const char*) {
+  return false;   // round 2 RED stub
+}

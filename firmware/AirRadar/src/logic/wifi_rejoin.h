@@ -57,7 +57,12 @@ enum : uint8_t {
   WRJ_NONE  = 0,
   WRJ_DOWN  = 1u << 0,   // the link went down this poll
   WRJ_UP    = 1u << 1,   // the link came back this poll, after being down
-  WRJ_BEGIN = 1u << 2,   // rejoin now: WiFi.begin() with the stored network
+  WRJ_BEGIN = 1u << 2,   // rejoin now, unassociated: the stored network
+                         //  (net/wifi_link: esp_wifi_connect() alone when
+                         //  the core already holds it, else begin())
+  WRJ_RECONNECT = 1u << 3,   // associated with no address past the ceiling
+                             //  (AR_WIFI_REJOIN_ASSOC_CEIL_MS): WiFi.reconnect(),
+                             //  which writes no config. Never begin() here.
 };
 
 // After the boot's own connect. `linkUp` false starts the wait from `now`,
@@ -67,6 +72,13 @@ void wifiRejoinInit(WifiRejoin* r, uint32_t now, bool linkUp);
 uint8_t wifiRejoinPoll(WifiRejoin* r, uint32_t now, const WifiRejoinIn& in);
 // For the log: ms until the next attempt may run, 0 when none is pending.
 uint32_t wifiRejoinNextInMs(const WifiRejoin* r, uint32_t now);
+// Does the core's station config already hold the stored network?
+// `ssid` and `pass` are wifi_config_t's sta.ssid[32] and sta.password[64]:
+// NUL-terminated only when shorter than the field. False for an empty or
+// null stored SSID. Round 2 (security MEDIUM-2): when true, the rejoin needs
+// no esp_wifi_set_config() and so no NVS write.
+bool wifiCoreConfigMatches(const uint8_t ssid[32], const uint8_t pass[64],
+                           const char* storedSsid, const char* storedPass);
 // For the log: ms the link has been down, 0 while it is up (the length of
 // the outage that just ended is `lastOutageMs`).
 uint32_t wifiRejoinOfflineMs(const WifiRejoin* r, uint32_t now);
