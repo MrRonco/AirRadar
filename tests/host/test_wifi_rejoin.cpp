@@ -347,6 +347,52 @@ TEST(rejoin_associated_without_address_reconnects_after_the_ceiling) {
   CHECK_EQ(r.outageAttempts, 5u);
 }
 
+// Round 4, code NEW-LOW-2. The flat schedule must not depend on a loop pass
+// catching the station unassociated between esp_wifi_disconnect() and the
+// new association: a long stall in one stage can hide that gap. The
+// RECONNECT itself ends the association, so the next pass that sees
+// "associated" starts a fresh 180 s ceiling either way.
+TEST(rejoin_reconnect_ends_the_association_even_unseen) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, true);
+  const WifiRejoinIn assoc = {true, false, true, false};
+  CHECK_EQ(wifiRejoinPoll(&r, 1000, assoc), (uint8_t)WRJ_DOWN);
+  uint32_t t = 1000, last = 0;
+  int begins = 0;
+  for (int i = 0; i < 4; i++) {
+    uint32_t got = 0;
+    for (uint32_t k = 0; k < 400000; k += 50) {
+      t += 50;
+      const uint8_t a = wifiRejoinPoll(&r, t, assoc);   // never seen dropping
+      if (a & WRJ_BEGIN) begins++;
+      if (a & WRJ_RECONNECT) { got = t; break; }
+    }
+    // the first ceiling counts from the poll at 1000; each later one from
+    // the first pass after the RECONNECT, 50 ms on
+    CHECK_EQ(got - (i ? last + 50 : 1000u), 180000u);
+    last = got;
+  }
+  CHECK_EQ(begins, 0);
+  CHECK_EQ(r.attempts, 4u);
+}
+
+// A RECONNECT the station does not come back from (it drops and stays
+// unassociated) gets the unassociated path 30 s after the reconnect, as
+// any end of an association does -- not the doubled backoff's 60 s.
+TEST(rejoin_reconnect_then_unassociated_begins_30_s_on) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, true);
+  const WifiRejoinIn assoc = {true, false, true, false};
+  const WifiRejoinIn gone = {true, false, false, false};
+  uint32_t t = 1000, rc = 0;
+  wifiRejoinPoll(&r, t, assoc);
+  while (!rc && t < 400000) { t += 50; if (wifiRejoinPoll(&r, t, assoc) & WRJ_RECONNECT) rc = t; }
+  CHECK_EQ(rc, 181000u);
+  uint32_t got = 0;
+  while (!got && t < rc + 400000) { t += 50; if (wifiRejoinPoll(&r, t, gone) & WRJ_BEGIN) got = t; }
+  CHECK(got >= rc + 30000u && got <= rc + 30050u);
+}
+
 // Round 3, code LOW-B row 1. The link coming up ends an addressless
 // association too: a later outage that drops straight to "associated, no
 // address" starts a fresh ceiling there, not one dated from the earlier
