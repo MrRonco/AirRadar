@@ -43,6 +43,11 @@
 #                   net/fscache.{cpp,h}: the map cache is the only FATFS user
 #                   (rule 22, v7.3.0). A tripwire with known gaps, listed at
 #                   the rule; it does not prove the property
+#   core-lock       firmware/AirRadar/build_opt.h without rule 42's two
+#                   redirects, or src/net/dns_lock.cpp missing or not
+#                   defining their targets. The linked image is proved by
+#                   tests/release/dns-clear-locked.sh; this keeps the source
+#                   from losing them between releases
 #
 # The private identifier list
 # ---------------------------
@@ -79,7 +84,7 @@ while [ $# -gt 0 ]; do
     --commits)
       [ -n "${2:-}" ] || { echo "policy-check: --commits needs a range (base..head)" >&2; exit 2; }
       COMMITS=$2; shift 2 ;;
-    -h|--help) sed -n '5,52p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR>=5 && !/^#/{exit} NR>=5' "$0"; exit 0 ;;   # the whole header, however long
     *) echo "policy-check: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -499,6 +504,26 @@ done < <(git ls-files -- 'firmware/AirRadar/*.ino' 'firmware/AirRadar/*.c' 'firm
            'firmware/AirRadar/*.cpp' 'firmware/AirRadar/*.cxx' 'firmware/AirRadar/*.h' \
            'firmware/AirRadar/*.hh' 'firmware/AirRadar/*.hpp' 'firmware/AirRadar/*.hxx' \
            'firmware/AirRadar/*.inc' 'firmware/AirRadar/*.ipp' 'firmware/AirRadar/*.tpp')
+
+# ---- core-lock -------------------------------------------------------------------------------
+# Rule 42: the core's hostByName() clears lwIP's DNS cache without the TCPIP
+# core lock unless build_opt.h redirects it into src/net/dns_lock.cpp.
+OPT=firmware/AirRadar/build_opt.h
+DL=firmware/AirRadar/src/net/dns_lock.cpp
+if [ -z "$(git ls-files -- "$OPT")" ]; then
+  fail core-lock "$OPT is missing"
+else
+  for d in 'dns_clear_cache=ar_dns_clear_cache_locked' 'lwip_getaddrinfo=ar_lwip_getaddrinfo_counted'; do
+    grep -qxF -- "-D$d" "$OPT" || fail core-lock "$OPT does not carry -D$d"
+  done
+fi
+if [ -z "$(git ls-files -- "$DL")" ]; then
+  fail core-lock "$DL is missing"
+else
+  for f in ar_dns_clear_cache_locked ar_lwip_getaddrinfo_counted; do
+    grep -qE "^extern \"C\" [a-z]+ $f\(" "$DL" || fail core-lock "$DL does not define $f()"
+  done
+fi
 
 # ---- internal-docs -----------------------------------------------------------------------
 for p in UI_UX_REVIEW.md docs/mockups docs/V6_PLAN.md docs/V6_1_PLAN.md .playwright-mcp; do

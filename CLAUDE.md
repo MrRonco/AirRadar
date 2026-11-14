@@ -264,7 +264,7 @@ Rules 31-38 came out of the v7.3.0 security review rather than out of a
 failure on the panel, which is the point of most of them: they are the
 failures nobody would have seen until the day they mattered. Rules 39 and 40
 came out of the owner's first-run report on an erased panel, and their
-reviews.
+reviews. Rule 42 came out of the RC5 first-install HIL run.
 
 31. **(v7.3) The core confirms every OTA image before `setup()` runs unless
    `verifyRollbackLater()` is overridden.** `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`
@@ -486,7 +486,77 @@ reviews.
    time. It is `AR_USER_AGENT`, the public project name, version and
    repository URL, which CARTO and Esri already receive. It carries nothing
    about the device, the network or the owner.
-
+42. **(v7.3) A raw lwIP call needs the TCPIP core lock, and the core makes one
+   without it.** RC5, first install: a wrong network, then the right one, and
+   `[net] reconnected (#1)` was followed by `assert failed: udp_remove ...
+   udp.c:1199 (Required to lock TCPIP core functionality!)` and
+   `RTC_SW_CPU_RST`. Decoded against the RC5 ELF, the backtrace runs from the
+   feeder's `tryLocalUrl` through HTTPClient into
+   `NetworkManager::hostByName()`, `dns_clear_cache()`, `dns_call_found()`
+   and `udp_remove()`. arduino-esp32 3.3.10 keeps the last IPv4/IPv6 state in
+   two statics inside `hostByName()` and, when it changes, clears lwIP's DNS
+   cache from whichever task is resolving, with no `LOCK_TCPIP_CORE()`
+   (`NetworkManager.cpp:80-86`). A lookup still in flight then has its UDP
+   pcb freed off the lwIP thread, and the prebuilt libraries have
+   `CONFIG_LWIP_TCPIP_CORE_LOCKING` and `CONFIG_LWIP_CHECK_THREAD_SAFETY` on.
+   Every disconnect clears `hasIP()`, so every rejoin arms it, and a hostname
+   that never answers over unicast DNS (`adsb.local`, the default feeder)
+   keeps a lookup in flight. v7.2.6 had it too; the 24 h soak never rejoined.
+   `build_opt.h` now carries `-Ddns_clear_cache=ar_dns_clear_cache_locked`.
+   The Network library is compiled from source with the sketch and reads
+   `build_opt.h` like it, so that one call lands in `net/dns_lock.cpp`, which
+   takes the lock unless the caller already holds it (`logic/core_lock`: the
+   lock is a plain mutex, and taking it twice hangs the task) and then calls
+   lwIP's. A linker `--wrap` would do the same, but the core's link step takes
+   no flags from the sketch, so the IDE could never carry it. The port's
+   behaviour (the holder query is true before the lwIP thread exists; the
+   lock is not recursive) was read from the shipped `liblwip.a`, not assumed.
+   **A `build_opt.h` change is invisible to an existing build folder.** It
+   reaches the compiler as `@build_opt.h`, which is never a dependency:
+   arduino-cli 1.5.1 rebuilt **0 of 335** library objects, and not even
+   `dns_lock.cpp`, when only `build_opt.h` changed, so a reused folder links
+   the old `hostByName()` while every compile-time check in `dns_lock.cpp`
+   passes (they see only that file, and only in a clean build). The IDE has
+   no clean at all. So every documented build is `--clean`, and the only
+   proof of what was linked is `tests/release/dns-clear-locked.sh` on the
+   ELF, which `release-build.sh` runs and `firmware/BUILD.md` chains before
+   every upload. Reading the disassembly, it requires the four port
+   functions, `ar_dns_clear_cache_bare()` and the wrapper to be
+   **straight-line** (their decode tiles their `nm -S` size, allowlisted
+   instructions only, no branch), so each has one path. On that path each
+   must make exactly its calls: the port's lock and query calls, then
+   `coreLockRun(ar_core_lock_ops, ...)` for the wrapper and
+   `dns_clear_cache()` for the helper.
+   It scans the whole image, not the listing, for any call or jump encoding,
+   and any stored address, that reaches the helper or `dns_clear_cache()`.
+   The straight-line rule exists because listing calls was not enough: the
+   round-2 re-check built a lock taken on alternate calls, and an unlocked
+   else-branch that objdump never printed (it lost sync after an alignment
+   pad). Both passed. The counters therefore live in `ar_dns_note_clear()`,
+   outside the glue, and `retw` is allowed only as the last instruction.
+   `tests/release/test_dns_clear_locked.sh` rebuilds the real sketch with
+   every source mutant in `tests/release/dns_clear_mutants.py` (both
+   reviews' and the builder's) plus a reproduced stale Network object.
+   Every one must fail, and the real build must pass. Run it after touching
+   any of this. The check does not read `coreLockRun()`, which has real
+   control flow: the host suite tests that, and `release-build.sh` runs
+   the host suite and refuses to release if it fails.
+   **What it cannot see statically:** an address computed at run time, or a
+   call into the middle of a function. Both need code written to defeat the
+   check, and review is the guard there.
+   `/metrics` counts the clears (`airradar_dns_cache_clears_total`) and
+   those that met a lookup in flight (`..._pending_total`). That second
+   count is an indicator for HIL item 28, not a bound: a counted lookup may
+   be past its DNS stage, and lookups outside the Network library, such as
+   SNTP, esp-mqtt or a prebuilt archive, are not counted.
+   Once weather has arrived with zero clears counted,
+   `airradar_dns_redirect_missing` and a serial `[dns] WARNING` flag a stale
+   build. That needs a hostname lookup, so it is silent with weather off.
+   If lwIP is ever built from source, the `-D` would rename lwIP's own
+   definition too.
+   **A raw lwIP call (anything that is not the `lwip_*` socket or `netconn_*`
+   API) from a task goes through `LOCK_TCPIP_CORE()`, and a core bump
+   re-reads `hostByName()`.**
 
 ## Threading contract
 

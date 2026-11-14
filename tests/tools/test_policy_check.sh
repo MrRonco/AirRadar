@@ -48,6 +48,7 @@ mkfixture() {
   } > "$d/firmware/AirRadar/src/config.h"
   echo "fixture" > "$d/README.md"
   mkdir -p "$d/firmware/AirRadar/src/net"; mkmaptiles "$d/firmware/AirRadar/src/net/maptiles.cpp"
+  mkcorelock "$d"
   mkdir -p "$d/firmware/tools"; echo "# fixture" > "$d/firmware/tools/fixture.py"
   git -C "$d" init -q
   git -C "$d" add -A
@@ -94,6 +95,20 @@ mkmaptiles() {  # path [variant]
     echo '  return MAPL_OK;'
     echo '}'
   } > "$1"
+}
+# Rule 42: build_opt.h's two redirects and the file that defines both targets.
+mkcorelock() {  # dir [variant]
+  local opt="$1/firmware/AirRadar/build_opt.h" src="$1/firmware/AirRadar/src/net/dns_lock.cpp"
+  {
+    echo '-DUPDATE_SIGN'
+    [ "${2:-}" = no-dns ] || echo '-Ddns_clear_cache=ar_dns_clear_cache_locked'
+    [ "${2:-}" = no-gai ] || echo '-Dlwip_getaddrinfo=ar_lwip_getaddrinfo_counted'
+  } > "$opt"
+  {
+    echo 'extern "C" void ar_dns_clear_cache_locked(void) { coreLockRun(ar_core_lock_ops, ar_dns_clear_cache_bare); }'
+    [ "${2:-}" = no-gai-def ] ||
+      echo 'extern "C" int ar_lwip_getaddrinfo_counted(const char* n, const char* s, const struct addrinfo* h, struct addrinfo** r) { return 0; }'
+  } > "$src"
 }
 commit_all() {  # dir, message
   git -C "$1" add -A
@@ -161,6 +176,22 @@ for SH in $BASHES; do
   [ $rc -ne 0 ] && grep -q "FAIL \[map-reject\] $MT is missing" "$T/out" &&
     ok "$tag map-reject fails when maptiles.cpp is missing" ||
     bad "$tag map-reject with no maptiles.cpp (rc $rc)"
+
+  # -- core-lock: rule 42's redirects stay in build_opt.h, with their targets --------
+  # Security review LOW-2: without this, a change that drops the build_opt.h
+  # line and dns_lock.cpp together is stopped only at release time.
+  for v in no-dns no-gai no-gai-def; do
+    F="$T/cl-$v-$RANDOM"; mkfixture "$F"; mkcorelock "$F" "$v"; commit_all "$F" "$v"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    [ $rc -ne 0 ] && [ "$(grep -c "FAIL \[core-lock\]" "$T/out")" -eq 1 ] &&
+      ok "$tag core-lock fails on $v" || bad "$tag core-lock on $v (rc $rc): $(grep FAIL "$T/out" | head -2)"
+  done
+  for gone in firmware/AirRadar/build_opt.h firmware/AirRadar/src/net/dns_lock.cpp; do
+    F="$T/cl-gone-$RANDOM"; mkfixture "$F"; git -C "$F" rm -q "$gone"; commit_all "$F" "no $gone"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    [ $rc -ne 0 ] && grep -q "FAIL \[core-lock\] $gone is missing" "$T/out" &&
+      ok "$tag core-lock fails when $(basename "$gone") is missing" || bad "$tag core-lock with no $gone (rc $rc)"
+  done
 
   # -- fatfs-owner: the map cache is the only thing that touches FATFS ---------------
   # Rule 22, v7.3.0 option B: every FATFS write is a whole-screen shake, so the
@@ -348,6 +379,18 @@ feeder lives at $PRIV_IP"
   [ $rc -ne 0 ] && ok "$tag --commits --require-private fails on an empty list" ||
     bad "$tag --commits --require-private on an empty list passed"
 done
+
+# Review N6: -h printed a fixed line range and cut the header mid-paragraph.
+# It must print the whole leading comment block: its last line is the one
+# just before the first line of code.
+helptest() {  # script path, label
+  local want got
+  want=$(awk 'NR>=5 && /^#/{l=$0} NR>=5 && !/^#/{print l; exit}' "$1" | sed 's/^# \{0,1\}//')
+  got=$(bash "$1" -h 2>&1 | tail -1 | sed 's/^# \{0,1\}//')
+  [ -n "$want" ] && [ "$got" = "$want" ] && ok "$2 -h prints its whole header" ||
+    bad "$2 -h stops at '$got', the header ends at '$want'"
+}
+helptest "$ROOT/tools/policy-check.sh" policy-check.sh
 
 [ $fails -eq 0 ] && echo "policy-check tests: all passed" || echo "policy-check tests: $fails failed"
 exit $((fails > 0))

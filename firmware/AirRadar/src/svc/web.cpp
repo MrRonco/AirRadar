@@ -34,6 +34,7 @@
 #include "../net/enrich.h"
 #include "../net/maptiles.h"
 #include "../net/fscache.h"
+#include "../net/dns_lock.h"
 #include "../ui/theme.h"
 #include "../ui/ui.h"
 #include "../hal/hal_display.h"
@@ -1472,6 +1473,16 @@ static void handleMetrics() {
   s += F("# TYPE airradar_wifi_reconnects counter\n");
   snprintf(l, sizeof(l), "airradar_wifi_reconnects %lu\n",
            (unsigned long)g_wifiReconnects); s += l;
+  // Rule 42 / HIL item 28: clears of the DNS cache by the core's hostByName(),
+  // all under the TCPIP core lock, and those that met a lookup in flight.
+  s += F("# TYPE airradar_dns_cache_clears_total counter\n");
+  snprintf(l, sizeof(l), "airradar_dns_cache_clears_total %lu\n",
+           (unsigned long)dnsCacheClears()); s += l;
+  s += F("# TYPE airradar_dns_cache_clears_pending_total counter\n");
+  snprintf(l, sizeof(l), "airradar_dns_cache_clears_pending_total %lu\n",
+           (unsigned long)dnsCacheClearsPending()); s += l;
+  s += F("# TYPE airradar_dns_redirect_missing gauge\n");
+  snprintf(l, sizeof(l), "airradar_dns_redirect_missing %d\n", dnsRedirectMissing() ? 1 : 0); s += l;
   s += F("# TYPE airradar_wifi_rssi gauge\n");
   snprintf(l, sizeof(l), "airradar_wifi_rssi %d\n", g_wifiUp ? (int)WiFi.RSSI() : 0); s += l;
   s += F("# TYPE airradar_heap_free gauge\n");
