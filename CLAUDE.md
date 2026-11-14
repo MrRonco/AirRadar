@@ -612,7 +612,9 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      flat, never the backoff's 60/120 (round 2's docs said otherwise, and
      its test held the station associated through its own reconnect, which
      the device cannot do -- model what the call does, not what is
-     convenient). The link coming up ends an association too. Round 1 held
+     convenient). The logic ends the association at the reassociate
+     itself rather than waiting for a pass to see the drop, which a long
+     stall can hide. The link coming up ends an association too. Round 1 held
      there with no ceiling, which is the same "offline for good" in
      another shape. Never
      while the Wi-Fi screen owns the station (`wifiFlowOwnsStation()`: a scan
