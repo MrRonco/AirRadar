@@ -607,8 +607,14 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      lease) is the core's to finish -- but only for
      `AR_WIFI_REJOIN_ASSOC_CEIL_MS` (180 s) of unbroken association; after
      that `WRJ_RECONNECT` drops it with `WiFi.reconnect()` (`via
-     reassociate`), paced by the backoff. Round 1 held there with no
-     ceiling, which is the same "offline for good" in another shape. Never
+     reassociate`). That drop ends the association, so the next one starts
+     its own ceiling: one reassociate **180 s after each association**,
+     flat, never the backoff's 60/120 (round 2's docs said otherwise, and
+     its test held the station associated through its own reconnect, which
+     the device cannot do -- model what the call does, not what is
+     convenient). The link coming up ends an association too. Round 1 held
+     there with no ceiling, which is the same "offline for good" in
+     another shape. Never
      while the Wi-Fi screen owns the station (`wifiFlowOwnsStation()`: a scan
      or connect in flight, its list up, or its own editor up), and that
      screen is also the first run's Wi-Fi step. A hold restarts the wait at
