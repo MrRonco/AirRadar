@@ -5,7 +5,7 @@
 // RC6 bug: after a router restart the panel stayed offline until the network
 // was re-selected by hand. The core reconnects on its own only for the
 // reasons `_is_staReconnectableReason()` lists (arduino-esp32 3.3.10
-// STA.cpp:66-92, used at :162); one disconnect for any other reason -- an
+// STA.cpp:66-92, used at :164); one disconnect for any other reason -- an
 // AUTH_FAIL from a router whose authenticator is not up yet is the likely
 // one -- ends its reconnection for good. The app had no rejoin of its own,
 // and a boot whose 15 s connect failed said "offline until provisioned" and

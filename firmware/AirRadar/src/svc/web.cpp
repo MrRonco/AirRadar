@@ -35,6 +35,7 @@
 #include "../net/maptiles.h"
 #include "../net/fscache.h"
 #include "../net/dns_lock.h"
+#include "../net/wifi_link.h"
 #include "../ui/theme.h"
 #include "../ui/ui.h"
 #include "../hal/hal_display.h"
@@ -1473,6 +1474,18 @@ static void handleMetrics() {
   s += F("# TYPE airradar_wifi_reconnects counter\n");
   snprintf(l, sizeof(l), "airradar_wifi_reconnects %lu\n",
            (unsigned long)g_wifiReconnects); s += l;
+  // Rule 43 / HIL item 30: every station disconnect, the last one's reason
+  // (the core's wifi_err_reason_t, 0 = none since boot) and the app's own
+  // rejoin attempts.
+  s += F("# TYPE airradar_wifi_disconnects_total counter\n");
+  snprintf(l, sizeof(l), "airradar_wifi_disconnects_total %lu\n",
+           (unsigned long)wifiDisconnects()); s += l;
+  s += F("# TYPE airradar_wifi_last_disconnect_reason gauge\n");
+  snprintf(l, sizeof(l), "airradar_wifi_last_disconnect_reason %u\n",
+           (unsigned)wifiLastDisconnectReason()); s += l;
+  s += F("# TYPE airradar_wifi_rejoin_attempts_total counter\n");
+  snprintf(l, sizeof(l), "airradar_wifi_rejoin_attempts_total %lu\n",
+           (unsigned long)wifiRejoinAttempts()); s += l;
   // Rule 42 / HIL item 28: clears of the DNS cache by the core's hostByName(),
   // all under the TCPIP core lock, and those that met a lookup in flight.
   s += F("# TYPE airradar_dns_cache_clears_total counter\n");

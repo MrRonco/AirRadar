@@ -93,4 +93,6 @@ bool wifiFlowStaUp(const WifiFlow* f, bool staConnected, const char* staSsid,
          !strcmp(staSsid, pickedSsid);
 }
 
-bool wifiFlowOwnsStation(const WifiFlow*, bool, bool) { return false; }   // RED stub
+bool wifiFlowOwnsStation(const WifiFlow* f, bool listShown, bool editorShown) {
+  return f->phase != WFP_IDLE || listShown || editorShown;
+}

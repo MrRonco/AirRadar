@@ -23,6 +23,7 @@
 #include "src/net/maptiles.h"
 #include "src/net/logos.h"
 #include "src/net/dns_lock.h"
+#include "src/net/wifi_link.h"
 #include "src/hal/hal_display.h"
 #include "src/ui/theme.h"
 #include "src/ui/ui.h"
@@ -36,34 +37,36 @@ static uint32_t s_lastNightChk = 0;
 static uint32_t s_wakeUntilMs  = 0;   // quiet-hours reprieve; 0 = none pending
 static char     s_nightAlertHex[8] = "";   // emergency already woken for
 
-static void applyStaticIpIfSet() {
-  if (!g_set.netStatic) return;
-  IPAddress ip, gw, mk, dn;
-  if (!ip.fromString(g_set.netIp) || !gw.fromString(g_set.netGw) ||
-      !mk.fromString(g_set.netMask)) {
-    Serial.println("[net] static config invalid - falling back to DHCP");
-    return;
-  }
-  if (!g_set.netDns.length() || !dn.fromString(g_set.netDns)) dn = gw;
-  WiFi.config(ip, gw, mk, dn);
+static bool     s_netServicesUp = false;   // the services that need a link, once
+
+// Everything that needs a link, started once per boot: at boot when the
+// stored network answered, otherwise at the first link after it (rule 43).
+// A boot without Wi-Fi used to skip these for good -- no web console, no
+// MQTT, no NTP -- even once the station came up by itself. Each call is safe
+// to repeat: the Wi-Fi screen's commit runs the same set.
+static void netServicesStart() {
+  s_netServicesUp = true;
+  configTzTime(g_set.tz.c_str(), "pool.ntp.org", "time.nist.gov");
+  webBegin();
+  mqttBegin();
+  mapRequestRefresh();
+  enrichKickWeather();
+  feederKick();
 }
 
 static void connectWiFiBlocking() {
   if (!g_set.wifiSsid.length()) return;      // provisioning flow handles it
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  applyStaticIpIfSet();
-  WiFi.begin(g_set.wifiSsid.c_str(), g_set.wifiPass.c_str());
+  wifiBeginStored();
   uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) delay(200);
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < AR_WIFI_BOOT_CONNECT_MS) delay(200);
   WiFi.setSleep(false);                       // rule #2: no modem-sleep wiggle
   if (WiFi.status() == WL_CONNECTED) {
     g_wifiUp = true;
     Serial.printf("[net] up %s (%s)\n", WiFi.localIP().toString().c_str(),
                   g_set.netStatic ? "static" : "DHCP");
-    configTzTime(g_set.tz.c_str(), "pool.ntp.org", "time.nist.gov");
   } else {
-    Serial.println("[net] stored WiFi failed - offline until provisioned");
+    // Not "until provisioned" any more: loop() rejoins on a backoff (rule 43).
+    Serial.println("[net] stored WiFi failed - rejoining in the background");
   }
 }
 
@@ -94,20 +97,16 @@ void setup() {
   uiFirstRunBegin();
   lv_timer_handler();                         // first paint before net blocking
 
+  wifiLinkHook();                             // rule 43: every disconnect, with its reason
   connectWiFiBlocking();
+  wifiLinkArm(millis(), g_wifiUp);            // a failed boot connect starts the rejoin's clock
 
   feederUpdateSrcName();
   // Mounts the FATFS map cache (net/fscache). During the first run it opens
   // nothing on flash, and mapLoop() fetches nothing, until "[firstrun] done".
   mapBegin(!uiFirstRunActive());
   enrichRouteCacheBegin();                    // route cache: PSRAM, RAM only (rule 22)
-  if (g_wifiUp) {
-    webBegin();
-    mqttBegin();
-    mapRequestRefresh();
-    enrichKickWeather();
-    feederKick();
-  }
+  if (g_wifiUp) netServicesStart();
 
   s_lastUiTick = s_lastPosTick = millis();
   Serial.println("[boot] ready");
@@ -150,7 +149,12 @@ void loop() {
                     (unsigned long)g_wifiReconnects);
     }
     g_wifiUp = up;
+    if (up && !s_netServicesUp) netServicesStart();
   }
+  // Rule 43: the core gives up for good after some disconnect reasons. Print
+  // each one, and rejoin the stored network on a backoff -- never while the
+  // Wi-Fi screen holds the station.
+  wifiLinkLoop(now, wifiScreenOwnsStation());
   // Rule 42: a weather reading needs a hostname lookup, and every boot's first
   // one clears the DNS cache. None counted by then means a stale build.
   dnsRedirectWatch(g_wx.valid);

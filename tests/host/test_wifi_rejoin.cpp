@@ -13,9 +13,9 @@ namespace {
 // the rejoin depends on them. Times in ms.
 //  - A disconnect for a reason `_is_staReconnectableReason()` lists
 //    (STA.cpp:66-92: NO_AP_FOUND, BEACON_TIMEOUT, ...) starts the next
-//    attempt at once, while auto-reconnect is on (STA.cpp:162).
+//    attempt at once, while auto-reconnect is on (STA.cpp:164).
 //  - AUTH_FAIL (202) is not on that list. After the very first disconnect
-//    since boot (`first_connect`, STA.cpp:158, retried once for any reason),
+//    since boot (`first_connect`, STA.cpp:160-162, retried once for any reason),
 //    it ends the core's reconnection for good: the station sits idle.
 //  - An AP mid-boot beacons before its authenticator answers (`authAt` after
 //    `upAt`): an attempt in that window fails AUTH_FAIL. This is the brief's
