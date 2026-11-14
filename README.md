@@ -276,7 +276,7 @@ New in v7.3.0, `/metrics` also says **why** something is missing:
 | `airradar_dns_redirect_missing` | `1` once weather has arrived with no DNS cache clear ever counted: the firmware was built from a stale build folder and can reboot on a Wi-Fi rejoin. Rebuild it as `firmware/BUILD.md` says. Stays `0` with weather off |
 | `airradar_wifi_disconnects_total` | Wi-Fi station disconnects since boot, each also printed on the serial console as `[net] disconnected (reason N NAME)`. Every failed reconnect attempt counts, so an outage of a few minutes adds several |
 | `airradar_wifi_last_disconnect_reason` | The last disconnect's reason code, as ESP-IDF numbers them (`wifi_err_reason_t`: 200 `BEACON_TIMEOUT`, 201 `NO_AP_FOUND`, 202 `AUTH_FAIL`, ...); `0` means none since boot |
-| `airradar_wifi_rejoin_attempts_total` | Times the panel itself rejoined the stored network because the Wi-Fi core had not reconnected (30 s after the drop, then at most every 3 min). Rising while the panel stays offline means the network is not answering, not that the panel has given up |
+| `airradar_wifi_rejoin_attempts_total` | Times the panel itself rejoined the stored network because the Wi-Fi core had not reconnected (30 s after the drop, then at most every 3 min; an association that has had no address for 3 min is dropped and retried too). Rising while the panel stays offline means the network is not answering, not that the panel has given up |
 | `airradar_tracks_evicted` | Stale tracks displaced by a nearer new aircraft when the 40-track table is full |
 | `airradar_tracks_dropped` | New aircraft that found no slot at all. Should stay 0 |
 

@@ -582,30 +582,47 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      names. `/metrics` has `airradar_wifi_disconnects_total`,
      `..._last_disconnect_reason` and `..._rejoin_attempts_total`. HIL 30
      records every reason, which is what will confirm or replace the cause.
-   - **Rejoin on a backoff.** `logic/wifi_rejoin` decides; loop() executes
-     `wifiBeginStored()` (auto-reconnect on, `applyStaticIpIfSet()`, then
-     `WiFi.begin()` with `g_set`'s network, the same sequence as boot). The
+   - **Rejoin on a backoff, without a config write.** `logic/wifi_rejoin`
+     decides; `net/wifi_link.cpp` executes. `WiFi.begin()` always calls
+     `esp_wifi_set_config()`, which with `WiFi.persistent` on (the core's
+     default) may be an NVS write -- a whole-screen shake (rule 22) per
+     attempt -- so when the core's config already holds the stored network
+     (`wifiCoreConfigMatches()`, true after the boot's `begin()`, the Wi-Fi
+     screen's resume or a commit) the rejoin is `WiFi.reconnect()`:
+     `esp_wifi_connect()` alone (`STA.cpp:572-577`), no config write, no
+     static-IP rewrite, nothing erased. `begin()` is only the fallback for a
+     core holding something else, and re-applies the static IP the **boot**
+     applied, never a `g_set.net*` edit still waiting for its reboot. Each
+     attempt's line says which path ran (`via connect`, `via begin`). The
      first attempt is `AR_WIFI_REJOIN_FIRST_MS` (30 s) after the drop or the
      failed boot connect, then 60, 120, and `AR_WIFI_REJOIN_CAP_MS` (180 s)
      for good, forgotten on connect. It is time-based on purpose, not "the
      core has gone quiet": waiting for the core to stop retrying would make
      the fix depend on a cause nobody has measured.
    - **It stays out of the station's other owners' way.** Never with no
-     stored SSID. Never while associated: `STAClass::connect(ssid, ...)` on
-     an associated station first calls `disconnect(true, ...)`, which erases
-     the core's config (an NVS write, rule 22) before writing it again. Never
+     stored SSID. Never `begin()` while associated: `STAClass::connect(ssid,
+     ...)` on an associated station first calls `disconnect(true, ...)`,
+     which erases the core's config (an NVS write, rule 22) before writing
+     it again. An association with no address (DHCP not up yet, a lost
+     lease) is the core's to finish -- but only for
+     `AR_WIFI_REJOIN_ASSOC_CEIL_MS` (180 s) of unbroken association; after
+     that `WRJ_RECONNECT` drops it with `WiFi.reconnect()` (`via
+     reassociate`), paced by the backoff. Round 1 held there with no
+     ceiling, which is the same "offline for good" in another shape. Never
      while the Wi-Fi screen owns the station (`wifiFlowOwnsStation()`: a scan
      or connect in flight, its list up, or its own editor up), and that
      screen is also the first run's Wi-Fi step. A hold restarts the wait at
      30 s, so the screen's own resume of the stored network is never
      overtaken. The web console needs no guard: `handleWifi`, `/net` and
      `/forget` store and reboot inside the same loop pass.
-   - **Services start at the first link, not only at boot**
-     (`netServicesStart()`, once per boot; the Wi-Fi screen's commit runs the
-     same calls, and each is safe to repeat).
-   Nothing in the rejoin writes `g_set` or NVS. `WiFi.begin()` hands the
-   config to `esp_wifi_set_config()`, as every core reconnect already does
-   (item 27's open question). Rule 2 is unchanged: the loop's transition
+   - **Services start at the first link, not only at boot.**
+     `svc/net_services` is the one list (NTP, web and mDNS, MQTT, the map,
+     weather and feeder kicks) and the one flag: setup(), loop()'s first
+     link and the Wi-Fi screen's commit all call it, so nothing runs twice.
+   Nothing in the rejoin writes `g_set` or NVS. `WiFi.persistent(false)`
+   would remove the core's own NVS writes too (item 27's open question),
+   but it changes every connect path, not just this one, and stays a v7.4
+   item. Rule 2 is unchanged: the loop's transition
    into CONNECTED re-applies `setSleep(false)` whoever reconnected.
    **A station that has dropped is the app's to bring back; never trust the
    core to keep trying.**
