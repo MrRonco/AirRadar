@@ -72,3 +72,11 @@ uint16_t wifiFlowLeave(WifiFlow* f, bool staConnected, bool haveStored);
 // Otherwise it is the link itself.
 bool wifiFlowStaUp(const WifiFlow* f, bool staConnected, const char* staSsid,
                    const char* pickedSsid);
+
+// Rule 43: the flow owns the station, and the app's own rejoin
+// (logic/wifi_rejoin) holds off, while a scan or a connect is in flight --
+// whatever is on screen, since leaving mid-scan defers the resume to the
+// scan's end -- or while its list (`listShown`) or its own password or
+// network-name editor (`editorShown`) is up: the list may have stopped the
+// station to scan, and the editor is part of a connect the user is choosing.
+bool wifiFlowOwnsStation(const WifiFlow* f, bool listShown, bool editorShown);

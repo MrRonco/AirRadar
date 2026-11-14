@@ -90,6 +90,9 @@ const char* settingsFeederHint();                  // null unless one was remove
 // The Wi-Fi screen's first-run chrome, change-cached: no close button (there
 // is no step before Wi-Fi), and NEXT once a network is stored.
 void wifiScreenFirstRun(bool inFirstRun, bool canContinue);
+// Rule 43: the Wi-Fi screen holds the station (logic/wifi_flow:
+// wifiFlowOwnsStation); loop()'s rejoin waits while it does.
+bool wifiScreenOwnsStation();
 
 // ---- first run (ui_firstrun.cpp; every decision is logic/first_run) ----
 // Wi-Fi -> location -> optional Web & API password -> optional feeder URL ->

@@ -12,6 +12,7 @@
 #include "../net/maptiles.h"
 #include "../svc/web.h"
 #include "../svc/mqtt.h"
+#include "../svc/net_services.h"
 #include "../logic/validate.h"
 #include "../logic/wifi_flow.h"
 #include "../hal/hal_display.h"
@@ -25,6 +26,10 @@ static lv_obj_t* s_wifiMsg  = nullptr;     // "Scanning..." / "Connecting..."
 static lv_obj_t* s_wifiClose = nullptr;    // hidden during the first run
 static lv_obj_t* s_wifiNext  = nullptr;    // first run only, once a network is stored
 static bool      s_wifiFrClose = false, s_wifiFrNext = false;   // change cache
+// Its password or network-name editor is the one on SCR_TEXTEDIT. Read only
+// while that screen is up, so a stale true can hold the rejoin no longer than
+// some other editor stays open (rule 43).
+static bool      s_wifiEditing = false;
 
 // Hint copy is ASCII only (font_body18), one line in EDIT_HINT_W.
 static const char* const SET_HINT_WIFIPASS =
@@ -99,6 +104,7 @@ void openWifi(lv_event_t*) { wifiScreenOpen(); }
 // otherwise stay stopped until a reboot, and a connect still in flight is
 // abandoned for the stored network (logic/wifi_flow, review S-M1).
 static void wifiLeave() {
+  s_wifiEditing = false;
   wifiRun(wifiFlowLeave(&s_wf, staUp(), g_set.wifiSsid.length() > 0), 0);
 }
 
@@ -109,6 +115,7 @@ static void wifiPassSaved(const char* pass) {
     return;
   }
   s_pendPass = pass;
+  s_wifiEditing = false;
   uiShow(SCR_WIFI);
   wifiRun(wifiFlowConnect(&s_wf, millis()), 0);
 }
@@ -117,6 +124,7 @@ static void wifiPassSaved(const char* pass) {
 // back, to the list: v7.2.6 sent both to settings, so the keyboard's
 // lower-left key skipped Wi-Fi setup altogether.
 static void wifiPassCancel() {
+  s_wifiEditing = false;
   if (uiFirstRunActive()) { uiShow(SCR_WIFI); return; }
   wifiLeave();
   uiShow(SCR_SETTINGS);
@@ -125,6 +133,7 @@ static void wifiPassOpen() {
   TextEditFlow flow = {};
   flow.onCancel = wifiPassCancel;
   flow.hint = SET_HINT_WIFIPASS;
+  s_wifiEditing = true;
   texteditOpenFlow("PASSWORD", "", true, wifiPassSaved, flow);
 }
 static void wifiNetClicked(lv_event_t* e) {
@@ -142,6 +151,7 @@ static void wifiOtherOpen() {
   TextEditFlow flow = {};
   flow.onCancel = wifiPassCancel;            // the same way back as the password
   flow.hint = "For a network that does not broadcast its name. Case matters.";
+  s_wifiEditing = true;
   texteditOpenFlow("NETWORK NAME (SSID)", "", false, wifiOtherSaved, flow);
 }
 static void wifiOtherSaved(const char* v) {
@@ -285,17 +295,13 @@ void wifiScreenBuild() {
 // The picked network answered: keep it, and bring up everything that needs it.
 static void wifiCommit() {
   WiFi.setSleep(false);                     // rule #2
+  s_wifiEditing = false;
   g_set.wifiSsid = s_pendSsid;
   g_set.wifiPass = s_pendPass;
   g_prefs.putString("ssid", g_set.wifiSsid);
   g_prefs.putString("pass", g_set.wifiPass);
   g_wifiUp = true;
-  configTzTime(g_set.tz.c_str(), "pool.ntp.org", "time.nist.gov");
-  webBegin();
-  mqttBegin();
-  feederKick();
-  mapRequestRefresh();
-  enrichKickWeather();
+  netServicesStart();                       // the one list, and its flag (rule 43)
   refreshNetworkRows();
   toast("Connected");
   // From the Wi-Fi step only: a connect can finish after NEXT (review C-M1).
@@ -310,4 +316,13 @@ void wifiPoll(uint32_t nowMs) {
     const bool up = wifiFlowStaUp(&s_wf, staUp(), WiFi.SSID().c_str(), s_pendSsid.c_str());
     wifiRun(wifiFlowPoll(&s_wf, nowMs, n, up), n);
   }
+}
+
+// Rule 43: the app's rejoin (net/wifi_link) holds off while this screen owns
+// the station -- a scan or connect in flight, the list up (it may have
+// stopped the station to scan), or its own editor up. Decided in
+// logic/wifi_flow; the first run's Wi-Fi step is this same screen.
+bool wifiScreenOwnsStation() {
+  return wifiFlowOwnsStation(&s_wf, g_screen == SCR_WIFI,
+                             g_screen == SCR_TEXTEDIT && s_wifiEditing);
 }

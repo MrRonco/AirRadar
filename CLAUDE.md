@@ -557,6 +557,83 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    **A raw lwIP call (anything that is not the `lwip_*` socket or `netconn_*`
    API) from a task goes through `LOCK_TCPIP_CORE()`, and a core bump
    re-reads `hostByName()`.**
+43. **(v7.3) The core stops reconnecting after some disconnects, so the app
+   rejoins on its own.** RC6, HIL 28 (B): the owner restarted the router
+   several times; after one drop (`[dns] cache cleared ... (#4)` at 21:14:39,
+   seven seconds after `[net] reconnected (#3)`) the console went silent and
+   the panel stayed offline for 4.5 min with the router long back, the clock
+   ticking and every screen working, until the stored network was re-selected
+   by hand. Everything network-side waits on `g_wifiUp`, so nothing said so.
+   arduino-esp32 3.3.10 reconnects only for the reasons
+   `_is_staReconnectableReason()` lists (`STA.cpp:66-92`, applied at
+   `:164`); after the first disconnect since boot, any other reason ends
+   reconnection for good. `AUTH_FAIL` (202) is not on the list, and a router
+   mid-boot can beacon before its authenticator answers. That cause is
+   **probable, not measured**: the release build printed no reason. The app
+   had no rejoin of its own, and a boot whose 15 s connect failed printed
+   "offline until provisioned" and meant it -- the power-cut case, where the
+   router comes up after the panel. A boot without Wi-Fi also never started
+   the web console, MQTT or NTP, even once the station came up by itself.
+   Now:
+   - **Instrument first (rule 21).** `net/wifi_link.cpp` hooks
+     `STA_DISCONNECTED`. The callback runs in the Network event task, so it
+     only stores the reason into a small ring and atomics; loop() prints
+     `[net] disconnected (reason N NAME)` per event, with the core's own
+     names. `/metrics` has `airradar_wifi_disconnects_total`,
+     `..._last_disconnect_reason` and `..._rejoin_attempts_total`. HIL 30
+     records every reason, which is what will confirm or replace the cause.
+   - **Rejoin on a backoff, without a config write.** `logic/wifi_rejoin`
+     decides; `net/wifi_link.cpp` executes. `WiFi.begin()` always calls
+     `esp_wifi_set_config()`, which with `WiFi.persistent` on (the core's
+     default) may be an NVS write -- a whole-screen shake (rule 22) per
+     attempt -- so when the core's config already holds the stored network
+     (`wifiCoreConfigMatches()`, true after the boot's `begin()`, the Wi-Fi
+     screen's resume or a commit) the rejoin is `WiFi.reconnect()`:
+     `esp_wifi_connect()` alone (`STA.cpp:572-577`), no config write, no
+     static-IP rewrite, nothing erased. `begin()` is only the fallback for a
+     core holding something else, and re-applies the static IP the **boot**
+     applied, never a `g_set.net*` edit still waiting for its reboot. Each
+     attempt's line says which path ran (`via connect`, `via begin`). The
+     first attempt is `AR_WIFI_REJOIN_FIRST_MS` (30 s) after the drop or the
+     failed boot connect, then 60, 120, and `AR_WIFI_REJOIN_CAP_MS` (180 s)
+     for good, forgotten on connect. It is time-based on purpose, not "the
+     core has gone quiet": waiting for the core to stop retrying would make
+     the fix depend on a cause nobody has measured.
+   - **It stays out of the station's other owners' way.** Never with no
+     stored SSID. Never `begin()` while associated: `STAClass::connect(ssid,
+     ...)` on an associated station first calls `disconnect(true, ...)`,
+     which erases the core's config (an NVS write, rule 22) before writing
+     it again. An association with no address (DHCP not up yet, a lost
+     lease) is the core's to finish -- but only for
+     `AR_WIFI_REJOIN_ASSOC_CEIL_MS` (180 s) of unbroken association; after
+     that `WRJ_RECONNECT` drops it with `WiFi.reconnect()` (`via
+     reassociate`). That drop ends the association, so the next one starts
+     its own ceiling: one reassociate **180 s after each association**,
+     flat, never the backoff's 60/120 (round 2's docs said otherwise, and
+     its test held the station associated through its own reconnect, which
+     the device cannot do -- model what the call does, not what is
+     convenient). The logic ends the association at the reassociate
+     itself rather than waiting for a pass to see the drop, which a long
+     stall can hide. The link coming up ends an association too. Round 1 held
+     there with no ceiling, which is the same "offline for good" in
+     another shape. Never
+     while the Wi-Fi screen owns the station (`wifiFlowOwnsStation()`: a scan
+     or connect in flight, its list up, or its own editor up), and that
+     screen is also the first run's Wi-Fi step. A hold restarts the wait at
+     30 s, so the screen's own resume of the stored network is never
+     overtaken. The web console needs no guard: `handleWifi`, `/net` and
+     `/forget` store and reboot inside the same loop pass.
+   - **Services start at the first link, not only at boot.**
+     `svc/net_services` is the one list (NTP, web and mDNS, MQTT, the map,
+     weather and feeder kicks) and the one flag: setup(), loop()'s first
+     link and the Wi-Fi screen's commit all call it, so nothing runs twice.
+   Nothing in the rejoin writes `g_set` or NVS. `WiFi.persistent(false)`
+   would remove the core's own NVS writes too (item 27's open question),
+   but it changes every connect path, not just this one, and stays a v7.4
+   item. Rule 2 is unchanged: the loop's transition
+   into CONNECTED re-applies `setSleep(false)` whoever reconnected.
+   **A station that has dropped is the app's to bring back; never trust the
+   core to keep trying.**
 
 ## Threading contract
 

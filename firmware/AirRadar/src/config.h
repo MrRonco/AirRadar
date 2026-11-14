@@ -534,6 +534,29 @@
 #define AR_WIFI_SCAN_RETRY_MS         500
 #define AR_WIFI_SCAN_TRIES              6
 
+// The app's own rejoin (rule 43, logic/wifi_rejoin). The core reconnects by
+// itself only for "reconnectable" reasons (STA.cpp:66-92); after any other
+// one -- an AUTH_FAIL from a router still booting -- nobody tries again. The
+// first app attempt is FIRST after the drop, which leaves the core several of
+// its own immediate retries (a NO_AP_FOUND scan is ~3 s); each later wait
+// doubles to CAP. The cap bounds the recovery after the AP is back to about
+// CAP plus a connect (HIL 30 passes at CAP + 60 s), and costs at most 20
+// attempts an hour: a scan and an association each, no task and no TLS.
+// HIL 30 and test_wifi_rejoin.cpp state 30 / 60 / 120 / 180 s literally.
+#define AR_WIFI_REJOIN_FIRST_MS     30000
+#define AR_WIFI_REJOIN_CAP_MS      180000
+// Round 2 (both reviews' MEDIUM-1): associated with no address for this
+// long (a DHCP server that was not up when the station associated, or a
+// lost lease) ends the associated hold with WiFi.reconnect(), which drops
+// the association and writes no config; the backoff paces any repeat.
+#define AR_WIFI_REJOIN_ASSOC_CEIL_MS AR_WIFI_REJOIN_CAP_MS
+// The boot's blocking connect (connectWiFiBlocking), unchanged since v6.
+#define AR_WIFI_BOOT_CONNECT_MS     15000
+// Disconnect reasons queued by the Network event task for loop() to print;
+// more between two loop passes (the boot's blocking connect) are counted as
+// lost, never overwritten in place.
+#define AR_WIFI_DISC_LOG_SLOTS          8
+
 // --- first run and Wi-Fi provisioning: layout (review C-L5) ---
 // Every overlay screen's close button: 52 px square (9.9 mm), its right edge
 // 24 px in from the screen's, 22 px down.
