@@ -10,10 +10,10 @@
 void wifiLinkHook();
 // The static-IP settings, when set, ahead of a begin() (v6's applyStaticIpIfSet).
 void applyStaticIpIfSet();
-// WiFi.begin() with the stored network: the boot's connect and every rejoin.
-// Auto-reconnect on, static IP re-applied. Writes nothing of the app's (no
-// g_set, no NVS); the core hands the config to esp_wifi_set_config(), as its
-// own reconnect does on every retry.
+// WiFi.begin() with the stored network: the boot's connect. Auto-reconnect
+// on, static IP applied (and snapshotted for any later begin() fallback).
+// Writes nothing of the app's. A rejoin uses WiFi.reconnect() instead when
+// the core already holds the stored network (rule 43, round 2).
 void wifiBeginStored();
 // setup(), after the boot's blocking connect: starts the rejoin's clock.
 void wifiLinkArm(uint32_t nowMs, bool linkUp);

@@ -12,6 +12,7 @@
 // a network name.
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <atomic>
 #include "../config.h"
 #include "../core/state.h"
@@ -28,6 +29,15 @@ static uint8_t               s_discRing[AR_WIFI_DISC_LOG_SLOTS];
 static uint32_t              s_discTail = 0;     // loop's read position
 static WifiRejoin            s_rj;
 static bool                  s_armed = false;
+
+// The static-IP config the boot applied (code review LOW-1, round 2). A
+// static-IP edit on the panel writes g_set.net* and asks for a reboot; a
+// rejoin must not apply it live, so the begin() fallback re-applies this
+// snapshot and never g_set. The connect paths re-apply nothing: the netif
+// keeps its static config across a disconnect.
+struct StaticSnap { bool on; IPAddress ip, gw, mk, dn; };
+static StaticSnap            s_bootStatic = {false, {}, {}, {}, {}};
+static bool                  s_bootStaticTaken = false;
 
 // Network event task. Store only.
 static void onStaDisconnected(arduino_event_t* ev) {
@@ -53,13 +63,56 @@ void applyStaticIpIfSet() {
   }
   if (!g_set.netDns.length() || !dn.fromString(g_set.netDns)) dn = gw;
   WiFi.config(ip, gw, mk, dn);
+  if (!s_bootStaticTaken) s_bootStatic = {true, ip, gw, mk, dn};
 }
 
 void wifiBeginStored() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   applyStaticIpIfSet();
+  s_bootStaticTaken = true;            // the first call is the boot's
   WiFi.begin(g_set.wifiSsid.c_str(), g_set.wifiPass.c_str());
+}
+
+// The begin() fallback of a rejoin: the boot's static config, not g_set's.
+static void beginStoredWithBootStatic() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  if (s_bootStatic.on)
+    WiFi.config(s_bootStatic.ip, s_bootStatic.gw, s_bootStatic.mk, s_bootStatic.dn);
+  WiFi.begin(g_set.wifiSsid.c_str(), g_set.wifiPass.c_str());
+}
+
+// Security MEDIUM-2 (round 2). WiFi.begin() always calls
+// esp_wifi_set_config(), and with WiFi.persistent on (the core's default)
+// that may be an NVS write: a whole-screen shake (rule 22) on every attempt
+// of an outage. When the core already holds the stored network -- it does
+// after the boot's begin(), the Wi-Fi screen's RESUME or a commit -- the
+// rejoin needs only esp_wifi_connect(): WiFi.reconnect() (STA.cpp:572-577)
+// writes no config, re-applies no static IP and erases nothing. begin()
+// stays as the fallback for a core holding something else, where a config
+// write is the point. The SSID and passphrase are compared, never printed.
+static const char* rejoinUnassociated() {
+  WiFi.setAutoReconnect(true);          // a flag in STAClass, no driver call
+  wifi_config_t cur;
+  const bool have = esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK &&
+                    wifiCoreConfigMatches(cur.sta.ssid, cur.sta.password,
+                                          g_set.wifiSsid.c_str(), g_set.wifiPass.c_str());
+  memset(&cur, 0, sizeof(cur));         // the passphrase does not linger on the stack
+  if (have) return WiFi.reconnect() ? "connect" : "connect (refused)";
+  // Security LOW-1: associated since the decision? begin() would erase the
+  // config first (STA.cpp:381). Narrows the window; the connect path above
+  // has none.
+  if (WiFi.STA.connected()) return "nothing (associated meanwhile)";
+  beginStoredWithBootStatic();
+  return "begin";
+}
+
+// Associated with no address past the ceiling: drop the association and
+// start a fresh one, with no config write (WiFi.reconnect()).
+static const char* rejoinAssociated() {
+  WiFi.setAutoReconnect(true);
+  return WiFi.reconnect() ? "reassociate" : "reassociate (refused)";
 }
 
 void wifiLinkArm(uint32_t nowMs, bool linkUp) {
@@ -89,18 +142,18 @@ void wifiLinkLoop(uint32_t nowMs, bool stationOwned) {
   const WifiRejoinIn in = {g_set.wifiSsid.length() > 0, WiFi.status() == WL_CONNECTED,
                            WiFi.STA.connected(), stationOwned};
   const uint8_t a = wifiRejoinPoll(&s_rj, nowMs, in);
-  if (a & WRJ_DOWN)
+  if (a & WRJ_DOWN)                     // reported only with a network stored
     Serial.printf("[net] link down - app rejoin in %lu s unless the core reconnects first\n",
                   (unsigned long)(wifiRejoinNextInMs(&s_rj, nowMs) / 1000));
   if (a & WRJ_UP)
     Serial.printf("[net] link back after %lu s offline (%lu app rejoin attempt(s))\n",
                   (unsigned long)(s_rj.lastOutageMs / 1000), (unsigned long)s_rj.outageAttempts);
-  if (a & WRJ_BEGIN) {
+  if (a & (WRJ_BEGIN | WRJ_RECONNECT)) {
     s_rejoins.fetch_add(1, std::memory_order_relaxed);
-    wifiBeginStored();
-    Serial.printf("[net] rejoin attempt #%lu after %lu s offline - next in %lu s\n",
+    const char* via = (a & WRJ_RECONNECT) ? rejoinAssociated() : rejoinUnassociated();
+    Serial.printf("[net] rejoin attempt #%lu after %lu s offline via %s - next in %lu s\n",
                   (unsigned long)s_rj.attempts,
-                  (unsigned long)(wifiRejoinOfflineMs(&s_rj, nowMs) / 1000),
+                  (unsigned long)(wifiRejoinOfflineMs(&s_rj, nowMs) / 1000), via,
                   (unsigned long)(wifiRejoinNextInMs(&s_rj, nowMs) / 1000));
   }
 }

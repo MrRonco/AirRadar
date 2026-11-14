@@ -30,29 +30,13 @@
 #include "src/svc/web.h"
 #include "src/svc/mqtt.h"
 #include "src/svc/ota.h"
+#include "src/svc/net_services.h"
 
 static uint32_t s_lastUiTick   = 0;
 static uint32_t s_lastPosTick  = 0;
 static uint32_t s_lastNightChk = 0;
 static uint32_t s_wakeUntilMs  = 0;   // quiet-hours reprieve; 0 = none pending
 static char     s_nightAlertHex[8] = "";   // emergency already woken for
-
-static bool     s_netServicesUp = false;   // the services that need a link, once
-
-// Everything that needs a link, started once per boot: at boot when the
-// stored network answered, otherwise at the first link after it (rule 43).
-// A boot without Wi-Fi used to skip these for good -- no web console, no
-// MQTT, no NTP -- even once the station came up by itself. Each call is safe
-// to repeat: the Wi-Fi screen's commit runs the same set.
-static void netServicesStart() {
-  s_netServicesUp = true;
-  configTzTime(g_set.tz.c_str(), "pool.ntp.org", "time.nist.gov");
-  webBegin();
-  mqttBegin();
-  mapRequestRefresh();
-  enrichKickWeather();
-  feederKick();
-}
 
 static void connectWiFiBlocking() {
   if (!g_set.wifiSsid.length()) return;      // provisioning flow handles it
@@ -149,7 +133,9 @@ void loop() {
                     (unsigned long)g_wifiReconnects);
     }
     g_wifiUp = up;
-    if (up && !s_netServicesUp) netServicesStart();
+    // A boot without Wi-Fi started none of these; the first link does, once
+    // (the Wi-Fi screen's commit runs the same list and marks it).
+    if (up && !netServicesStarted()) netServicesStart();
   }
   // Rule 43: the core gives up for good after some disconnect reasons. Print
   // each one, and rejoin the stored network on a backoff -- never while the

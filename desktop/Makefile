@@ -42,7 +42,7 @@ FW_CXX = $(SRC)/ui/ui_nav.cpp $(SRC)/ui/ui_cards.cpp $(SRC)/ui/ui_scope.cpp \
          $(SRC)/logic/geo.cpp $(SRC)/logic/tls_policy.cpp \
          $(SRC)/logic/track_evict.cpp $(SRC)/logic/feed_policy.cpp \
          $(SRC)/logic/wifi_flow.cpp $(SRC)/logic/first_run.cpp \
-         $(SRC)/logic/feed_credit.cpp
+         $(SRC)/logic/feed_credit.cpp $(SRC)/svc/net_services.cpp
 FW_C   = $(wildcard $(SRC)/assets/*.c)
 LV_C   = $(shell find $(LVGL)/src -name '*.c')
 OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp checks.cpp check_util.cpp check_settings.cpp \
@@ -52,7 +52,7 @@ OWN    = main.cpp fakes.cpp scenarios.cpp fakemap.cpp checks.cpp check_util.cpp 
 OBJ = $(patsubst %,$(BUILD)/%.o,$(notdir $(OWN)) $(notdir $(FW_CXX)) $(notdir $(FW_C))) \
       $(patsubst $(LVGL)/%,$(BUILD)/lv/%.o,$(LV_C))
 
-VPATH = .:$(SRC)/ui:$(SRC)/core:$(SRC)/assets:$(SRC)/logic
+VPATH = .:$(SRC)/ui:$(SRC)/core:$(SRC)/assets:$(SRC)/logic:$(SRC)/svc
 
 all: $(BIN)
 

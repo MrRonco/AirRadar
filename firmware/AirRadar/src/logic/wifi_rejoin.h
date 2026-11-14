@@ -14,9 +14,10 @@
 // This module decides when loop() calls WiFi.begin() with the stored
 // credentials: never while the link is up, never with no stored network,
 // never while another owner (the Wi-Fi screen, which stops the station to
-// scan and runs its own connect) holds the station, never while associated
-// (begin() on an associated station erases the core's config first, an NVS
-// write), and otherwise on a capped backoff (logic/backoff) that starts at
+// scan and runs its own connect) holds the station, never begin() while
+// associated (it erases the core's config first, an NVS write) -- an
+// association that has had no address for AR_WIFI_REJOIN_ASSOC_CEIL_MS gets
+// WRJ_RECONNECT instead (round 2) -- and otherwise on a capped backoff (logic/backoff) that starts at
 // the drop: AR_WIFI_REJOIN_FIRST_MS, doubling to AR_WIFI_REJOIN_CAP_MS,
 // forgotten on connect. A hold restarts the wait at the first step, so an
 // owner that just resumed the network is not overtaken by an attempt that
@@ -48,7 +49,12 @@ struct WifiRejoin {
   uint32_t attempts;         // app attempts since boot (/metrics)
   uint32_t outageAttempts;   // app attempts in the current (or last) outage
   uint32_t lastOutageMs;     // how long the last outage lasted, set on WRJ_UP
+  uint32_t assocSince;       // start of the current unbroken association
+                             //  without an address (valid while inAssoc)
   bool     down;             // the link was down at the last poll
+  bool     inAssoc;          // associated, no address, no hold, last poll
+  bool     ssidSeen;         // a network was stored at some point of this
+                             //  outage: a first provisioning is no outage
 };
 
 // What loop() must do. A poll may return several; WRJ_BEGIN is the only

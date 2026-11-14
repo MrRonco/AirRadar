@@ -12,6 +12,7 @@
 #include "../net/maptiles.h"
 #include "../svc/web.h"
 #include "../svc/mqtt.h"
+#include "../svc/net_services.h"
 #include "../logic/validate.h"
 #include "../logic/wifi_flow.h"
 #include "../hal/hal_display.h"
@@ -300,12 +301,7 @@ static void wifiCommit() {
   g_prefs.putString("ssid", g_set.wifiSsid);
   g_prefs.putString("pass", g_set.wifiPass);
   g_wifiUp = true;
-  configTzTime(g_set.tz.c_str(), "pool.ntp.org", "time.nist.gov");
-  webBegin();
-  mqttBegin();
-  feederKick();
-  mapRequestRefresh();
-  enrichKickWeather();
+  netServicesStart();                       // the one list, and its flag (rule 43)
   refreshNetworkRows();
   toast("Connected");
   // From the Wi-Fi step only: a connect can finish after NEXT (review C-M1).
