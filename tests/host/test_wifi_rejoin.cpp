@@ -1,0 +1,389 @@
+// Host tests for logic/wifi_rejoin (rule 43) and wifiFlowOwnsStation().
+// The owner's report (RC6, HIL 28 B): after a router restart the panel stayed
+// offline, clock ticking, until the stored network was re-selected by hand.
+#include "minitest.h"
+#include "logic/wifi_rejoin.h"
+#include "logic/wifi_flow.h"
+#include "config.h"
+#include <stdint.h>
+
+namespace {
+
+// The esp32 core 3.3.10 station and an access point that restarts, as far as
+// the rejoin depends on them. Times in ms.
+//  - A disconnect for a reason `_is_staReconnectableReason()` lists
+//    (STA.cpp:66-92: NO_AP_FOUND, BEACON_TIMEOUT, ...) starts the next
+//    attempt at once, while auto-reconnect is on (STA.cpp:162).
+//  - AUTH_FAIL (202) is not on that list. After the very first disconnect
+//    since boot (`first_connect`, STA.cpp:158, retried once for any reason),
+//    it ends the core's reconnection for good: the station sits idle.
+//  - An AP mid-boot beacons before its authenticator answers (`authAt` after
+//    `upAt`): an attempt in that window fails AUTH_FAIL. This is the brief's
+//    probable cause, modelled; it is not measured.
+//  - A link lost to a dead AP is noticed after a beacon timeout.
+struct FakeNet {
+  // the access point
+  uint32_t downAt = UINT32_MAX, upAt = 0, authAt = 0;
+  // the station
+  enum St { IDLE, TRYING, ASSOC, UP } st = IDLE;
+  uint32_t until = 0;          // when the current phase ends
+  bool firstConnect = true;
+  int begins = 0, coreRetries = 0, authFails = 0, events = 0;
+  int beginsWhileAssoc = 0, beginsWhileUp = 0;
+  uint32_t upSince = UINT32_MAX;
+
+  static constexpr uint32_t kScanMs = 3000, kAuthMs = 1000, kDhcpMs = 2000,
+                            kBeaconLossMs = 6000;
+
+  bool apBeacons(uint32_t t) const { return !(t >= downAt && t < upAt); }
+  bool apAuth(uint32_t t) const { return apBeacons(t) && (t < downAt || t >= authAt); }
+  bool linkUp() const { return st == UP; }
+  bool associated() const { return st == ASSOC || st == UP; }
+
+  void begin(uint32_t t) {
+    begins++;
+    if (st == ASSOC) beginsWhileAssoc++;
+    if (st == UP) beginsWhileUp++;
+    st = TRYING;
+    until = t + (apBeacons(t) ? kAuthMs : kScanMs);
+  }
+  // a STA_DISCONNECTED event, and what the core does about it
+  void disconnected(uint32_t t, bool reconnectable) {
+    events++;
+    upSince = UINT32_MAX;
+    const bool retry = firstConnect || reconnectable;
+    firstConnect = false;
+    if (retry) {
+      coreRetries++;
+      st = TRYING;
+      until = t + (apBeacons(t) ? kAuthMs : kScanMs);
+    } else {
+      st = IDLE;                 // the RC6 state: nobody tries again
+    }
+  }
+  void step(uint32_t t) {
+    switch (st) {
+      case IDLE: break;
+      case TRYING:
+        if (t < until) break;
+        if (!apBeacons(t)) disconnected(t, true);                 // NO_AP_FOUND
+        else if (!apAuth(t)) { authFails++; disconnected(t, false); }   // AUTH_FAIL
+        else { st = ASSOC; until = t + kDhcpMs; }
+        break;
+      case ASSOC:
+        if (!apBeacons(t)) { st = TRYING; until = t + kBeaconLossMs; break; }
+        if (t >= until) { st = UP; upSince = t; }
+        break;
+      case UP:   // BEACON_TIMEOUT once the AP has gone, then NO_AP_FOUND
+        if (!apBeacons(t)) { st = TRYING; until = t + kBeaconLossMs; }
+        break;
+    }
+  }
+};
+
+constexpr uint32_t kTick = 100;   // a loop pass, coarsely
+
+struct Rig {
+  FakeNet net;
+  WifiRejoin r;
+  uint32_t now = 0;
+  bool ssid = true, busy = false, appOn = true;
+  int begins = 0, downs = 0, ups = 0;
+  uint32_t lastBegin = 0, gaps[16] = {}, nGaps = 0;
+
+  WifiRejoinIn in() const { return {ssid, net.linkUp(), net.associated(), busy}; }
+  void boot(bool apOk) {
+    if (!apOk) { net.downAt = 0; }
+    net.begin(now);
+    for (uint32_t t = 0; t < 15000; t += kTick) { now += kTick; net.step(now); if (net.linkUp()) break; }
+    wifiRejoinInit(&r, now, net.linkUp());
+    lastBegin = now;
+  }
+  void poll() {
+    net.step(now);
+    if (!appOn) return;
+    const uint8_t a = wifiRejoinPoll(&r, now, in());
+    if (a & WRJ_DOWN) downs++;
+    if (a & WRJ_UP) ups++;
+    if (a & WRJ_BEGIN) {
+      if (nGaps < 16) gaps[nGaps++] = now - lastBegin;
+      lastBegin = now;
+      begins++;
+      net.begin(now);
+    }
+  }
+  void run(uint32_t ms) { for (uint32_t t = 0; t < ms; t += kTick) { now += kTick; poll(); } }
+  // until the link is up, at most `ms`; returns when it came up
+  uint32_t runUntilUp(uint32_t ms) {
+    for (uint32_t t = 0; t < ms; t += kTick) { now += kTick; poll(); if (net.linkUp()) return now; }
+    return UINT32_MAX;
+  }
+};
+
+// A connected panel, then the AP restarts: down at +60 s for `outageMs`, its
+// authenticator answering `authLagMs` after it beacons again.
+Rig restartRig(uint32_t outageMs, uint32_t authLagMs, bool appOn = true) {
+  Rig g;
+  g.appOn = appOn;
+  g.boot(true);
+  g.run(60000);
+  g.net.downAt = g.now;
+  g.net.upAt = g.now + outageMs;
+  g.net.authAt = g.net.upAt + authLagMs;
+  return g;
+}
+
+}  // namespace
+
+// The model can fail (rule 27): RC6 has no app rejoin, and one AUTH_FAIL
+// from the restarting router ends the core's reconnection for good. An hour
+// later the panel is still offline, as the owner saw for 4.5 min.
+TEST(rejoin_model_reproduces_rc6) {
+  Rig g = restartRig(90000, 20000, /*appOn=*/false);
+  g.run(3600000);
+  CHECK(!g.net.linkUp());
+  CHECK(g.net.authFails >= 1);
+  CHECK_EQ(g.net.st, FakeNet::IDLE);
+}
+
+// The same restart with the rejoin: back unaided within cap + 60 s of the AP
+// answering (HIL 30), and the app's attempts are what did it.
+TEST(rejoin_router_restart_recovers_unaided) {
+  Rig g = restartRig(90000, 20000);
+  const uint32_t ready = g.net.authAt;
+  const uint32_t up = g.runUntilUp(3600000);
+  CHECK(up != UINT32_MAX);
+  CHECK(up - ready <= 240000u);
+  CHECK(g.begins >= 1);
+  CHECK_EQ(g.ups, 1);
+  CHECK_EQ(g.downs, 1);
+  CHECK_EQ(g.net.beginsWhileAssoc, 0);
+  CHECK_EQ(g.net.beginsWhileUp, 0);
+}
+
+// The power cut: the panel boots with the AP off, and the AP comes up 2+ min
+// later. RC6 printed "offline until provisioned" and meant it.
+TEST(rejoin_power_cut_recovers_unaided) {
+  Rig g;
+  g.net.upAt = 150000;
+  g.net.authAt = 200000;
+  g.boot(false);
+  CHECK(!g.net.linkUp());
+  const uint32_t up = g.runUntilUp(3600000);
+  CHECK(up != UINT32_MAX);
+  CHECK(up - g.net.authAt <= 240000u);
+  CHECK(g.begins >= 1);
+}
+
+// The HIL bound over a sweep of outages and authenticator lags, including the
+// worst phase (the AP ready just after an attempt at the cap). Never a begin
+// while associated or up.
+TEST(rejoin_sweep_bound_holds) {
+  int worst = 0;
+  for (uint32_t outage = 20000; outage <= 900000; outage += 37000) {
+    for (uint32_t lag = 0; lag <= 60000; lag += 15000) {
+      Rig g = restartRig(outage, lag);
+      const uint32_t up = g.runUntilUp(3600000);
+      CHECK(up != UINT32_MAX);
+      if (up == UINT32_MAX) continue;
+      const uint32_t ready = g.net.authAt;
+      CHECK(up >= ready);
+      if ((int)((up - ready) / 1000) > worst) worst = (int)((up - ready) / 1000);
+      CHECK(up - ready <= 240000u);
+      CHECK_EQ(g.net.beginsWhileAssoc, 0);
+      CHECK_EQ(g.net.beginsWhileUp, 0);
+    }
+  }
+  CHECK(worst > 0);
+}
+
+// A router that comes back whole: the core reconnects by itself and the app
+// never needs to try.
+TEST(rejoin_core_reconnect_needs_no_app_attempt) {
+  Rig g = restartRig(10000, 0);
+  const uint32_t up = g.runUntilUp(600000);
+  CHECK(up != UINT32_MAX);
+  CHECK_EQ(g.begins, 0);
+  CHECK_EQ(g.r.attempts, 0u);
+}
+
+// The schedule HIL 30 (3) checks, in seconds: 30 after the drop, then 60,
+// 120, then 180 for good. Literal on purpose: a change to the constants must
+// change the HIL text with it.
+TEST(rejoin_schedule_is_30_60_120_then_180) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 1000, true);
+  const WifiRejoinIn down = {true, false, false, false};
+  CHECK_EQ(wifiRejoinPoll(&r, 5000, down), (uint8_t)WRJ_DOWN);   // the drop
+  uint32_t t = 5000, last = 5000;
+  const uint32_t want[] = {30000, 60000, 120000, 180000, 180000, 180000};
+  for (uint32_t w : want) {
+    uint32_t got = 0;
+    while (t - last < 400000) {
+      t += 50;
+      if (wifiRejoinPoll(&r, t, down) & WRJ_BEGIN) { got = t - last; break; }
+    }
+    CHECK_EQ(got, w);
+    last = t;
+  }
+  CHECK_EQ(r.attempts, 6u);
+  CHECK_EQ(r.outageAttempts, 6u);
+  CHECK_EQ(wifiRejoinNextInMs(&r, t), 180000u);
+  CHECK_EQ(wifiRejoinOfflineMs(&r, t), t - 5000);
+}
+
+TEST(rejoin_constants_match_the_hil) {
+  CHECK_EQ((uint32_t)AR_WIFI_REJOIN_FIRST_MS, 30000u);
+  CHECK_EQ((uint32_t)AR_WIFI_REJOIN_CAP_MS, 180000u);
+}
+
+// One attempt per due time, not one per loop pass.
+TEST(rejoin_one_begin_per_due) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, false);
+  const WifiRejoinIn down = {true, false, false, false};
+  int n = 0;
+  for (uint32_t t = 0; t <= 30000 + 59000; t += 2) n += (wifiRejoinPoll(&r, t, down) & WRJ_BEGIN) ? 1 : 0;
+  CHECK_EQ(n, 1);
+}
+
+TEST(rejoin_never_without_a_stored_network) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, false);
+  const WifiRejoinIn noSsid = {false, false, false, false};
+  int n = 0;
+  for (uint32_t t = 0; t <= 3600000; t += 100) n += (wifiRejoinPoll(&r, t, noSsid) & WRJ_BEGIN) ? 1 : 0;
+  CHECK_EQ(n, 0);
+  CHECK_EQ(r.attempts, 0u);
+}
+
+TEST(rejoin_never_while_up) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, true);
+  const WifiRejoinIn up = {true, true, true, false};
+  int n = 0;
+  for (uint32_t t = 0; t <= 3600000; t += 100) n += wifiRejoinPoll(&r, t, up) ? 1 : 0;
+  CHECK_EQ(n, 0);
+  CHECK_EQ(wifiRejoinNextInMs(&r, 3600000), 0u);
+  CHECK_EQ(wifiRejoinOfflineMs(&r, 3600000), 0u);
+}
+
+// Associated but no address yet (DHCP), or the lease lost: begin() would
+// make the core disconnect with eraseap=true first (STA.cpp:381), an NVS
+// erase and rewrite. The core is still working on it; hold, and restart.
+TEST(rejoin_never_while_associated) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, false);
+  const WifiRejoinIn assoc = {true, false, true, false};
+  int n = 0;
+  for (uint32_t t = 0; t <= 600000; t += 100) n += (wifiRejoinPoll(&r, t, assoc) & WRJ_BEGIN) ? 1 : 0;
+  CHECK_EQ(n, 0);
+  const WifiRejoinIn down = {true, false, false, false};
+  CHECK(!(wifiRejoinPoll(&r, 600000 + 29900, down) & WRJ_BEGIN));
+  CHECK(wifiRejoinPoll(&r, 600000 + 30000, down) & WRJ_BEGIN);
+}
+
+// The Wi-Fi screen owns the station while it is up: no attempt however long,
+// and after it is left the wait starts again from the first step (the screen
+// just resumed the stored network itself).
+TEST(rejoin_holds_for_the_wifi_screen_then_waits_from_the_release) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, true);
+  const WifiRejoinIn down = {true, false, false, false};
+  const WifiRejoinIn busy = {true, false, false, true};
+  wifiRejoinPoll(&r, 1000, down);
+  // well into the backoff: two attempts
+  int n = 0;
+  for (uint32_t t = 1000; t <= 100000; t += 100) n += (wifiRejoinPoll(&r, t, down) & WRJ_BEGIN) ? 1 : 0;
+  CHECK_EQ(n, 2);
+  n = 0;
+  for (uint32_t t = 100000; t <= 1000000; t += 100) n += (wifiRejoinPoll(&r, t, busy) & WRJ_BEGIN) ? 1 : 0;
+  CHECK_EQ(n, 0);
+  CHECK(!(wifiRejoinPoll(&r, 1000000 + 29900, down) & WRJ_BEGIN));
+  CHECK(wifiRejoinPoll(&r, 1000000 + 30000, down) & WRJ_BEGIN);
+  CHECK_EQ(wifiRejoinNextInMs(&r, 1030000), 60000u);
+}
+
+// A network forgotten mid-outage stops the attempts.
+TEST(rejoin_stops_when_the_network_is_forgotten) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, false);
+  const WifiRejoinIn down = {true, false, false, false};
+  const WifiRejoinIn gone = {false, false, false, false};
+  CHECK(wifiRejoinPoll(&r, 30000, down) & WRJ_BEGIN);
+  int n = 0;
+  for (uint32_t t = 30000; t <= 1000000; t += 100) n += (wifiRejoinPoll(&r, t, gone) & WRJ_BEGIN) ? 1 : 0;
+  CHECK_EQ(n, 0);
+}
+
+// A connect forgets the backoff: the next outage starts at 30 s again. The
+// outage's figures survive the UP poll for its log line.
+TEST(rejoin_connect_resets_the_backoff) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, false);
+  const WifiRejoinIn down = {true, false, false, false};
+  const WifiRejoinIn up = {true, true, true, false};
+  int n = 0;
+  uint32_t t = 0;
+  for (; t <= 400000; t += 100) n += (wifiRejoinPoll(&r, t, down) & WRJ_BEGIN) ? 1 : 0;
+  CHECK_EQ(n, 4);                                   // 30, 90, 210, 390
+  CHECK_EQ(wifiRejoinPoll(&r, t, up), (uint8_t)WRJ_UP);
+  CHECK_EQ(r.outageAttempts, 4u);
+  CHECK_EQ(r.lastOutageMs, t);
+  CHECK_EQ(wifiRejoinPoll(&r, t + 100, up), (uint8_t)WRJ_NONE);
+  const uint32_t drop = t + 5000;
+  CHECK_EQ(wifiRejoinPoll(&r, drop, down), (uint8_t)WRJ_DOWN);
+  CHECK_EQ(r.outageAttempts, 0u);
+  CHECK(!(wifiRejoinPoll(&r, drop + 29999, down) & WRJ_BEGIN));
+  CHECK(wifiRejoinPoll(&r, drop + 30000, down) & WRJ_BEGIN);
+  CHECK_EQ(r.attempts, 5u);
+}
+
+// The boot's own begin() was the first attempt: a boot that failed to
+// connect reports no DOWN of its own and waits 30 s from the init.
+TEST(rejoin_boot_offline_waits_from_init) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 15000, false);
+  const WifiRejoinIn down = {true, false, false, false};
+  CHECK_EQ(wifiRejoinPoll(&r, 15100, down), (uint8_t)WRJ_NONE);
+  CHECK(!(wifiRejoinPoll(&r, 44999, down) & WRJ_BEGIN));
+  CHECK_EQ(wifiRejoinPoll(&r, 45000, down), (uint8_t)WRJ_BEGIN);
+  CHECK_EQ(wifiRejoinOfflineMs(&r, 45000), 30000u);
+}
+
+// Safe across the 49-day millis() wrap.
+TEST(rejoin_survives_millis_wrap) {
+  WifiRejoin r;
+  const uint32_t nearWrap = 0xFFFFFFFFu - 10000u;
+  wifiRejoinInit(&r, nearWrap - 1000, true);
+  const WifiRejoinIn down = {true, false, false, false};
+  CHECK_EQ(wifiRejoinPoll(&r, nearWrap, down), (uint8_t)WRJ_DOWN);
+  CHECK(!(wifiRejoinPoll(&r, nearWrap + 29000u, down) & WRJ_BEGIN));
+  CHECK(wifiRejoinPoll(&r, nearWrap + 30000u, down) & WRJ_BEGIN);
+  CHECK_EQ(wifiRejoinOfflineMs(&r, nearWrap + 30000u), 30000u);
+}
+
+// --- who owns the station (logic/wifi_flow) ---
+
+// A scan or a connect in flight owns it whatever is on screen: leaving
+// mid-scan defers the resume to the scan's end (wifiFlowLeave).
+TEST(wf_owns_station_while_a_flow_is_in_flight) {
+  WifiFlow f;
+  wifiFlowInit(&f);
+  CHECK(!wifiFlowOwnsStation(&f, false, false));
+  wifiFlowScan(&f, 0, false);
+  CHECK(wifiFlowOwnsStation(&f, false, false));
+  wifiFlowInit(&f);
+  wifiFlowConnect(&f, 0);
+  CHECK(wifiFlowOwnsStation(&f, false, false));
+}
+
+// Idle, it owns the station while its list is up (the station may be stopped
+// for the scan) or while its own password / network-name editor is.
+TEST(wf_owns_station_while_its_screens_are_up) {
+  WifiFlow f;
+  wifiFlowInit(&f);
+  CHECK(wifiFlowOwnsStation(&f, true, false));
+  CHECK(wifiFlowOwnsStation(&f, false, true));
+  CHECK(!wifiFlowOwnsStation(&f, false, false));
+}

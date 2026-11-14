@@ -92,3 +92,5 @@ bool wifiFlowStaUp(const WifiFlow* f, bool staConnected, const char* staSsid,
   return staConnected && staSsid && pickedSsid && *pickedSsid &&
          !strcmp(staSsid, pickedSsid);
 }
+
+bool wifiFlowOwnsStation(const WifiFlow*, bool, bool) { return false; }   // RED stub
