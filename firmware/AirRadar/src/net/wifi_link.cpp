@@ -13,6 +13,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <strings.h>    // explicit_bzero (newlib)
 #include <atomic>
 #include "../config.h"
 #include "../core/state.h"
@@ -98,7 +99,10 @@ static const char* rejoinUnassociated() {
   const bool have = esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK &&
                     wifiCoreConfigMatches(cur.sta.ssid, cur.sta.password,
                                           g_set.wifiSsid.c_str(), g_set.wifiPass.c_str());
-  memset(&cur, 0, sizeof(cur));         // the passphrase does not linger on the stack
+  // The passphrase does not linger on the stack. A memset() of a local that
+  // is never read again is a dead store the compiler may drop (code LOW-A);
+  // explicit_bzero() is newlib's out-of-line wipe, which it may not.
+  explicit_bzero(&cur, sizeof(cur));
   if (have) return WiFi.reconnect() ? "connect" : "connect (refused)";
   // Security LOW-1: associated since the decision? begin() would erase the
   // config first (STA.cpp:381). Narrows the window; the connect path above
@@ -110,9 +114,10 @@ static const char* rejoinUnassociated() {
 
 // Associated with no address past the ceiling: drop the association and
 // start a fresh one, with no config write (WiFi.reconnect()).
+static const char kViaReassociate[] = "reassociate";
 static const char* rejoinAssociated() {
   WiFi.setAutoReconnect(true);
-  return WiFi.reconnect() ? "reassociate" : "reassociate (refused)";
+  return WiFi.reconnect() ? kViaReassociate : "reassociate (refused)";
 }
 
 void wifiLinkArm(uint32_t nowMs, bool linkUp) {
@@ -136,6 +141,20 @@ static void printDisconnects() {
   }
 }
 
+// A reassociate that went through drops the association, and the next one
+// starts its own ceiling: the backoff's "next in" would not be the next
+// attempt, so that line names the ceiling instead (HIL 30 (d) reads it).
+static void printAttempt(uint32_t nowMs, const char* via) {
+  const unsigned long n = s_rj.attempts;
+  const unsigned long off = wifiRejoinOfflineMs(&s_rj, nowMs) / 1000;
+  if (via == kViaReassociate)
+    Serial.printf("[net] rejoin attempt #%lu after %lu s offline via %s - next %lu s after it reassociates\n",
+                  n, off, via, (unsigned long)(AR_WIFI_REJOIN_ASSOC_CEIL_MS / 1000));
+  else
+    Serial.printf("[net] rejoin attempt #%lu after %lu s offline via %s - next in %lu s\n",
+                  n, off, via, (unsigned long)(wifiRejoinNextInMs(&s_rj, nowMs) / 1000));
+}
+
 void wifiLinkLoop(uint32_t nowMs, bool stationOwned) {
   printDisconnects();
   if (!s_armed) return;
@@ -151,10 +170,7 @@ void wifiLinkLoop(uint32_t nowMs, bool stationOwned) {
   if (a & (WRJ_BEGIN | WRJ_RECONNECT)) {
     s_rejoins.fetch_add(1, std::memory_order_relaxed);
     const char* via = (a & WRJ_RECONNECT) ? rejoinAssociated() : rejoinUnassociated();
-    Serial.printf("[net] rejoin attempt #%lu after %lu s offline via %s - next in %lu s\n",
-                  (unsigned long)s_rj.attempts,
-                  (unsigned long)(wifiRejoinOfflineMs(&s_rj, nowMs) / 1000), via,
-                  (unsigned long)(wifiRejoinNextInMs(&s_rj, nowMs) / 1000));
+    printAttempt(nowMs, via);
   }
 }
 

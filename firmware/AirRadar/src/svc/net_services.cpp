@@ -5,12 +5,7 @@
 #include "../core/state.h"
 #include "../net/feeder.h"
 #include "../net/enrich.h"
-// Not net/maptiles.h: it includes <lvgl.h>, and every translation unit that
-// does adds one more copy of lvgl's lv_obj_style.h:94 warning to a build whose
-// warning count is a baseline. The one function needed is declared here; a
-// signature that drifted from maptiles.h's would fail at link (C++ mangling),
-// not silently.
-void mapRequestRefresh();
+#include "../net/map_refresh.h"   // not maptiles.h: no <lvgl.h> here
 #include "web.h"
 #include "mqtt.h"
 #include "net_services.h"

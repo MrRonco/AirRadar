@@ -9,13 +9,14 @@
 #pragma once
 #include "../core/state.h"
 #include "../logic/map_sched.h"
+#include "map_refresh.h"
 #include <lvgl.h>
 
 // setupDone: the first run is over (!uiFirstRunActive()). Until it is, the
 // map neither fetches nor touches flash beyond the mount (logic/map_sched).
 void mapBegin(bool setupDone);         // allocate buffers (PSRAM); safe if PSRAM absent
 void mapLoop(uint32_t nowMs, bool setupDone);   // swap-in finished images; retry failed fetches
-void mapRequestRefresh();              // call on boot / range / location change
+// mapRequestRefresh(): net/map_refresh.h
 
 // Front image for the UI (stable between mapLoop calls). NULL until first
 // stitch lands or if map layer disabled/unavailable — UI shows the dark floor.
