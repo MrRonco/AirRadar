@@ -38,7 +38,7 @@ static uint8_t pollUp(WifiRejoin* r, uint32_t now) {
 }
 
 // Associated with no address. Below the ceiling the core is still working
-// on it: hold. Past it, the non-erasing reconnect, paced by the backoff.
+// on it: hold. Past it, the non-erasing reconnect.
 static uint8_t pollAssociated(WifiRejoin* r, uint32_t now) {
   if (!r->inAssoc) {
     r->inAssoc = true;
@@ -47,9 +47,15 @@ static uint8_t pollAssociated(WifiRejoin* r, uint32_t now) {
   }
   if ((uint32_t)(now - r->assocSince) < AR_WIFI_REJOIN_ASSOC_CEIL_MS) return WRJ_NONE;
   if (!backoffReady(r->bo, now)) return WRJ_NONE;
-  backoffFail(r->bo, now);
   r->attempts++;
   r->outageAttempts++;
+  // WiFi.reconnect() ends this association (esp_wifi_disconnect() first),
+  // so end it here rather than wait for a pass to see the drop, which a
+  // long stall in one loop stage can hide (round 4, code NEW-LOW-2). The
+  // next pass that sees "associated" starts a fresh ceiling; one that sees
+  // the station unassociated gets the unassociated path 30 s from now.
+  r->inAssoc = false;
+  arm(r, now);
   return WRJ_RECONNECT;
 }
 

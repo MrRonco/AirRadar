@@ -114,10 +114,9 @@ static const char* rejoinUnassociated() {
 
 // Associated with no address past the ceiling: drop the association and
 // start a fresh one, with no config write (WiFi.reconnect()).
-static const char kViaReassociate[] = "reassociate";
 static const char* rejoinAssociated() {
   WiFi.setAutoReconnect(true);
-  return WiFi.reconnect() ? kViaReassociate : "reassociate (refused)";
+  return WiFi.reconnect() ? "reassociate" : "reassociate (refused)";
 }
 
 void wifiLinkArm(uint32_t nowMs, bool linkUp) {
@@ -141,13 +140,15 @@ static void printDisconnects() {
   }
 }
 
-// A reassociate that went through drops the association, and the next one
-// starts its own ceiling: the backoff's "next in" would not be the next
-// attempt, so that line names the ceiling instead (HIL 30 (d) reads it).
-static void printAttempt(uint32_t nowMs, const char* via) {
+// A reassociate ends the association in the logic (round 4), so the next
+// one, or the one still standing after a refused reconnect, starts its own
+// ceiling: the backoff's "next in" would not be the next attempt, so that
+// line names the ceiling instead (HIL 30 (d) reads it). Chosen by the
+// action, not by comparing the returned string (round 4, security INFO).
+static void printAttempt(uint32_t nowMs, const char* via, bool reassociate) {
   const unsigned long n = s_rj.attempts;
   const unsigned long off = wifiRejoinOfflineMs(&s_rj, nowMs) / 1000;
-  if (via == kViaReassociate)
+  if (reassociate)
     Serial.printf("[net] rejoin attempt #%lu after %lu s offline via %s - next %lu s after it reassociates\n",
                   n, off, via, (unsigned long)(AR_WIFI_REJOIN_ASSOC_CEIL_MS / 1000));
   else
@@ -169,8 +170,8 @@ void wifiLinkLoop(uint32_t nowMs, bool stationOwned) {
                   (unsigned long)(s_rj.lastOutageMs / 1000), (unsigned long)s_rj.outageAttempts);
   if (a & (WRJ_BEGIN | WRJ_RECONNECT)) {
     s_rejoins.fetch_add(1, std::memory_order_relaxed);
-    const char* via = (a & WRJ_RECONNECT) ? rejoinAssociated() : rejoinUnassociated();
-    printAttempt(nowMs, via);
+    const bool reassociate = (a & WRJ_RECONNECT) != 0;
+    printAttempt(nowMs, reassociate ? rejoinAssociated() : rejoinUnassociated(), reassociate);
   }
 }
 

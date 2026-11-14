@@ -69,8 +69,9 @@ enum : uint8_t {
   WRJ_RECONNECT = 1u << 3,   // associated with no address past the ceiling
                              //  (AR_WIFI_REJOIN_ASSOC_CEIL_MS): WiFi.reconnect(),
                              //  which writes no config. Never begin() here.
-                             //  It ends the association, and the next one
-                             //  starts its own ceiling: one per association.
+                             //  It ends the association, here and not when a
+                             //  pass sees the drop, and the next one starts
+                             //  its own ceiling: one per association.
 };
 
 // After the boot's own connect. `linkUp` false starts the wait from `now`,
