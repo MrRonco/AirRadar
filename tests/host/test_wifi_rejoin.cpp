@@ -304,32 +304,68 @@ TEST(rejoin_never_while_associated) {
   CHECK(wifiRejoinPoll(&r, 179000 + 30000, down) & WRJ_BEGIN);
 }
 
-// Round 2, MEDIUM-1 (both reviews). Associated with no address for the
-// ceiling (180 s, literal: HIL 30 quotes it) gets the non-erasing action,
-// never BEGIN; then the backoff paces it: 60, 120, then 180 s.
+// Round 2, MEDIUM-1 (both reviews); round 3, code MEDIUM-A. Associated with
+// no address for the ceiling (180 s, literal: HIL 30 quotes it) gets the
+// non-erasing action, never BEGIN. WiFi.reconnect() drops the association
+// (esp_wifi_disconnect first, STA.cpp:572-577), so the loop sees the station
+// unassociated for at least a pass before it associates again -- and each
+// association starts its own ceiling. With DHCP held off the schedule is
+// therefore flat: one RECONNECT 180 s after EVERY association, not the
+// backoff's 60, 120, 180 (round 2's test held the station associated through
+// its own RECONNECT, which the device cannot do).
 TEST(rejoin_associated_without_address_reconnects_after_the_ceiling) {
   CHECK_EQ((uint32_t)AR_WIFI_REJOIN_ASSOC_CEIL_MS, 180000u);
   WifiRejoin r;
   wifiRejoinInit(&r, 0, true);
   const WifiRejoinIn assoc = {true, false, true, false};
+  const WifiRejoinIn gone = {true, false, false, false};
   CHECK_EQ(wifiRejoinPoll(&r, 1000, assoc), (uint8_t)WRJ_DOWN);   // lease lost
-  uint32_t t = 1000, last = 1000;
+  uint32_t t = 1000, assocAt = 1000;
   int begins = 0;
-  const uint32_t want[] = {180000, 60000, 120000, 180000, 180000};
-  for (uint32_t w : want) {
+  for (int i = 0; i < 5; i++) {
     uint32_t got = 0;
-    while (t - last < 400000) {
+    while (t - assocAt < 400000) {
       t += 50;
       const uint8_t a = wifiRejoinPoll(&r, t, assoc);
       if (a & WRJ_BEGIN) begins++;
-      if (a & WRJ_RECONNECT) { got = t - last; break; }
+      if (a & WRJ_RECONNECT) { got = t - assocAt; break; }
     }
-    CHECK_EQ(got, w);
-    last = t;
+    CHECK_EQ(got, 180000u);
+    // the reconnect's own drop: unassociated for a pass (here 2 s, the
+    // re-association's scan and handshake), then associated again
+    for (uint32_t k = 0; k < 2000; k += 50) {
+      t += 50;
+      const uint8_t a = wifiRejoinPoll(&r, t, gone);
+      CHECK_EQ(a & (WRJ_BEGIN | WRJ_RECONNECT), 0);
+    }
+    assocAt = t + 50;
+    t += 50;
+    CHECK_EQ(wifiRejoinPoll(&r, t, assoc) & (WRJ_BEGIN | WRJ_RECONNECT), 0);
   }
   CHECK_EQ(begins, 0);
   CHECK_EQ(r.attempts, 5u);
   CHECK_EQ(r.outageAttempts, 5u);
+}
+
+// Round 3, code LOW-B row 1. The link coming up ends an addressless
+// association too: a later outage that drops straight to "associated, no
+// address" starts a fresh ceiling there, not one dated from the earlier
+// association (which would make its first RECONNECT come early).
+TEST(rejoin_up_ends_the_association_ceiling) {
+  WifiRejoin r;
+  wifiRejoinInit(&r, 0, true);
+  const WifiRejoinIn assoc = {true, false, true, false};
+  const WifiRejoinIn up = {true, true, true, false};
+  int n = 0;
+  for (uint32_t t = 1000; t < 100000; t += 100) n += (wifiRejoinPoll(&r, t, assoc) & WRJ_RECONNECT) ? 1 : 0;
+  CHECK_EQ(n, 0);                                   // 99 s without an address
+  for (uint32_t t = 100000; t < 400000; t += 100) wifiRejoinPoll(&r, t, up);   // DHCP answered
+  // lease lost at 400 s: the ceiling counts from here, 180 s, not from 1 s
+  uint32_t got = 0;
+  for (uint32_t t = 400000; t < 800000; t += 100) {
+    if (wifiRejoinPoll(&r, t, assoc) & WRJ_RECONNECT) { got = t; break; }
+  }
+  CHECK_EQ(got, 400000u + 180000u);
 }
 
 // The ceiling is continuous association: a hold for the Wi-Fi screen or a
