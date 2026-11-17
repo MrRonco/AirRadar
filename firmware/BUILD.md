@@ -195,7 +195,9 @@ too, which is otherwise the script's own.
    `ar_dns_clear_cache_locked()`, nothing else reaches lwIP's `dns_clear_cache()`,
    and the wrapper's glue is straight-line code that takes and releases the TCPIP
    core lock. The compile is `--clean` (step 3), so a failure here is a source
-   problem, never a stale object. `tests/release/test_dns_clear_locked.sh` is the
+   problem, never a stale object, unless every FAIL line says `not inside` or
+   `not classified`: then it is a call or jump byte pattern the check could not
+   prove to be a coincidence, and the disassembly at that address decides. `tests/release/test_dns_clear_locked.sh` is the
    check's own test: it rebuilds the sketch with every known mutant of the glue
    and requires each to fail. Run it by hand after changing the glue or the check.
 5. **Sign** the app: `tools/ota-sign.sh <app.bin> build/release/airradar-ota.bin`. The

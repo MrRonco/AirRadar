@@ -188,8 +188,8 @@ class StrayBranches(unittest.TestCase):
         # objdump runs straight through the pad, so the real call8 at L is the
         # middle of a 3-byte instruction in its listing. The branch to L is
         # what proves L is an instruction: trusting the listing here would
-        # ignore a real call (onAllocFailed and 6,000 other places in rc8r4
-        # have exactly this shape).
+        # ignore a real call (onAllocFailed and 4,694 other branch targets in
+        # rc8r4 have exactly this shape).
         fx = Fixture()
         label = BASE + 8
         code = ENTRY + beqz_n(BASE + 3, label) + RETW_N + bytes([0x00]) + call8(label, BARE) + RETW_N

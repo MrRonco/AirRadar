@@ -529,6 +529,16 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    `dns_clear_cache()` for the helper.
    It scans the whole image, not the listing, for any call or jump encoding,
    and any stored address, that reaches the helper or `dns_clear_cache()`.
+   That byte scan also finds patterns made of parts of real instructions
+   (rc8r4 stopped on one in LVGL; about one build in seven did). One is
+   ignored, and counted, only when it lies inside an instruction proved
+   reachable by a recursive-descent decode from every function entry and
+   listed the same way by objdump (`tests/release/xtensa_stream.py`).
+   objdump's listing alone is no proof: it loses sync after every alignment
+   pad, so a real call at a branch target reads as mid-instruction there.
+   Anything not proved (literal pools, code reached only by a jump table or
+   a landing pad) still fails, about once in 35-50 builds: read the
+   disassembly, never edit the check.
    The straight-line rule exists because listing calls was not enough: the
    round-2 re-check built a lock taken on alternate calls, and an unlocked
    else-branch that objdump never printed (it lost sync after an alignment
