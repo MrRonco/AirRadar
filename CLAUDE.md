@@ -634,6 +634,114 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    into CONNECTED re-applies `setSleep(false)` whoever reconnected.
    **A station that has dropped is the app's to bring back; never trust the
    core to keep trying.**
+44. **(v7.3) The internal-heap trap is release code, and its hook runs where
+   nothing else may.** RC7's 24 h soak: `airradar_heap_min` fell from 26,344
+   to 744 B between two 2 s samples and nothing could say what held ~151 KB
+   of internal RAM at that instant (and `heap_min` is a *sum of per-heap
+   minimums reached at different times*, so it can even understate the real
+   low). A bench build would not do: the event takes a day to arrive, so the
+   probe has to ship. `svc/heaptrap` runs three, with the decisions and the
+   text in `logic/heap_trap` (host-tested, rule 18 metrics at one site each):
+   - **The failed-alloc hook** (`heap_caps_register_failed_alloc_callback`,
+     first line after `Serial.begin`) runs inside `heap_caps_*` in *the
+     failing task* -- Wi-Fi, lwIP, mbedTLS -- or in an ISR, maybe with the
+     flash cache off. So: IRAM code calling only IRAM/ROM, touching only an
+     internal `.bss` ring under `portENTER_CRITICAL_SAFE`; no allocation,
+     print, LVGL or `String`; and **no string literal**, because a literal is
+     flash rodata (`"isr"` and `"?"` are written byte by byte). It reads
+     **one** heap value, the O(1) free size (a flash function, so only in a
+     task with `spi_flash_cache_enabled()` and only while the ring has
+     room) -- **never the largest block, which walks every block under the
+     heap lock once per failure, inside the failing task**. A record it
+     could not read says so (`free not read in an ISR / with the cache off
+     / (ring full)`), never a fabricated 0. It keeps five caller PCs from
+     `esp_backtrace_get_next_frame` (IRAM; resolve with addr2line). **Its
+     first act is to measure the failing task's stack** (the SP register
+     against `pxTaskGetStackStart`, both IRAM), because everything after
+     runs there: under 512 B left it reads free but no callers (`callers
+     not read: stack low`), under 256 B it reads nothing at all (`free not
+     read: stack low`), since even the free read is a call chain. Only a
+     `loopTask` unwind is proven on the bench; one from Wi-Fi or mbedTLS is
+     proven in the field or not at all (HIL 32 b). The
+     function-name pointer is kept only if `esp_ptr_in_drom()`.
+     `tests/release/heaptrap-iram.sh` proves all of this on the linked ELF
+     -- the registered address, the callees three levels down, every
+     literal, the ring in internal DRAM -- and `test_heaptrap_iram.sh`
+     shows it failing on each fault it claims to catch.
+   - **The dip sampler** ("heaptrap", core 1, priority 2, 3 KB internal
+     stack) polls free internal RAM every 1 ms and keeps, in PSRAM, what a
+     snapshot needs to *attribute* the RAM, not just list who was alive
+     (review round 1, H2): the last 128 ms and 2 s of free, an event log of
+     every network task start/end, TLS grant/release and web handler it
+     saw, a fixed table of each kind's **last start and end** (the ring
+     fills with feeder polls and web watchers in seconds, which would
+     scroll away the ISS start before a route handshake -- the one overlap
+     the trap exists to name), and each TLS session's lowest free (printed
+     when under 20 KB).
+     It is the log's only writer, so no lock and no change to the network
+     tasks; anything shorter than 1 ms is missed. Below 16 KB it captures
+     `heap_caps_get_info` (blocks used and free, bytes allocated, largest),
+     the TLS holder **and how long it has held** (copied at the grant in
+     `state.cpp`, so a handle is never dereferenced after its task is
+     gone), loop's stage, the web route **by id** (a fixed literal path,
+     never the URI), the history and the table; only an episode's first
+     capture (and a new-minimum capture) takes the two walks under a lock,
+     the task list (`uxTaskGetSystemState`, kernel lock) and
+     `heap_caps_get_info` (heap lock), and every capture prints its own
+     cost in us. So the captures nearest the bottom carry **no block
+     counts**: the block structure is the edge's (about 16 KB), and the
+     bottom is read from the history. Once, at the first idle moment (no
+     network task, no TLS holder) from ten minutes after boot -- or at
+     fifteen regardless, marked `not idle` -- loop() prints a `[heap]
+     baseline` (free, largest, blocks used and free, busy, TLS holder) for
+     the edge's counts to be read against. The history is counted in samples and printed with the
+     time they actually spanned, because a late tick stretches it. Re-arm at
+     threshold + 4 KB. PSRAM is safe here because **no ordinary task runs
+     while the cache is off** (the flash op suspends its own core's
+     scheduler and parks the other in IRAM). The sampler is therefore
+     paused for every flash write (rule 22), but so is every task that
+     could allocate: only an ISR can move the heap meanwhile, and a dip
+     that outlasts the write is seen at the first sample after it. The
+     hook is not ordinary and must never touch PSRAM.
+   - **loop() is the only printer, and it never blocks.** Every line goes
+     through a host-tested gate: at most 2 a pass and 40 a second, each
+     written only when `Serial.availableForWrite()` can take it whole (or
+     no host is connected, where the CDC write discards) -- asked at most
+     once a pass, only for a line the budgets would let out, and not again
+     after a "no room" for 50 ms (or twice the probe's own time, if longer)
+     from when the probe *returned*, since the slow probe is the one being
+     rested; each line written is charged its 8-byte
+     ring header and alignment as well as its bytes; a line refused
+     for 2 s is dropped and counted. A snapshot goes out a line or two a
+     pass and its slot is handed back after its last line. **Never
+     `Serial.printf()` near the floor: it mallocs for any line over 64
+     bytes.** Residual: `availableForWrite()` takes the CDC TX lock (100 ms
+     timeout), so it can wait behind *another* task's blocked print.
+     `[heap] new min` below 20 KB carries the sampler's own lowest sample
+     (if that never went under 16 KB, the dip was shorter than 1 ms:
+     `airradar_heap_unseen_lows_total`) and asks for one capture, so a
+     short dip still gets a task list. A lower minimum arriving while that
+     line waits replaces its values and the capture it announced survives;
+     its largest block is not re-read (a heap walk) and prints `n/a`
+     rather than a value from another moment. The `dip over` record carries the
+     history too, so the bottom and the rise are on the console.
+   The thresholds are derived in `config.h` from the trap's own measured
+   cost (about 4.8 KB internal: it moves RC7's normal 26-27 KB lows to
+   about 22 KB).
+   Rejected: `heap_caps_monitor_local_minimum_free_size_start()` (it
+   repurposes the very minimum `airradar_heap_min` reads) and `lwip_fcntl`
+   for socket counts (it takes the core lock). The socket count reads
+   `lwip_socket_dbg_get_socket()`, straight-line address arithmetic over a
+   static table (disassembled from the shipped `liblwip.a`) plus one aligned
+   load per slot: a read, not a raw lwIP call in rule 42's sense. The bench
+   self-test (`-DAR_HEAPTRAP_SELFTEST`) drives the heap to the floor on
+   purpose and must never ship (`#if AR_HEAPTRAP_SELFTEST`, default 0):
+   `tools/release-build.sh` refuses a `build_opt.h` that sets it or
+   `AR_DIAG`, and runs `tests/release/release-elf-gates.sh` -- the
+   no-diag check (the tag, `selfTestRun`/`selfTestLoop`, and the trap's
+   metric present), the IRAM check and the OTA rollback hook -- on every
+   release ELF. A probe that only runs on the
+   bench cannot catch a fault that takes a day to arrive.
 
 ## Threading contract
 
@@ -660,6 +768,12 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
 - A task ends by clearing its flag and calling `vTaskDelete(NULL)`, which
   **never returns** — see rule 17, which is the most expensive lesson in this
   file.
+- One long-lived task is the exception: the heap trap's sampler (rule 44),
+  core 1, priority 2, polling every 1 ms. It reads flags and heap counters,
+  is the single writer of its PSRAM history and event log, writes only its
+  own snapshot, episode-end and TLS-session slots (ready flag last,
+  release/acquire), and never touches LVGL, `g_tracks`, `g_set` or NVS;
+  loop() prints what it took, through the non-blocking gate.
 
 ## Architecture that matters when modifying
 

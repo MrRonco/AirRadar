@@ -161,6 +161,12 @@ void settingsSaveFavs() {
 // ============================================================
 static volatile bool s_tlsBusy = false;
 static volatile bool s_tlsYieldWanted = false;   // an essential caller waits
+// Who holds the slot, for the heap trap (rule 44): the granted task's handle
+// (one aligned word, read without the lock) and its name, copied at the grant
+// so nobody has to dereference a handle whose task may already be gone.
+static void* volatile s_tlsHolder = nullptr;
+static char s_tlsHolderName[AR_HEAPTRAP_NAME_LEN] = "";
+static uint32_t s_tlsGrantMs = 0;                // millis() at the grant (review H2.2)
 
 // Both tests matter: total free covers the handshake's many small allocations,
 // largest-block covers mbedTLS's single ~16.4 KB contiguous record buffer.
@@ -189,7 +195,13 @@ bool tlsTryAcquire(bool essential) {
   TlsDecision d;
   portENTER_CRITICAL(&g_dataMux);
   d = tlsDecide(s_tlsBusy, s_tlsYieldWanted, essential, heapOk);
-  if (d == TLS_GRANT) { s_tlsBusy = true; got = true; }
+  if (d == TLS_GRANT) {
+    s_tlsBusy = true;
+    s_tlsHolder = xTaskGetCurrentTaskHandle();
+    strlcpy(s_tlsHolderName, pcTaskGetName(NULL), sizeof s_tlsHolderName);
+    s_tlsGrantMs = millis();
+    got = true;
+  }
   portEXIT_CRITICAL(&g_dataMux);
   if (d == TLS_DENY_HEAP) g_tlsShedCount++;   // shed eye-candy before the feed starves
   // Pair this against heap_free over time and the per-session leak falls out as
@@ -207,9 +219,23 @@ bool tlsGateOpen() {
 void tlsSetYieldWanted(bool on) { s_tlsYieldWanted = on; }
 bool tlsYieldRequested() { return s_tlsYieldWanted; }
 
+void* tlsHolderTask() { return s_tlsHolder; }
+
+bool tlsHolderName(char* out, size_t cap, uint32_t* grantMs) {
+  if (!out || !cap) return false;
+  portENTER_CRITICAL(&g_dataMux);
+  const bool held = s_tlsHolder != nullptr;
+  strlcpy(out, held ? s_tlsHolderName : "", cap);
+  if (grantMs) *grantMs = held ? s_tlsGrantMs : 0;
+  portEXIT_CRITICAL(&g_dataMux);
+  return held;
+}
+
 void tlsRelease() {
   portENTER_CRITICAL(&g_dataMux);
   s_tlsBusy = false;
+  s_tlsHolder = nullptr;
+  s_tlsHolderName[0] = '\0';
   portEXIT_CRITICAL(&g_dataMux);
 }
 

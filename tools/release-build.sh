@@ -184,6 +184,19 @@ if [ "$hostrc" -ne 0 ] || [ "$hostpass" -ne "$HOST_SUITES" ] || [ "$hostfail" -n
 fi
 printf '%s\n' "$hostout" | grep 'failed checks' | sed 's/^/   /' || true
 
+# ---- build options: no bench-only image (heap trap review round 1) ----------
+# build_opt.h is passed to every compile, so a -DAR_HEAPTRAP_SELFTEST or
+# -DAR_DIAG left in it from a bench session would build the self-test (which
+# drives internal RAM to the floor a minute after boot) or the heap walk
+# (which prints raw heap bytes) into a signed release. The ELF gates below
+# would catch both; this says why before a minute of compiling.
+step "build options"
+if bad_opts=$(grep -nE '(^|[[:space:]])-D[[:space:]]*AR_(HEAPTRAP_SELFTEST|DIAG)([=[:space:]]|$)' "$SKETCH/build_opt.h"); then
+  printf '%s\n' "$bad_opts" | sed 's/^/   build_opt.h:/'
+  die "build_opt.h defines a bench-only build option (above): remove it, a release never carries it"
+fi
+echo "   no bench-only options in build_opt.h"
+
 # ---- compile ------------------------------------------------------------------
 # -ffile-prefix-map covers __FILE__, assert strings and debug info alike
 # (it implies -fmacro-prefix-map and -fdebug-prefix-map). Everything the build
@@ -230,6 +243,16 @@ if ! lockout=$("$REPO/tests/release/dns-clear-locked.sh" "$ELF" "$XBIN"); then
   src/net/dns_lock.cpp is intact. Never edit the check to pass. Not releasing"
 fi
 echo "$lockout" | sed 's/^/   /'
+
+# ---- release ELF gates (heap trap review round 1, sec-M3 / code-M4) ---------------
+# no-diag-endpoints, heaptrap-iram (rule 44) and ota-rollback-hook (S7a), all
+# of them every time, through one script so none can be left out of a release.
+step "release ELF gates"
+if ! gateout=$("$REPO/tests/release/release-elf-gates.sh" "$ELF" "$XBIN" 2>&1); then
+  printf '%s\n' "$gateout" | sed 's/^/   /'
+  die "a release ELF gate failed (above). This build was --clean: fix the source, never the gate. Not releasing"
+fi
+printf '%s\n' "$gateout" | sed 's/^/   /'
 
 # ---- prove no host path survived -------------------------------------------------
 # The bootloader is prebuilt by Espressif and the app is ours; both are checked.

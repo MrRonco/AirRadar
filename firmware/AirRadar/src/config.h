@@ -557,6 +557,128 @@
 // lost, never overwritten in place.
 #define AR_WIFI_DISC_LOG_SLOTS          8
 
+// The internal-heap trap (rule 44, logic/heap_trap, svc/heaptrap). RC7's 24 h
+// soak saw airradar_heap_min fall to 744, then 560, then 524 B, every 6-12 h,
+// each time beside a route TLS fetch, and nothing measured could say what
+// held the RAM. Release code: it prints sizes, task names, route paths and
+// code addresses, never heap bytes, URLs or queries.
+//
+// The thresholds, re-derived with the trap's own cost (review round 1, M3).
+// RC7's normal lows (the TLS handshake peak over a whole healthy day) were
+// 26-27 K. The trap takes about 4.8 K of internal RAM at boot, before
+// anything else -- measured on the linked ELF: 3,072 B sampler stack, about
+// 350 B TCB, 815 B of statics (the failure ring and its lock, the dip
+// machine, the print gate) and 631 B of IRAM hook, which on the S3 comes out
+// of the same SRAM -- so on RC8 the same handshake peaks at about 21.5-22.5 K
+// (an estimate: HIL 32 b measures it at hour 1). Its history, event log and
+// table, snapshot and task scratch (about 6 K) are PSRAM.
+//   * DIP_BYTES 16 K: 5.5-6.5 K under the new normal low, so normal running
+//     never trips it, and far above the field lows (0.5-0.75 K), so a real
+//     dip is captured on the way down while whatever is taking the RAM is
+//     still alive. Lower would buy margin at the cost of capturing later.
+//   * re-arm at DIP_BYTES + HYST_BYTES = 20 K: still under the new normal
+//     low, so a dip that recovers to normal ends its episode.
+//   * LOG_MIN_BYTES 20 K: under the new normal low, so a healthy panel prints
+//     no "[heap] new min" line once it has run a few handshakes (24 K would
+//     now sit above it and print on every healthy boot). A line means an
+//     abnormal low.
+// The TLS gate is unaffected: its floors (45 K free, 20 K largest) sit far
+// below the ~148 K free and ~45 K largest block of a steady RC8.
+#define AR_HEAPTRAP_DIP_BYTES      (16 * 1024)
+#define AR_HEAPTRAP_HYST_BYTES      (4 * 1024)
+// Within one episode the sampler captures again when free has fallen this far
+// below the last capture, up to SNAPS_PER_DIP captures, so the heap state is
+// also taken near the bottom. Only the first capture walks the task list
+// (uxTaskGetSystemState scans every stack under the kernel lock, review M2);
+// the deeper ones carry the event log, which names every task that started
+// or ended since.
+#define AR_HEAPTRAP_DEEPER_BYTES    (4 * 1024)
+#define AR_HEAPTRAP_SNAPS_PER_DIP      3
+// loop() prints "[heap] new min" for every new low of the minimum-ever
+// watermark (airradar_heap_min) under this, and asks the sampler for one
+// capture when the low is MIN_CAPTURE_STEP under the last one it captured
+// (review M1): a dip too short for the sampler still gets a task list.
+#define AR_HEAPTRAP_LOG_MIN_BYTES  (20 * 1024)
+#define AR_HEAPTRAP_MIN_CAPTURE_STEP (4 * 1024)
+// The sampler: one heap_caps_get_free_size() per tick, pinned to core 1 just
+// above loop() (priority 1), so it preempts loop's own allocations and does
+// not compete with core 0's Wi-Fi, lwIP and network tasks for the CPU it needs
+// to run there. The stack is internal RAM; its buffers are PSRAM.
+#define AR_HEAPTRAP_PERIOD_MS          1
+#define AR_HEAPTRAP_CORE               1
+#define AR_HEAPTRAP_PRIO               2
+#define AR_HEAPTRAP_STACK           3072
+// Failed allocations queued by the alloc-failed hook for loop() to print. A
+// full ring drops the NEWEST record and counts it: the first failure of a
+// burst is the one that names the cause. Each record carries PCS caller
+// addresses (resolve with addr2line against the release ELF).
+#define AR_HEAPTRAP_RING               8
+#define AR_HEAPTRAP_PCS                5
+// The hook runs on the failing task's own stack. With less than BT_MARGIN
+// left below the stack pointer it records the free value and no callers
+// (the unwinder's two frames need about 150 B past the hook's own 112 B);
+// with less than READ_MARGIN it reads nothing at all, because even
+// heap_caps_get_free_size is a call chain with frames of its own (review
+// round 3, R3-L1). The rest of each figure is margin for a task that was
+// already near its end.
+#define AR_HEAPTRAP_BT_STACK_MARGIN    512
+#define AR_HEAPTRAP_READ_STACK_MARGIN  256
+// Tasks one snapshot can list (uxTaskGetSystemState refuses a smaller array
+// outright). A configured panel runs about 25.
+#define AR_HEAPTRAP_MAX_TASKS         40
+#define AR_HEAPTRAP_NAME_LEN          16   // = CONFIG_FREERTOS_MAX_TASK_NAME_LEN
+// The sampler's free-heap history (review H2): the last HIST_FINE samples
+// (1 ms each), and HIST_COARSE buckets each holding the lowest of
+// HIST_COARSE_STEP samples. A snapshot prints HIST_SHOW values of each:
+// the last 128 ms in 8 ms steps and the last 2,048 ms in 128 ms steps.
+#define AR_HEAPTRAP_HIST_FINE        128
+#define AR_HEAPTRAP_HIST_COARSE       64
+#define AR_HEAPTRAP_HIST_COARSE_STEP  32
+#define AR_HEAPTRAP_HIST_SHOW         16
+// The sampler's event log: every start and end of a network task, TLS grant
+// and release, and web handler it sees (1 ms resolution). A snapshot prints
+// the newest SNAP_EVENTS.
+#define AR_HEAPTRAP_EVENTS            32
+#define AR_HEAPTRAP_SNAP_EVENTS       12
+// Console output is rate-limited and never blocks loop() (review H1): at
+// most PER_PASS lines a loop pass and PER_SEC a second, each written only
+// when the console can take it whole. A line the console has refused for
+// STALE_MS is dropped and counted in airradar_heaptrap_overflow_total.
+#define AR_HEAPTRAP_PRINT_PER_PASS     2
+#define AR_HEAPTRAP_PRINT_PER_SEC     40
+#define AR_HEAPTRAP_PRINT_STALE_MS  2000
+// After the console says "no room", the gate does not ask again for this
+// long: each availableForWrite() can sit up to 100 ms on the CDC TX lock
+// behind another task's blocked write (review round 3, R3-L2). The stale
+// clock keeps running, so a refused line is still dropped on time.
+#define AR_HEAPTRAP_PRINT_BACKOFF_MS   50
+// Once, from this long after boot, loop() prints the steady heap ("[heap]
+// baseline": free, largest, blocks used and free) that a dip's block counts
+// are read against (HIL 32 b; review round 3, code R3-L3). One heap walk.
+#define AR_HEAPTRAP_BASELINE_AT_MS  600000
+// ...at the first loop pass from then with no network task busy and no TLS
+// holder, so it is not a handshake's low; after this much longer it is taken
+// regardless and says "not idle" (review round 4, R4-L2).
+#define AR_HEAPTRAP_BASELINE_GIVEUP_MS  300000
+// Bench only: -DAR_HEAPTRAP_SELFTEST=1 builds a self-test that proves the trap
+// fires (HIL 32 a). A release must never define it: release-build.sh refuses
+// a build_opt.h that does, and no-diag-endpoints.sh fails a release ELF that
+// carries its tag or its function. About AT_MS after boot, once no network
+// task is alive, loop() allocates internal RAM in CHUNK steps until free is
+// below TARGET, requests FAIL_BYTES (more internal RAM than exists), holds
+// for HOLD_MS so the sampler sees the dip, then frees everything.
+#ifndef AR_HEAPTRAP_SELFTEST
+#define AR_HEAPTRAP_SELFTEST 0
+#endif
+#define AR_HEAPTRAP_SELFTEST_AT_MS        60000
+#define AR_HEAPTRAP_SELFTEST_WAIT_MS      60000   // most it waits for idle tasks
+#define AR_HEAPTRAP_SELFTEST_CHUNK         1024
+#define AR_HEAPTRAP_SELFTEST_TARGET  (AR_HEAPTRAP_DIP_BYTES - 2048)
+#define AR_HEAPTRAP_SELFTEST_HOLD_MS        100
+#define AR_HEAPTRAP_SELFTEST_FAIL_BYTES (1024 * 1024)
+#define AR_HEAPTRAP_SELFTEST_MAX_BLOCKS     192
+#define AR_HEAPTRAP_SELFTEST_TAG   "[heap] selftest"
+
 // --- first run and Wi-Fi provisioning: layout (review C-L5) ---
 // Every overlay screen's close button: 52 px square (9.9 mm), its right edge
 // 24 px in from the screen's, 22 px down.
