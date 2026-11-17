@@ -655,10 +655,12 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      heap lock once per failure, inside the failing task**. A record it
      could not read says so (`free not read in an ISR / with the cache off
      / (ring full)`), never a fabricated 0. It keeps five caller PCs from
-     `esp_backtrace_get_next_frame` (IRAM; resolve with addr2line) --
-     unless the stack pointer is within 512 B of the task's stack start
-     (`pxTaskGetStackStart`, IRAM), because the unwind runs on the failing
-     task's own stack; then it says `callers not read: stack low`. Only a
+     `esp_backtrace_get_next_frame` (IRAM; resolve with addr2line). **Its
+     first act is to measure the failing task's stack** (the SP register
+     against `pxTaskGetStackStart`, both IRAM), because everything after
+     runs there: under 512 B left it reads free but no callers (`callers
+     not read: stack low`), under 256 B it reads nothing at all (`free not
+     read: stack low`), since even the free read is a call chain. Only a
      `loopTask` unwind is proven on the bench; one from Wi-Fi or mbedTLS is
      proven in the field or not at all (HIL 32 b). The
      function-name pointer is kept only if `esp_ptr_in_drom()`.
@@ -686,7 +688,11 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      capture (and a new-minimum capture) takes the two walks under a lock,
      the task list (`uxTaskGetSystemState`, kernel lock) and
      `heap_caps_get_info` (heap lock), and every capture prints its own
-     cost in us. The history is counted in samples and printed with the
+     cost in us. So the captures nearest the bottom carry **no block
+     counts**: the block structure is the edge's (about 16 KB), and the
+     bottom is read from the history. Ten minutes after boot loop() prints
+     one `[heap] baseline` (free, largest, blocks used and free) for the
+     edge's counts to be read against. The history is counted in samples and printed with the
      time they actually spanned, because a late tick stretches it. Re-arm at
      threshold + 4 KB. PSRAM is safe here because **no ordinary task runs
      while the cache is off** (the flash op suspends its own core's
@@ -699,7 +705,9 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      through a host-tested gate: at most 2 a pass and 40 a second, each
      written only when `Serial.availableForWrite()` can take it whole (or
      no host is connected, where the CDC write discards) -- asked at most
-     once a pass, and only for a line the budgets would let out; a line refused
+     once a pass, only for a line the budgets would let out, and not again
+     for 50 ms after a "no room"; each line written is charged its 8-byte
+     ring header and alignment as well as its bytes; a line refused
      for 2 s is dropped and counted. A snapshot goes out a line or two a
      pass and its slot is handed back after its last line. **Never
      `Serial.printf()` near the floor: it mallocs for any line over 64
@@ -709,8 +717,9 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      (if that never went under 16 KB, the dip was shorter than 1 ms:
      `airradar_heap_unseen_lows_total`) and asks for one capture, so a
      short dip still gets a task list. A lower minimum arriving while that
-     line waits replaces its values but not its largest block (a heap walk)
-     nor the capture it announced. The `dip over` record carries the
+     line waits replaces its values and the capture it announced survives;
+     its largest block is not re-read (a heap walk) and prints `n/a`
+     rather than a value from another moment. The `dip over` record carries the
      history too, so the bottom and the rise are on the console.
    The thresholds are derived in `config.h` from the trap's own measured
    cost (about 4.8 KB internal: it moves RC7's normal 26-27 KB lows to
