@@ -502,7 +502,7 @@ class FailDetail(unittest.TestCase):
                                       (3, "or", "a10, a0, a0"), (2, "retw.n", "")])
         fails, _ = fx.scan()
         self.assertEqual(len(fails), 1)
-        self.assertIn("[nearest stream start 0x42000003; bytes a5 0f 00; stored as a word at: none]", fails[0])
+        self.assertIn("[nearest stream start before it 0x42000003; bytes a5 0f 00; stored as a word at: none]", fails[0])
 
     def test_stored_address_is_named(self):
         fx = Fixture()

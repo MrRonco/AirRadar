@@ -18,8 +18,9 @@
 #     ar_lwip_getaddrinfo_counted();
 #   - only ar_dns_clear_cache_bare() refers to dns_clear_cache, only the
 #     wrapper refers to the bare helper, and nothing calls the helper directly
-#     (a call/j byte pattern is ignored only when it is proved to lie inside a
-#     real instruction: tests/release/xtensa_stream.py; the count is printed);
+#     (a call/j byte pattern is ignored only when it lies inside a real
+#     instruction of the reachable stream, under the one assumption
+#     tests/release/xtensa_stream.py states; the count is printed);
 #   - the wrapper calls coreLockRun(ar_core_lock_ops, ar_dns_clear_cache_bare);
 #   - ar_core_lock_ops holds the four port functions in order, and each makes
 #     exactly the lwIP port calls it stands for (the holder and initialised

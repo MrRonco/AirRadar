@@ -34,37 +34,54 @@ What it establishes, and how:
    The byte scan also finds patterns made of parts of real instructions
    (rc8r4: a call12 in the middle of LVGL's call8 lv_obj_transform_point;
    about one build in seven had one). Such a hit is ignored, and counted,
-   only if it lies strictly inside an instruction that both decoders hold:
-   the stream rebuilt by recursive descent from every function entry
-   (tests/release/xtensa_stream.py: fall-through, plus every direct branch,
-   jump, loop and call target) and objdump's listing, with the same start and
-   length. objdump alone cannot be trusted for this: its linear sweep runs
+   only if it lies strictly inside an instruction that both decoders hold
+   with the same start and length: objdump's listing, and the stream rebuilt
+   by recursive descent (tests/release/xtensa_stream.py) from every function
+   entry and every C++ landing pad in .eh_frame (tests/release/eh_frame.py),
+   following fall-through plus every direct branch, jump, loop and call
+   target. objdump alone cannot be trusted for this: its linear sweep runs
    through the alignment pad that follows a jump or a return and shows the
    real instruction at the next branch target as the middle of another. In
-   rc8r4 that is 4,695 branch targets and 9,519 reachable instructions. A
-   hit at an instruction boundary of either decode fails. The stream's
+   rc8r4 that is 4,695 branch targets and 9,519 reachable instructions.
+   Even then the hit is not ignored if any word stored in the image, outside
+   the stream's own instruction bytes, points strictly inside an instruction
+   of the same straight run (fall-through to the next stop): something enters
+   that run out of step with the decode, such as a jump table case.
+   A hit at an instruction boundary of either decode fails. The stream's
    decoder is checked against every instruction objdump listed (length,
-   target, fall-through); if it disagrees anywhere, or the stream overlaps
-   itself, no hit is ignored.
+   target, fall-through); if it disagrees anywhere, the stream overlaps
+   itself, or the exception tables cannot be read, no hit is ignored.
+   THE ASSUMPTION, which this does not prove: inside a function symbol's
+   range, an instruction that can fall through (a call included) is followed
+   by an instruction. Compiled code keeps it (the assembler pads with no-ops
+   wherever execution can fall through, and with anything only after a jump
+   or a return). Data or padding straight after a call to a function that
+   never returns breaks it: the stream walks into it as code, exactly as
+   objdump does. A real call there that something reaches indirectly, with
+   neither a stored address nor a landing pad pointing at it, would be
+   ignored (test_dns_clear_decode.py pins this case).
    Still over-approximated, so these fail although they may be coincidences:
    patterns in bytes no function symbol covers (literal pools, padding,
-   vectors), in a function objdump did not list, and in code reached only
-   indirectly (switch jump tables, C++ landing pads). Measured with 3,000
-   function entries as pretend targets on rc7 and rc8r3/r4, a target had a
-   non-boundary pattern 7-9% of the time before and 1.0-1.5% after, so a build
-   (two targets) still stops falsely about once in 35-50. Read the
-   disassembly at the address; never edit the check to pass. The address
-   word scan is unchanged: a coincidental word in code measured 0.07% per
-   target, and dropping unaligned or in-code words would miss a packed
-   pointer.
+   vectors), in a function objdump did not list, in code reached only
+   through a jump table, and in a run a stored word enters out of step.
+   Measured with 3,000 function entries as pretend targets on rc7 and
+   rc8r3/r4, a target had a non-boundary pattern 7-9% of the time before and
+   1.1-1.5% after, so a build (two targets) still stops falsely about once in
+   35-50. A FAIL line for such a pattern names the nearest stream start, the
+   bytes and any word that stores the address: decode from there, never from
+   the whole listing; never edit the check to pass. The address word scan is
+   unchanged: a coincidental word in code measured 0.07% per target, and
+   dropping unaligned or in-code words would miss a packed pointer.
 4. The core's hostByName() calls the wrapper and resolves through
    ar_lwip_getaddrinfo_counted().
 
 What it cannot see: an address computed at run time (a constant plus an
-offset, built by arithmetic), a call into the middle of a function, or a
-real call hidden in the bytes of another real instruction (code that jumps
-into the middle of its own instructions). All need code written to defeat
-the check; review is the guard there.
+offset, built by arithmetic), a call into the middle of a function, a real
+call hidden in the bytes of another real instruction (code that jumps into
+the middle of its own instructions), or a real call in data-like bytes after
+a non-returning call that only an unrecorded indirect path reaches (the
+assumption above). All need code written to defeat the check, or
+hand-written assembly; review is the guard there.
 
 Exit 0 and one "ok" line, or exit 1 and one FAIL line per broken property
 and a "note" line; both say how many byte patterns were ignored.
@@ -76,6 +93,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I drops the script's directory
 from xtensa_stream import Stream, decode  # noqa: E402,F401  (decode: for the fixture tests)
+from eh_frame import landing_pads  # noqa: E402
 
 HOST = "_ZN14NetworkManager10hostByNameEPKcR9IPAddress"
 WRAP = "ar_dns_clear_cache_locked"
@@ -101,6 +119,8 @@ EXPECT = {
     "ar_core_lock_take":         (["sys_mutex_lock(lock_tcpip_core)", "sys_thread_tcpip(1)"], False),
     "ar_core_lock_give":         (["sys_thread_tcpip(2)", "sys_mutex_unlock(lock_tcpip_core)"], False),
 }
+# The reasons stray_branches() gives for a hit that is not an instruction boundary.
+UNPROVEN = ("(not inside", "(not classified", "(inside a reachable instruction, but")
 SHF_ALLOC, SHF_EXECINSTR, SHT_PROGBITS, SHT_SYMTAB, STT_FUNC = 0x2, 0x4, 1, 2, 2
 
 HEAD = re.compile(r"^([0-9a-f]+) <(.+)>:$")
@@ -208,12 +228,41 @@ class Elf:
                     out.add((value, value + sz))
         return sorted(out)
 
+    def read(self, vaddr, n):
+        """n bytes at vaddr from a loaded section, or ValueError."""
+        for _, _, _, addr, off, size in self.loaded():
+            if addr <= vaddr and vaddr + n <= addr + size:
+                return self.data[off + vaddr - addr:off + vaddr - addr + n]
+        raise ValueError(f"{n} byte(s) at {vaddr:#x} are in no loaded section")
+
+    def symbol(self, name):
+        """The value of the first symbol called name, or None."""
+        want = name.encode()
+        for typ, off, size, link in ((r[1], r[4], r[5], r[6]) for r in self.raw):
+            if typ != SHT_SYMTAB:
+                continue
+            stroff = self.raw[link][4]
+            for k in range(16, size - 15, 16):
+                at, value = struct.unpack_from("<II", self.data, off + k)
+                if self.data[stroff + at:stroff + at + len(want) + 1] == want + b"\0":
+                    return value
+        return None
+
     def stream(self, fn):
         """The reachable instruction stream, checked against fn (functions()'s
-        listing). Built once: it walks the whole image."""
+        listing), with every exception landing pad as an extra entry. Built
+        once: it walks the whole image."""
         if self._stream is None or self._stream[0] is not fn:
             listing = {i[0]: i[1:] for insns in fn.values() for i in insns if i}
-            self._stream = (fn, Stream(self.code(), self.function_ranges(), listing))
+            pads, broken, eh = set(), None, self.symbol("__eh_frame")
+            if eh is not None:
+                try:
+                    pads = landing_pads(self.read, eh)
+                except ValueError as e:
+                    broken = f"the exception tables could not be read ({e})"
+            data = [(addr, self.data[off:off + size]) for _, _, _, addr, off, size in self.loaded()]
+            self._stream = (fn, Stream(self.code(), self.function_ranges(), listing,
+                                       roots=pads, data=data, broken=broken))
         return self._stream[1]
 
     def word_hits(self, value):
@@ -306,11 +355,13 @@ def stray_branches(elf, fn, target, name, referrer, inside):
     for pc, kind in elf.branch_hits(target):
         if pc in inside:
             continue
-        why = elf.stream(fn).classify(pc)
+        stream = elf.stream(fn)
+        why = stream.classify(pc)
         if why is None:
             ignored += 1
         else:
-            fails.append(f"{kind} to {name} at {pc:#x}, outside {referrer}(){why}")
+            detail = stream.describe(pc) if why else ""
+            fails.append(f"{kind} to {name} at {pc:#x}, outside {referrer}(){why}{detail}")
     return fails, ignored
 
 
@@ -409,11 +460,14 @@ def main(dis_path, nm_path, elf_path):
             print("     only build_opt.h changes): rebuild with `arduino-cli compile --clean`, or delete")
             print("     the IDE's build folder for the sketch; or build_opt.h lacks the rule 42 lines")
             print("     (tools/policy-check.sh says which). Then check again.")
-        elif all("(not inside" in f or "(not classified" in f for f in fails):
+        elif all(any(r in f for r in UNPROVEN) for f in fails):
             print("HINT every failure is a call/j byte pattern that is not an instruction boundary but")
-            print("     that the check could not prove to be the inside of a real instruction (it errs")
-            print("     that way: see dns_clear_locked.py). Read the disassembly at each address.")
-            print("     Never edit this check to pass.")
+            print("     that the check could not show lies inside a real instruction. Decode it from the")
+            print("     nearest stream start its FAIL line names (objdump -d --start-address=<that>),")
+            print("     or from a branch target or stored address before it. Do not trust objdump's")
+            print("     whole-image listing there: it loses sync after alignment pads and shows a real")
+            print("     call as the middle of another instruction. A stored word at the hit means")
+            print("     something can enter there. Never edit this check to pass.")
         else:
             print("HINT firmware/AirRadar/build_opt.h or src/net/dns_lock.cpp does not match rule 42.")
             print("     Never edit this check to pass.")

@@ -17,15 +17,23 @@ So the stream is rebuilt here by recursive descent, the way a CPU can reach
 it: from every function symbol's entry, follow fall-through until an
 instruction that cannot fall through (j, jx, ret, retw, ill, rfe and the like,
 erring towards stopping), and start again at every direct branch, jump, loop
-or call target. Every byte the stream holds was proved to be an instruction
-by a path from an entry. Code reached only indirectly (a jump table, an
-exception landing pad) is not in it. It assumes what compiled code
-guarantees: inside a function symbol's range, an instruction that can fall
-through is followed by an instruction. The assembler pads only where nothing
-falls through (after a jump or a return), and pads elsewhere with no-ops.
-Hand-written assembly that put data straight after such an instruction would
-be decoded as code; where that went wrong, the overlap check below would most
-likely see it, but it is an assumption, not a proof.
+or call target. The caller adds every C++ landing pad as an entry too
+(eh_frame.py). Code reached only through a jump table is not in it.
+
+Every instruction it holds has a path from an entry, under one assumption
+that it does not prove: inside a function symbol's range, an instruction
+that can fall through (a call included) is followed by an instruction.
+Compiled code keeps it: the assembler pads with no-ops wherever execution can
+fall through, and with anything only after a jump or a return. Data or
+padding straight after a call to a function that never returns breaks it:
+the walk decodes it as code, exactly as objdump does, so a real call inside
+it that something reaches indirectly would sit "inside" an instruction both
+decoders agree on. Two things narrow that: a landing pad there is walked (the
+overlap then fails closed), and a hit is never ignored when a word stored in
+the image points strictly inside an instruction of the same straight run
+(a jump table case, a function pointer). What is left is a reach no table,
+pointer or landing pad records, which is the computed-address case the
+checker already lists as unseen.
 
 Its decoder is checked against objdump on every instruction objdump listed:
 length, target and whether it can fall through. On any disagreement, or if the
@@ -33,6 +41,7 @@ stream overlaps itself, nothing is classified and every hit fails.
 """
 import bisect
 import re
+import struct
 
 # objdump's spellings (".n" stripped) of instructions that never fall through.
 STOP_MNEMONICS = {"j", "jx", "ret", "retw", "ill", "rfe", "rfue", "rfde", "rfwo", "rfwu",
@@ -107,17 +116,24 @@ def decode(v, pc):
 class Stream:
     """segments: [(address, bytes)] of the executable sections; funcs:
     [(start, end)] of every function symbol in them; listing: {address:
-    (bytes, mnemonic, operands)} of everything objdump decoded."""
+    (bytes, mnemonic, operands)} of everything objdump decoded; roots: more
+    entries to walk (exception landing pads); data: [(address, bytes)] of
+    every loaded section, searched for stored addresses; broken: a reason
+    to classify nothing, decided by the caller (unreadable exception tables)."""
 
-    def __init__(self, segments, funcs, listing):
+    def __init__(self, segments, funcs, listing, roots=(), data=None, broken=None):
         self.listing = listing
         self._segs = sorted(segments)
         self._seg_at = [s[0] for s in self._segs]
+        self._data = sorted(data if data is not None else segments)
         self._ext = self._extents(funcs)
         self._ext_at = [e[0] for e in self._ext]
-        self.insns = self._walk(sorted({f[0] for f in funcs}))
+        self._stops = set()
+        self.insns = self._walk(sorted({f[0] for f in funcs} | set(roots)))
         self._starts = sorted(self.insns)
-        self.broken = self._disagreement() or self._overlap()
+        self._run = self._runs()
+        self._suspect = None
+        self.broken = broken or self._disagreement() or self._overlap()
 
     @staticmethod
     def _extents(funcs):
@@ -158,9 +174,69 @@ class Stream:
                 if target is not None:
                     work.append(target)
                 if not falls:
+                    self._stops.add(at)
                     break
                 at += n
         return insns
+
+    def _runs(self):
+        """For each stream start, in order, the id of its straight run: a run
+        goes on while an instruction can fall through and the next one starts
+        where it ends."""
+        run, out, prev = -1, [], None
+        for a in self._starts:
+            if prev is None or prev in self._stops or prev + self.insns[prev] != a:
+                run += 1
+            out.append(run)
+            prev = a
+        return out
+
+    def _container(self, pc):
+        """Index of the stream instruction strictly containing pc, or None."""
+        i = bisect.bisect_right(self._starts, pc) - 1
+        if i >= 0 and self._starts[i] < pc < self._starts[i] + self.insns[self._starts[i]]:
+            return i
+        return None
+
+    def _suspects(self):
+        """{run id: (where, value)}: a 4-byte word anywhere in the loaded
+        image, outside the stream's own instruction bytes, whose value lands
+        strictly inside an instruction of that run. Whatever reaches that
+        address (a jump table, a function pointer) enters the run out of step
+        with the stream's decode, so nothing in the run is ignored."""
+        if self._suspect is None:
+            self._suspect = {}
+            lo, hi = self._seg_at[0], self._segs[-1][0] + len(self._segs[-1][1])
+            for addr, blob in self._data:
+                for shift in range(4):
+                    n = (len(blob) - shift) // 4
+                    for k, (value,) in enumerate(struct.iter_unpack("<I", blob[shift:shift + 4 * n])):
+                        if not lo <= value < hi or value in self.insns:
+                            continue
+                        i, at = self._container(value), addr + shift + 4 * k
+                        if i is not None and self._container(at) is None and at not in self.insns:
+                            run = self._run[i]
+                            self._suspect[run] = min(self._suspect.get(run, (at, value)), (at, value))
+        return self._suspect
+
+    def stored_at(self, value):
+        """Every address in the loaded image holding value as a 4-byte word."""
+        pat, out = struct.pack("<I", value), []
+        for addr, blob in self._data:
+            i = blob.find(pat)
+            while i >= 0:
+                out.append(addr + i)
+                i = blob.find(pat, i + 1)
+        return out
+
+    def describe(self, pc):
+        """Where to start reading a hit the stream did not prove."""
+        i = bisect.bisect_right(self._starts, pc) - 1
+        near = f"{self._starts[i]:#x}" if i >= 0 else "none"
+        v = self.word(pc)
+        raw = " ".join(f"{(v >> s) & 0xFF:02x}" for s in (0, 8, 16)) if v is not None else "?"
+        stored = ", ".join(f"{a:#x}" for a in self.stored_at(pc)[:4]) or "none"
+        return f" [nearest stream start before it {near}; bytes {raw}; stored as a word at: {stored}]"
 
     def _disagreement(self):
         for at in sorted(self.listing):
@@ -198,5 +274,14 @@ class Stream:
         if i >= 0:
             s = self._starts[i]
             if pc < s + self.insns[s] and self.listing.get(s, (0,))[0] == self.insns[s]:
-                return None
+                return self._veto(i)
         return f" ({NOT_INSIDE})"
+
+    def _veto(self, i):
+        """None, or why a hit inside stream instruction i is still not ignored."""
+        hit = self._suspects().get(self._run[i])
+        if hit is None:
+            return None
+        return (f" (inside a reachable instruction, but the word at {hit[0]:#x} holds {hit[1]:#x}, "
+                "inside the same straight run of the stream: code entered there may be out of "
+                "step with this decode)")
