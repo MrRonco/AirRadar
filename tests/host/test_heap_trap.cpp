@@ -50,8 +50,17 @@ HeapSnap snapFixture() {
   s.walked = 1;
   s.samplerLow = 14848; s.captureUs = 412; s.walkUs = 380; s.tlsAgeMs = 1840;
   s.allocBlocks = 912; s.freeBlocks = 37; s.allocBytes = 131072;
-  s.fineN = 3; s.fine[0] = 30000; s.fine[1] = 29000; s.fine[2] = 15872;
-  s.coarseN = 2; s.coarse[0] = 152000; s.coarse[1] = 30000;
+  s.infoRead = 1;
+  s.hist.fineN = 3; s.hist.fine[0] = 30000; s.hist.fine[1] = 29000; s.hist.fine[2] = 15872;
+  s.hist.coarseN = 2; s.hist.coarse[0] = 152000; s.hist.coarse[1] = 30000;
+  s.hist.fineSpanMs = 23; s.hist.coarseSpanMs = 255;
+  // The last start and end of each kind (review round 2, R2-M1).
+  s.last.onMs[HEK_ISS] = 68000; s.last.offMs[HEK_ISS] = 68300;
+  s.last.onMs[HEK_ROUTE] = 69394;
+  s.last.onMs[HEK_TLS] = 69400;
+  s.last.onMs[HEK_WEB] = 71230;
+  s.last.onSeen = (1u << HEK_ISS) | (1u << HEK_ROUTE) | (1u << HEK_TLS) | (1u << HEK_WEB);
+  s.last.offSeen = (1u << HEK_ISS);
   s.evN = 3;
   s.ev[0].ms = 69394; s.ev[0].kind = HEK_ROUTE; s.ev[0].on = 1;
   s.ev[1].ms = 69400; s.ev[1].kind = HEK_TLS; s.ev[1].on = 1;
@@ -280,6 +289,29 @@ TEST(heaptrap_record_without_a_read_carries_no_value) {
   CHECK_EQ(r.tail, r.head);
 }
 
+TEST(heaptrap_shallow_record_keeps_its_free_and_no_callers) {
+  HeapFailRing r;
+  heapFailRingInit(&r);
+  const uint32_t pcs[2] = {0x42001234u, 0x42005678u};
+  CHECK(heapFailPush(&r, 7, 32, 0x800, 4444, HFH_READ_SHALLOW, nullptr, "ipc0", pcs, 2));
+  HeapFailRec a;
+  CHECK(heapFailPeek(&r, &a));
+  CHECK_EQ((int)a.how, (int)HFH_READ_SHALLOW);
+  CHECK_EQ(a.freeInt, 4444u);
+  CHECK_EQ(a.pcs[0], 0u);                          // shallow: no unwind, whatever was passed
+}
+
+// Review round 2, sec R2-L4: the hook unwinds on the FAILING task's stack;
+// a task near its stack end gets no backtrace. Both values are IRAM-safe
+// reads (the stack pointer and the TCB's stack start).
+TEST(heaptrap_stack_room_for_the_unwind) {
+  CHECK(heapTrapStackRoom(0x3FC90400u, 0x3FC90000u, 512));           // 1,024 B left
+  CHECK(heapTrapStackRoom(0x3FC90200u, 0x3FC90000u, 512));           // exactly the margin
+  CHECK(!heapTrapStackRoom(0x3FC901FFu, 0x3FC90000u, 512));          // a byte short
+  CHECK(!heapTrapStackRoom(0x3FC8FF00u, 0x3FC90000u, 512));          // below the base: corrupt
+  CHECK(!heapTrapStackRoom(0x3FC90400u, 0, 512));                    // base unknown
+}
+
 TEST(heaptrap_ring_full_precheck_matches_the_push) {
   HeapFailRing r;
   heapFailRingInit(&r);
@@ -362,6 +394,14 @@ TEST(heaptrap_fail_line_names_size_caps_task_and_heap) {
   CHECK(has(fmtFail(r), ", free not read with the cache off\n"));
   r.how = HFH_BUSY;
   CHECK(has(fmtFail(r), ", free not read (ring full)\n"));
+  // Review round 2, sec R2-L4: free read, but too little stack to unwind.
+  r.how = HFH_READ_SHALLOW;
+  r.freeInt = 13824;
+  r.func = "heap_caps_malloc";
+  CHECK_EQ(fmtFail(r),
+           std::string("[heap] alloc failed: 1048576 B caps 0x804 in isr at 61234 ms, "
+                       "free 13824 (heap_caps_malloc); callers not read: stack low\n"));
+  r.func = nullptr;
   char b[64];
   heapTrapFormatLost(b, sizeof b, 3);
   CHECK_EQ((const char*)b, "[heap] 3 alloc failure record(s) lost: ring full\n");
@@ -378,25 +418,41 @@ TEST(heaptrap_snapshot_lines) {
            std::string("[heap] dip #1.1 busy feeder route iss; tls route held 1840 ms; yield 0; "
                        "tls_conn 592; sockets 5/16; loop web /metrics\n"));
   CHECK_EQ(snapLine(s, 3),
-           std::string("[heap] dip #1.1 free by 8 ms, oldest first: 30000 29000 15872\n"));
+           std::string("[heap] dip #1.1 free by 8 samples over 23 ms, oldest first: "
+                       "30000 29000 15872\n"));
   CHECK_EQ(snapLine(s, 4),
-           std::string("[heap] dip #1.1 free by 128 ms, oldest first: 152000 30000\n"));
-  CHECK_EQ(snapLine(s, 5), std::string("[heap] dip #1.1 event -1840 ms route start\n"));
-  CHECK_EQ(snapLine(s, 6), std::string("[heap] dip #1.1 event -1834 ms tls grant route\n"));
-  CHECK_EQ(snapLine(s, 7), std::string("[heap] dip #1.1 event -4 ms web /metrics\n"));
-  CHECK_EQ(snapLine(s, 8), std::string("[heap] dip #1.1 tasks 3, listed 3\n"));
-  CHECK_EQ(snapLine(s, 9), std::string("[heap] dip #1.1 task loopTask X p1 c1 hwm 5120\n"));
-  CHECK_EQ(snapLine(s, 10), std::string("[heap] dip #1.1 task route B p1 c0 hwm 4321 tls\n"));
-  CHECK_EQ(snapLine(s, 11), std::string("[heap] dip #1.1 task tiT R p18 c- hwm 1800 psram-stack\n"));
-  CHECK_EQ(snapLine(s, 12), std::string());        // past the last task
+           std::string("[heap] dip #1.1 free by 128 samples over 255 ms, oldest first: "
+                       "152000 30000\n"));
+  CHECK_EQ(snapLine(s, 5),
+           std::string("[heap] dip #1.1 last start/end, ms before: feeder -/- route 1840/- "
+                       "wx -/- iss 3234/2934 logo -/- map -/- tls 1834/- web 4/-\n"));
+  CHECK_EQ(snapLine(s, 6), std::string("[heap] dip #1.1 event -1840 ms route start\n"));
+  CHECK_EQ(snapLine(s, 7), std::string("[heap] dip #1.1 event -1834 ms tls grant route\n"));
+  CHECK_EQ(snapLine(s, 8), std::string("[heap] dip #1.1 event -4 ms web /metrics\n"));
+  CHECK_EQ(snapLine(s, 9), std::string("[heap] dip #1.1 tasks 3, listed 3\n"));
+  CHECK_EQ(snapLine(s, 10), std::string("[heap] dip #1.1 task loopTask X p1 c1 hwm 5120\n"));
+  CHECK_EQ(snapLine(s, 11), std::string("[heap] dip #1.1 task route B p1 c0 hwm 4321 tls\n"));
+  CHECK_EQ(snapLine(s, 12), std::string("[heap] dip #1.1 task tiT R p18 c- hwm 1800 psram-stack\n"));
+  CHECK_EQ(snapLine(s, 13), std::string());        // past the last task
+  // A table entry later than the capture (the sampler wrote it in the same
+  // tick) reads as +N, never as a wrapped number.
+  s.last.offMs[HEK_ISS] = 71236;
+  CHECK(has(snapLine(s, 5), " iss 3234/+2 "));
+  // Review round 2, sec R2-L3: a deeper capture takes no heap_caps_get_info
+  // walk, and says so rather than printing zeros.
+  s.infoRead = 0; s.index = 2;
+  CHECK_EQ(snapLine(s, 0),
+           std::string("[heap] dip #1.2 at 71234 ms: free 15872 largest n/a min 15104 "
+                       "psram 6123456; sampler low 14848; capture 412 us, walk 380 us\n"));
+  CHECK_EQ(snapLine(s, 1), std::string("[heap] dip #1.2 blocks not read: a deeper capture\n"));
 }
 
 TEST(heaptrap_snapshot_history_events_and_kinds) {
   HeapSnap s = snapFixture();
-  s.fineN = 0; s.coarseN = 0;
-  CHECK_EQ(snapLine(s, 3), std::string("[heap] dip #1.1 free by 8 ms, oldest first: none\n"));
-  CHECK_EQ(snapLine(s, 4), std::string("[heap] dip #1.1 free by 128 ms, oldest first: none\n"));
-  s.fineN = 200; s.coarseN = 200;                  // never past the arrays
+  s.hist.fineN = 0; s.hist.coarseN = 0;
+  CHECK_EQ(snapLine(s, 3), std::string("[heap] dip #1.1 free by 8 samples, oldest first: none\n"));
+  CHECK_EQ(snapLine(s, 4), std::string("[heap] dip #1.1 free by 128 samples, oldest first: none\n"));
+  s.hist.fineN = 200; s.hist.coarseN = 200;        // never past the arrays
   CHECK(has(snapLine(s, 3), "oldest first: 30000 29000 15872 0 0"));
   // Every event kind and both directions.
   s.evN = 6;
@@ -406,20 +462,20 @@ TEST(heaptrap_snapshot_history_events_and_kinds) {
   s.ev[3].ms = 71234; s.ev[3].kind = HEK_MAP; s.ev[3].on = 1;
   s.ev[4].ms = 71240; s.ev[4].kind = 42; s.ev[4].on = 1;       // later than the capture; unknown
   s.ev[5].ms = 71000; s.ev[5].kind = HEK_TLS; s.ev[5].on = 1;  // no name recorded
-  CHECK_EQ(snapLine(s, 5), std::string("[heap] dip #1.1 event -1840 ms feeder end\n"));
-  CHECK_EQ(snapLine(s, 6), std::string("[heap] dip #1.1 event -1834 ms tls release route\n"));
-  CHECK_EQ(snapLine(s, 7), std::string("[heap] dip #1.1 event -4 ms web /metrics done\n"));
-  CHECK_EQ(snapLine(s, 8), std::string("[heap] dip #1.1 event -0 ms map start\n"));
-  CHECK_EQ(snapLine(s, 9), std::string("[heap] dip #1.1 event +6 ms ? start\n"));
-  CHECK_EQ(snapLine(s, 10), std::string("[heap] dip #1.1 event -234 ms tls grant ?\n"));
-  CHECK_EQ(snapLine(s, 11), std::string("[heap] dip #1.1 tasks 3, listed 3\n"));
+  CHECK_EQ(snapLine(s, 6), std::string("[heap] dip #1.1 event -1840 ms feeder end\n"));
+  CHECK_EQ(snapLine(s, 7), std::string("[heap] dip #1.1 event -1834 ms tls release route\n"));
+  CHECK_EQ(snapLine(s, 8), std::string("[heap] dip #1.1 event -4 ms web /metrics done\n"));
+  CHECK_EQ(snapLine(s, 9), std::string("[heap] dip #1.1 event -0 ms map start\n"));
+  CHECK_EQ(snapLine(s, 10), std::string("[heap] dip #1.1 event +6 ms ? start\n"));
+  CHECK_EQ(snapLine(s, 11), std::string("[heap] dip #1.1 event -234 ms tls grant ?\n"));
+  CHECK_EQ(snapLine(s, 12), std::string("[heap] dip #1.1 tasks 3, listed 3\n"));
   s.evN = 250;                                     // clamped to AR_HEAPTRAP_SNAP_EVENTS
-  CHECK(has(snapLine(s, 5 + AR_HEAPTRAP_SNAP_EVENTS), "tasks 3, listed 3"));
+  CHECK(has(snapLine(s, 6 + AR_HEAPTRAP_SNAP_EVENTS), "tasks 3, listed 3"));
   // A deeper capture does not walk the tasks: the events say what changed.
   s.evN = 0; s.walked = 0; s.index = 2;
-  CHECK_EQ(snapLine(s, 5),
+  CHECK_EQ(snapLine(s, 6),
            std::string("[heap] dip #1.2 tasks not walked: a deeper capture, see its events\n"));
-  CHECK_EQ(snapLine(s, 6), std::string());
+  CHECK_EQ(snapLine(s, 7), std::string());
   // A capture asked for by a new allocator minimum.
   s = snapFixture();
   s.kind = HSK_MIN; s.episode = 4; s.tlsHolder = HT_TLS_FREE;
@@ -436,7 +492,7 @@ TEST(heaptrap_snapshot_history_events_and_kinds) {
   CHECK(has(snapLine(s, 2), "; tls route (not in the task list) held 1840 ms; "));
   s.tlsHolder = 1;                                 // listed: the task line is marked too
   CHECK(has(snapLine(s, 2), "; tls route held 1840 ms; "));
-  CHECK(has(snapLine(s, 10), "hwm 4321 tls\n"));
+  CHECK(has(snapLine(s, 11), "hwm 4321 tls\n"));
 }
 
 TEST(heaptrap_snapshot_context_variants) {
@@ -456,23 +512,23 @@ TEST(heaptrap_snapshot_context_variants) {
   CHECK(has(snapLine(s, 2), "tls (exited task)"));
   CHECK(has(snapLine(s, 2), "loop feeder\n"));     // not the web stage: no path
   s.taskCount = 45; s.taskShown = 0;
-  CHECK_EQ(snapLine(s, 8), std::string("[heap] dip #1.2 tasks 45, more than 40: not listed\n"));
-  CHECK_EQ(snapLine(s, 9), std::string());
+  CHECK_EQ(snapLine(s, 9), std::string("[heap] dip #1.2 tasks 45, more than 40: not listed\n"));
+  CHECK_EQ(snapLine(s, 10), std::string());
   s.taskShown = 200;                               // never past the array, whatever it says
-  CHECK(!snapLine(s, 9 + AR_HEAPTRAP_MAX_TASKS - 1).empty());
-  CHECK(snapLine(s, 9 + AR_HEAPTRAP_MAX_TASKS).empty());
+  CHECK(!snapLine(s, 10 + AR_HEAPTRAP_MAX_TASKS - 1).empty());
+  CHECK(snapLine(s, 10 + AR_HEAPTRAP_MAX_TASKS).empty());
   s.tasks[0].state = 9;                            // eInvalid and garbage alike
-  CHECK(has(snapLine(s, 9), " ? p1"));
+  CHECK(has(snapLine(s, 10), " ? p1"));
   s.tasks[0].state = 3;
-  CHECK(has(snapLine(s, 9), " S p1"));
+  CHECK(has(snapLine(s, 10), " S p1"));
   s.tasks[0].state = 4;
-  CHECK(has(snapLine(s, 9), " D p1"));
+  CHECK(has(snapLine(s, 10), " D p1"));
 }
 
 TEST(heaptrap_overlong_task_name_in_a_snapshot_is_cut) {
   HeapSnap s = snapFixture();
   std::memset(s.tasks[0].name, 'A', sizeof s.tasks[0].name);   // no NUL at all
-  const std::string line = snapLine(s, 9);
+  const std::string line = snapLine(s, 10);
   CHECK_EQ(line, std::string("[heap] dip #1.1 task AAAAAAAAAAAAAAA X p1 c1 hwm 5120\n"));
 }
 
@@ -562,8 +618,22 @@ TEST(heaptrap_new_min_without_web_and_other_lines) {
   heapTrapFormatTlsSession(b, sizeof b, &w);
   CHECK_EQ((const char*)b, "[heap] tls session #12 route: lowest free 19000 in 512 ms\n");
   CHECK_EQ(heapTrapFormatTlsSession(b, sizeof b, nullptr), (size_t)0);
-  heapTrapFormatRecover(b, sizeof b, 1, 412, 205, 744, 744);
+  // Review round 2, code R2-L2: the end record carries the history, so the
+  // bottom and the rise are on the console, not just the lowest value.
+  HeapEndRec e{1, 412, 205, 744};
+  HeapHistView hv{};
+  hv.fineN = 2; hv.fine[0] = 900; hv.fine[1] = 744; hv.fineSpanMs = 15;
+  hv.coarseN = 1; hv.coarse[0] = 744; hv.coarseSpanMs = 127;
+  CHECK(heapTrapFormatEndLine(b, sizeof b, &e, &hv, 744, 0) > 0);
   CHECK_EQ((const char*)b, "[heap] dip #1 over after 412 ms, 205 samples: lowest 744, heap_min 744\n");
+  heapTrapFormatEndLine(b, sizeof b, &e, &hv, 744, 1);
+  CHECK_EQ((const char*)b, "[heap] dip #1 over free by 8 samples over 15 ms, oldest first: 900 744\n");
+  heapTrapFormatEndLine(b, sizeof b, &e, &hv, 744, 2);
+  CHECK_EQ((const char*)b, "[heap] dip #1 over free by 128 samples over 127 ms, oldest first: 744\n");
+  CHECK_EQ(heapTrapFormatEndLine(b, sizeof b, &e, &hv, 744, 3), (size_t)0);
+  CHECK(heapTrapFormatEndLine(b, sizeof b, &e, nullptr, 744, 0) > 0);   // no PSRAM: no history
+  CHECK_EQ(heapTrapFormatEndLine(b, sizeof b, &e, nullptr, 744, 1), (size_t)0);
+  CHECK_EQ(heapTrapFormatEndLine(b, sizeof b, nullptr, &hv, 744, 0), (size_t)0);
   heapTrapFormatArmed(b, sizeof b, true);
   CHECK_EQ((const char*)b, "[heap] trap armed: dip below 16384 B, re-arm at 20480, sampler 1 ms on core 1 "
               "prio 2, ring 8, tasks 40\n");

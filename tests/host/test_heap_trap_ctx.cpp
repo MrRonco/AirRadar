@@ -20,83 +20,144 @@ const int kA = 1, kB = 2;               // two distinct "task handles"
 
 // ------------------------------------------------------------ print gate
 
+// The console, as the gate sees it: a room probe that counts its calls.
+struct Probe { int32_t room; int calls; };
+static int32_t probeRoom(void* ctx) {
+  Probe* p = static_cast<Probe*>(ctx);
+  p->calls++;
+  return p->room;
+}
+static HeapPrintVerdict ask(HeapPrintGate* g, uint32_t now, size_t len, Probe* p) {
+  return heapPrintAsk(g, now, len, probeRoom, p);
+}
+
 TEST(heapprint_pass_budget_two_lines) {
   HeapPrintGate g = gateFresh();
+  Probe p{4096, 0};
   heapPrintPassBegin(&g, 1000);
-  CHECK_EQ((int)heapPrintAsk(&g, 1000, 80, 4096), (int)HPV_WRITE);
-  CHECK_EQ((int)heapPrintAsk(&g, 1000, 80, 4096), (int)HPV_WRITE);
-  CHECK_EQ((int)heapPrintAsk(&g, 1000, 80, 4096), (int)HPV_WAIT);    // the third waits
+  CHECK_EQ((int)ask(&g, 1000, 80, &p), (int)HPV_WRITE);
+  CHECK_EQ((int)ask(&g, 1000, 80, &p), (int)HPV_WRITE);
+  CHECK_EQ((int)ask(&g, 1000, 80, &p), (int)HPV_WAIT);               // the third waits
   heapPrintPassBegin(&g, 1002);
-  CHECK_EQ((int)heapPrintAsk(&g, 1002, 80, 4096), (int)HPV_WRITE);   // next pass
+  CHECK_EQ((int)ask(&g, 1002, 80, &p), (int)HPV_WRITE);              // next pass
   CHECK_EQ(g.dropped, 0u);
 }
 
 TEST(heapprint_per_second_cap) {
   HeapPrintGate g = gateFresh();
+  Probe p{-1, 0};
   uint32_t now = 5000;
   int written = 0;
   for (int pass = 0; pass < 30; ++pass, now += 10) {                 // 300 ms of passes
     heapPrintPassBegin(&g, now);
-    for (int k = 0; k < 100 && heapPrintAsk(&g, now, 60, -1) == HPV_WRITE; ++k) ++written;
+    for (int k = 0; k < 100 && ask(&g, now, 60, &p) == HPV_WRITE; ++k) ++written;
   }
   CHECK_EQ(written, 40);                                             // 40 a second, not 60
   heapPrintPassBegin(&g, 5999);
-  CHECK_EQ((int)heapPrintAsk(&g, 5999, 60, -1), (int)HPV_WAIT);      // same window
+  CHECK_EQ((int)ask(&g, 5999, 60, &p), (int)HPV_WAIT);               // same window
   heapPrintPassBegin(&g, 6000);
-  CHECK_EQ((int)heapPrintAsk(&g, 6000, 60, -1), (int)HPV_WRITE);     // a new second
+  CHECK_EQ((int)ask(&g, 6000, 60, &p), (int)HPV_WRITE);              // a new second
 }
 
 TEST(heapprint_never_writes_what_the_console_cannot_take) {
   HeapPrintGate g = gateFresh();
+  Probe p{80, 0};
   heapPrintPassBegin(&g, 100);
-  CHECK_EQ((int)heapPrintAsk(&g, 100, 81, 80), (int)HPV_WAIT);       // one byte short
-  CHECK_EQ((int)heapPrintAsk(&g, 100, 80, 80), (int)HPV_WRITE);      // exactly fits
-  CHECK_EQ((int)heapPrintAsk(&g, 100, 5000, -1), (int)HPV_WRITE);    // no host: cannot block
+  CHECK_EQ((int)ask(&g, 100, 81, &p), (int)HPV_WAIT);                // one byte short
+  CHECK_EQ((int)ask(&g, 100, 80, &p), (int)HPV_WRITE);               // exactly fits
+  heapPrintPassBegin(&g, 101);
+  p.room = -1;
+  CHECK_EQ((int)ask(&g, 101, 5000, &p), (int)HPV_WRITE);             // no host: cannot block
+}
+
+// Review round 2, sec R2-L1: availableForWrite() can wait 100 ms on the CDC
+// lock, so it is asked at most once a pass, and never when the budget has
+// already refused the line.
+TEST(heapprint_probes_the_console_once_a_pass_and_only_within_budget) {
+  HeapPrintGate g = gateFresh();
+  Probe p{200, 0};
+  heapPrintPassBegin(&g, 100);
+  CHECK_EQ((int)ask(&g, 100, 120, &p), (int)HPV_WRITE);
+  CHECK_EQ(p.calls, 1);
+  CHECK_EQ((int)ask(&g, 100, 120, &p), (int)HPV_WAIT);               // 80 left of the 200
+  CHECK_EQ(p.calls, 1);                                              // not asked again
+  CHECK_EQ((int)ask(&g, 100, 80, &p), (int)HPV_WRITE);               // what is left fits
+  CHECK_EQ(p.calls, 1);
+  CHECK_EQ((int)ask(&g, 100, 1, &p), (int)HPV_WAIT);                 // budget spent
+  CHECK_EQ(p.calls, 1);
+  heapPrintPassBegin(&g, 101);
+  p.room = 0;
+  CHECK_EQ((int)ask(&g, 101, 10, &p), (int)HPV_WAIT);
+  CHECK_EQ((int)ask(&g, 101, 10, &p), (int)HPV_WAIT);                // a pending line, no re-probe
+  CHECK_EQ(p.calls, 2);
+  // A pass whose budget is spent before any line asks never probes at all.
+  HeapPrintGate h;
+  heapPrintGateInit(&h, 1, 1, 2000);
+  Probe q{-1, 0};
+  heapPrintPassBegin(&h, 0);
+  CHECK_EQ((int)ask(&h, 0, 10, &q), (int)HPV_WRITE);
+  for (uint32_t t = 1; t < 900; t += 100) {
+    heapPrintPassBegin(&h, t);
+    CHECK_EQ((int)ask(&h, t, 10, &q), (int)HPV_WAIT);                // the per-second cap
+  }
+  CHECK_EQ(q.calls, 1);
+  CHECK_EQ((int)heapPrintAsk(&h, 0, 10, nullptr, nullptr), (int)HPV_WAIT);   // no probe: budget first
+  heapPrintPassBegin(&h, 1000);
+  CHECK_EQ((int)heapPrintAsk(&h, 1000, 10, nullptr, nullptr), (int)HPV_WRITE);  // no probe = cannot block
 }
 
 TEST(heapprint_drops_a_line_refused_for_stale_ms_and_counts_it) {
   HeapPrintGate g = gateFresh();
+  Probe p{0, 0};
   heapPrintPassBegin(&g, 10000);
-  CHECK_EQ((int)heapPrintAsk(&g, 10000, 100, 0), (int)HPV_WAIT);     // refused: clock starts
+  CHECK_EQ((int)ask(&g, 10000, 100, &p), (int)HPV_WAIT);             // refused: clock starts
+  p.room = 10;
   heapPrintPassBegin(&g, 11999);
-  CHECK_EQ((int)heapPrintAsk(&g, 11999, 100, 10), (int)HPV_WAIT);
+  CHECK_EQ((int)ask(&g, 11999, 100, &p), (int)HPV_WAIT);
   heapPrintPassBegin(&g, 12000);
-  CHECK_EQ((int)heapPrintAsk(&g, 12000, 100, 10), (int)HPV_DROP);    // 2000 ms: give up
+  CHECK_EQ((int)ask(&g, 12000, 100, &p), (int)HPV_DROP);             // 2000 ms: give up
   CHECK_EQ(g.dropped, 1u);
-  CHECK_EQ((int)heapPrintAsk(&g, 12000, 100, 10), (int)HPV_WAIT);    // the next line starts over
+  CHECK_EQ((int)ask(&g, 12000, 100, &p), (int)HPV_WAIT);             // the next line starts over
+  p.room = 200;
   heapPrintPassBegin(&g, 12500);
-  CHECK_EQ((int)heapPrintAsk(&g, 12500, 100, 200), (int)HPV_WRITE);  // room again
+  CHECK_EQ((int)ask(&g, 12500, 100, &p), (int)HPV_WRITE);            // room again
+  p.room = 0;
   heapPrintPassBegin(&g, 14600);
-  CHECK_EQ((int)heapPrintAsk(&g, 14600, 100, 0), (int)HPV_WAIT);     // a write reset the clock
+  CHECK_EQ((int)ask(&g, 14600, 100, &p), (int)HPV_WAIT);             // a write reset the clock
   CHECK_EQ(g.dropped, 1u);
 }
 
 TEST(heapprint_budget_waits_never_age_into_a_drop) {
   HeapPrintGate g;
   heapPrintGateInit(&g, 1, 1, 2000);
+  Probe p{-1, 0};
   heapPrintPassBegin(&g, 0);
-  CHECK_EQ((int)heapPrintAsk(&g, 0, 10, -1), (int)HPV_WRITE);
+  CHECK_EQ((int)ask(&g, 0, 10, &p), (int)HPV_WRITE);
+  p.room = 0;
   for (uint32_t t = 1; t < 999; t += 100) {
     heapPrintPassBegin(&g, t);
-    CHECK_EQ((int)heapPrintAsk(&g, t, 10, 0), (int)HPV_WAIT);        // budget, not the console
+    CHECK_EQ((int)ask(&g, t, 10, &p), (int)HPV_WAIT);                // budget, not the console
   }
   // The console has had no room all along, but the line was only ever held
   // by the budget: its refusal clock starts now, so it waits, not drops.
   heapPrintPassBegin(&g, 3000);
-  CHECK_EQ((int)heapPrintAsk(&g, 3000, 10, 0), (int)HPV_WAIT);
+  CHECK_EQ((int)ask(&g, 3000, 10, &p), (int)HPV_WAIT);
   CHECK_EQ(g.dropped, 0u);
+  p.room = -1;
   heapPrintPassBegin(&g, 3001);
-  CHECK_EQ((int)heapPrintAsk(&g, 3001, 10, -1), (int)HPV_WRITE);
+  CHECK_EQ((int)ask(&g, 3001, 10, &p), (int)HPV_WRITE);
 }
 
 TEST(heapprint_degenerate_budgets_still_progress) {
   HeapPrintGate g;
   heapPrintGateInit(&g, 0, 0, 0);       // treated as one line a pass, one a second, drop at once
+  Probe p{-1, 0};
   heapPrintPassBegin(&g, 0);
-  CHECK_EQ((int)heapPrintAsk(&g, 0, 10, -1), (int)HPV_WRITE);
-  CHECK_EQ((int)heapPrintAsk(&g, 0, 10, -1), (int)HPV_WAIT);
+  CHECK_EQ((int)ask(&g, 0, 10, &p), (int)HPV_WRITE);
+  CHECK_EQ((int)ask(&g, 0, 10, &p), (int)HPV_WAIT);
+  p.room = 0;
   heapPrintPassBegin(&g, 1000);
-  CHECK_EQ((int)heapPrintAsk(&g, 1000, 10, 0), (int)HPV_DROP);
+  CHECK_EQ((int)ask(&g, 1000, 10, &p), (int)HPV_DROP);
 }
 
 // ---------------------------------------------------- episode-event plan
@@ -184,44 +245,67 @@ TEST(heaptrap_sampler_low_tracks_every_sample) {
 TEST(heaphist_summary_groups_oldest_first) {
   static HeapHist h;
   heapHistInit(&h);
-  uint32_t fine[16], coarse[16];
-  uint8_t fn = 99, cn = 99;
-  heapHistSummary(&h, fine, &fn, coarse, &cn);
-  CHECK_EQ((int)fn, 0);
-  CHECK_EQ((int)cn, 0);
-  for (uint32_t i = 0; i < 7; ++i) heapHistPush(&h, 1000 + i);
-  heapHistSummary(&h, fine, &fn, coarse, &cn);
-  CHECK_EQ((int)fn, 0);                                              // no whole group of 8 yet
-  heapHistPush(&h, 1007);
-  heapHistSummary(&h, fine, &fn, coarse, &cn);
-  CHECK_EQ((int)fn, 1);
-  CHECK_EQ(fine[0], 1000u);                                          // lowest of the 8
+  HeapHistView v;
+  std::memset(&v, 0x5a, sizeof v);
+  heapHistView(&h, &v);
+  CHECK_EQ((int)v.fineN, 0);
+  CHECK_EQ((int)v.coarseN, 0);
+  CHECK_EQ(v.fineSpanMs, 0u);
+  for (uint32_t i = 0; i < 7; ++i) heapHistPush(&h, 1000 + i, 500 + i);
+  heapHistView(&h, &v);
+  CHECK_EQ((int)v.fineN, 0);                                         // no whole group of 8 yet
+  heapHistPush(&h, 1007, 507);
+  heapHistView(&h, &v);
+  CHECK_EQ((int)v.fineN, 1);
+  CHECK_EQ(v.fine[0], 1000u);                                        // lowest of the 8
+  CHECK_EQ(v.fineSpanMs, 7u);                                        // 500..507
   // 136 samples, rising: the last 128 are 1008..1135, eight per group.
-  for (uint32_t i = 8; i < 136; ++i) heapHistPush(&h, 1000 + i);
-  heapHistSummary(&h, fine, &fn, coarse, &cn);
-  CHECK_EQ((int)fn, 16);
-  CHECK_EQ(fine[0], 1008u);
-  CHECK_EQ(fine[1], 1016u);
-  CHECK_EQ(fine[15], 1128u);
+  for (uint32_t i = 8; i < 136; ++i) heapHistPush(&h, 1000 + i, 500 + i);
+  heapHistView(&h, &v);
+  CHECK_EQ((int)v.fineN, 16);
+  CHECK_EQ(v.fine[0], 1008u);
+  CHECK_EQ(v.fine[1], 1016u);
+  CHECK_EQ(v.fine[15], 1128u);
+  CHECK_EQ(v.fineSpanMs, 127u);                                      // 128 samples, 1 ms apart
   // Coarse: buckets of 32 samples, four buckets a value. 136 samples = 4
   // whole buckets = one value, the lowest of the first 128 samples.
-  CHECK_EQ((int)cn, 1);
-  CHECK_EQ(coarse[0], 1000u);
+  CHECK_EQ((int)v.coarseN, 1);
+  CHECK_EQ(v.coarse[0], 1000u);
+  CHECK_EQ(v.coarseSpanMs, 127u);                                    // samples 0..127
+}
+
+// Review round 2, code R2-L6: a group is 8 SAMPLES, not 8 ms. A late tick
+// (a flash write parks the sampler) shows as a span longer than the count.
+TEST(heaphist_spans_are_measured_not_assumed) {
+  static HeapHist h;
+  heapHistInit(&h);
+  uint32_t t = 10000;
+  for (uint32_t i = 0; i < 128; ++i) heapHistPush(&h, 50000, t += (i == 60 ? 200 : 1));
+  HeapHistView v;
+  heapHistView(&h, &v);
+  CHECK_EQ((int)v.fineN, 16);
+  CHECK_EQ(v.fineSpanMs, 127u + 199u);                               // one 200 ms gap
+  // Across the millis() wrap.
+  heapHistInit(&h);
+  t = 0xFFFFFFF0u;
+  for (uint32_t i = 0; i < 8; ++i) heapHistPush(&h, 1, t + 4 * i);
+  heapHistView(&h, &v);
+  CHECK_EQ(v.fineSpanMs, 28u);
 }
 
 TEST(heaphist_coarse_covers_two_seconds_and_finds_a_spike) {
   static HeapHist h;
   heapHistInit(&h);
-  for (uint32_t i = 0; i < 3000; ++i) heapHistPush(&h, (i == 2500) ? 744u : 150000u);
-  uint32_t fine[16], coarse[16];
-  uint8_t fn, cn;
-  heapHistSummary(&h, fine, &fn, coarse, &cn);
-  CHECK_EQ((int)cn, 16);
+  for (uint32_t i = 0; i < 3000; ++i) heapHistPush(&h, (i == 2500) ? 744u : 150000u, i);
+  HeapHistView v;
+  heapHistView(&h, &v);
+  CHECK_EQ((int)v.coarseN, 16);
   // 3000 samples = 93 whole buckets (2976); the last 64 buckets are 29..92,
   // values of four: 29-32, ..., 89-92. Sample 2500 is in bucket 78, which is
   // in the value for buckets 77-80, the 13th (index 12).
-  for (int i = 0; i < 16; ++i) CHECK_EQ(coarse[i], i == 12 ? 744u : 150000u);
-  for (int i = 0; i < 16; ++i) CHECK_EQ(fine[i], 150000u);          // the spike is 500 ms old
+  for (int i = 0; i < 16; ++i) CHECK_EQ(v.coarse[i], i == 12 ? 744u : 150000u);
+  for (int i = 0; i < 16; ++i) CHECK_EQ(v.fine[i], 150000u);         // the spike is 500 ms old
+  CHECK_EQ(v.coarseSpanMs, 2975u - 928u);                            // buckets 29..92: samples 928..2975
 }
 
 // ------------------------------------------------------------ event log
@@ -274,6 +358,43 @@ TEST(heapevlog_keeps_the_newest_and_names_safely) {
   CHECK_EQ((const char*)r[0].who, "0123456789abcde");                       // bounded
   CHECK_EQ((const char*)r[1].who, "0123456789abcde");                       // its release
   CHECK_EQ((const char*)r[2].who, "?");                                     // no name given
+}
+
+// Review round 2, code R2-M1: the feeder's 2 s poll and three web watchers
+// fill the 32-record ring in seconds, so the ISS start that preceded a
+// route handshake scrolls out exactly under the soak's load. A fixed table
+// of each kind's last start and end cannot scroll.
+TEST(heapevlog_last_table_survives_noise) {
+  static HeapEvLog l;
+  heapEvLogInit(&l);
+  for (unsigned k = 0; k < HEK_N; ++k) CHECK(!heapEvLastHas(&l.last, k, true) && !heapEvLastHas(&l.last, k, false));
+  heapEvLogStep(&l, 1000, HT_BUSY_ISS, nullptr, nullptr, HT_ROUTE_NONE);
+  heapEvLogStep(&l, 1300, 0, nullptr, nullptr, HT_ROUTE_NONE);
+  heapEvLogStep(&l, 2000, HT_BUSY_ROUTE, nullptr, nullptr, HT_ROUTE_NONE);
+  heapEvLogStep(&l, 2010, HT_BUSY_ROUTE, &kA, "route", HT_ROUTE_NONE);
+  // Noise: feeder polls and web requests, far more than the ring holds.
+  uint32_t t = 2100;
+  for (int i = 0; i < 40; ++i) {
+    heapEvLogStep(&l, t += 5, HT_BUSY_ROUTE | HT_BUSY_FEEDER, &kA, nullptr, WR_METRICS);
+    heapEvLogStep(&l, t += 5, HT_BUSY_ROUTE, &kA, nullptr, HT_ROUTE_NONE);
+  }
+  HeapEvRec r[AR_HEAPTRAP_EVENTS];
+  const unsigned n = heapEvLogCopy(&l, r, AR_HEAPTRAP_EVENTS);
+  bool issInRing = false;
+  for (unsigned i = 0; i < n; ++i) issInRing |= (r[i].kind == HEK_ISS);
+  CHECK(!issInRing);                                                 // the ring lost it...
+  CHECK(heapEvLastHas(&l.last, HEK_ISS, true) && heapEvLastHas(&l.last, HEK_ISS, false));
+  CHECK_EQ(l.last.onMs[HEK_ISS], 1000u);                             // ...the table did not
+  CHECK_EQ(l.last.offMs[HEK_ISS], 1300u);
+  CHECK_EQ(l.last.onMs[HEK_ROUTE], 2000u);
+  CHECK(!heapEvLastHas(&l.last, HEK_ROUTE, false));                  // still running
+  CHECK_EQ(l.last.onMs[HEK_TLS], 2010u);
+  CHECK(!heapEvLastHas(&l.last, HEK_TLS, false));
+  CHECK_EQ(l.last.onMs[HEK_FEEDER], t - 5);                          // the newest poll
+  CHECK_EQ(l.last.offMs[HEK_FEEDER], t);
+  CHECK_EQ(l.last.offMs[HEK_WEB], t);
+  CHECK(!heapEvLastHas(&l.last, HEK_WX, true));
+  CHECK(!heapEvLastHas(&l.last, 200, true));                         // out of range: never
 }
 
 // ------------------------------------------------- per-TLS-session low
@@ -360,6 +481,35 @@ TEST(heaptrap_min_capture_skips_a_dip_the_sampler_already_captured) {
   CHECK(!heapMinCaptureWanted(&c, 12900, seen, true));
   CHECK(!heapDipSeenPass(&u, 1, false));
   CHECK(heapMinCaptureWanted(&c, 18000, false, true));               // a near-dip, no episode
+}
+
+// Review round 2, sec R2-L2 / code R2-L5: while a new-min line waits for the
+// gate, a lower minimum replaces its values but must not re-walk the heap
+// for the largest block, nor drop the "capture min #K follows" it promised.
+TEST(heapmin_pending_line_merges_without_losing_its_promise) {
+  HeapMinLine pending{};
+  HeapMinLine fresh{};
+  pending.minNow = 15000; pending.largestNow = 9000; pending.captured = true; pending.serial = 3;
+  pending.unseen = true;
+  fresh.minNow = 12000; fresh.freeNow = 30000; fresh.samplerLow = 14000;
+  heapMinLineMerge(&pending, true, &fresh);
+  CHECK_EQ(pending.minNow, 12000u);
+  CHECK_EQ(pending.freeNow, 30000u);
+  CHECK_EQ(pending.samplerLow, 14000u);
+  CHECK_EQ(pending.largestNow, 9000u);                               // kept: not re-read
+  CHECK(pending.captured);
+  CHECK_EQ(pending.serial, 3u);
+  CHECK(pending.unseen);                                             // either was unseen
+  fresh.captured = true; fresh.serial = 4; fresh.largestNow = 7000;
+  heapMinLineMerge(&pending, true, &fresh);
+  CHECK_EQ(pending.serial, 4u);                                      // the newer capture
+  CHECK_EQ(pending.largestNow, 9000u);
+  // Nothing waiting: the fresh line, whole.
+  fresh.captured = false; fresh.unseen = false;
+  heapMinLineMerge(&pending, false, &fresh);
+  CHECK_EQ(pending.largestNow, 7000u);
+  CHECK(!pending.captured);
+  CHECK(!pending.unseen);
 }
 
 TEST(heaptrap_pc_fixup_matches_idf) {
