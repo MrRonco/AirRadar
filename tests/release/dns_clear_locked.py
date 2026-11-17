@@ -233,6 +233,15 @@ def straight_line(name, insns, start, size):
     return []
 
 
+def stray_branches(elf, fn, target, name, referrer, inside):
+    """Property 3's branch half: ([failure], ignored) for every call0/4/8/12
+    or j encoding in the image that reaches target from outside `inside`
+    (a range of addresses allowed to call it)."""
+    fails = [f"{kind} to {name} at {pc:#x}, outside {referrer}()"
+             for pc, kind in elf.branch_hits(target) if pc not in inside]
+    return fails, 0
+
+
 def main(dis_path, nm_path, elf_path):
     fails = []
     fn = functions(open(dis_path).read().splitlines())
@@ -287,9 +296,8 @@ def main(dis_path, nm_path, elf_path):
         # With the referrer missing (a stale or pre-rule-42 image) nothing is allowed.
         lo = addr.get(referrer, 0)
         hi = lo + size.get(referrer, 0) if referrer in addr else 0
-        for pc, kind in elf.branch_hits(addr[target]):
-            if not (target == CLEAR and lo <= pc < hi):
-                fails.append(f"{kind} to {target} at {pc:#x}, outside {referrer}()")
+        inside = range(lo, hi) if target == CLEAR else range(0)
+        fails += stray_branches(elf, fn, addr[target], target, referrer, inside)[0]
         allowed = fde | (calls(fn[referrer])[2].get(target, set()) if referrer in fn else set())
         for at in elf.word_hits(addr[target]):
             if at not in allowed:
