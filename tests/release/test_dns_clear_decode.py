@@ -27,6 +27,7 @@ import dns_clear_locked as dcl  # noqa: E402
 BASE = 0x42000000
 TEXT = 0x200                      # bytes of .text in every fixture
 BARE = BASE + 0x100               # the function every stray call aims at
+RODATA = 0x3C000000               # .rodata: jump tables and exception tables
 ENTRY = bytes([0x36, 0x41, 0x00])  # entry a1, 32
 RETW_N = bytes([0x1D, 0xF0])       # retw.n
 OR_A10 = bytes([0x00, 0xA0, 0x20])  # or a10, a0, a0: its first byte is 0x00
@@ -66,13 +67,39 @@ class Fixture:
 
     def __init__(self):
         self.text = bytearray(TEXT)
+        self.rodata = bytearray(0x100)
         self.syms = []                # (name, addr, size)
+        self.dsyms = []               # data symbols in .rodata: (name, addr, size)
         self.blocks = []              # (name, addr, [(addr, nbytes, mnemonic, operands)])
         self.function("bare", BARE, ENTRY + RETW_N,
                       [(3, "entry", "a1, 32"), (2, "retw.n", "")])
 
     def put(self, addr, data):
         self.text[addr - BASE:addr - BASE + len(data)] = data
+
+    def table(self, addr, *words):
+        """A jump table (or any stored address words) in .rodata."""
+        self.rodata[addr - RODATA:addr - RODATA + 4 * len(words)] = struct.pack(f"<{len(words)}I", *words)
+
+    def landing_pad(self, func, size, pad, base=None):
+        """__eh_frame: a zPL CIE and one FDE for [func, func+size) whose
+        LSDA's one call-site entry lands at pad (absptr, uleb128). With base,
+        the LSDA names its landing-pad base (absptr) instead of omitting it."""
+        cie = (struct.pack("<I", 0) + bytes([1]) + b"zPL\0" + bytes([1, 0x7C, 0]) +
+               bytes([6, 0x00]) + struct.pack("<I", 0) + bytes([0x00]))
+        cie += bytes(-(len(cie) + 4) % 4)
+        lsda = RODATA + 0x80
+        fde_off = 4 + len(cie)
+        fde = (struct.pack("<I", fde_off + 4) + struct.pack("<II", func, size) +
+               bytes([4]) + struct.pack("<I", lsda))
+        fde += bytes(-(len(fde) + 4) % 4)
+        frame = struct.pack("<I", len(cie)) + cie + struct.pack("<I", len(fde)) + fde + bytes(4)
+        self.rodata[0:len(frame)] = frame
+        self.dsyms.append(("__eh_frame", RODATA, len(frame)))
+        start = bytes([0xFF]) if base is None else bytes([0x00]) + struct.pack("<I", base)
+        table = bytes([0, 2, pad - (func if base is None else base), 0])   # call site 0+2 -> pad
+        lsda = start + bytes([0xFF, 0x01, len(table)]) + table
+        self.rodata[0x80:0x80 + len(lsda)] = lsda
 
     def function(self, name, addr, code, listing, size=None):
         """listing: [(nbytes, mnemonic, operands)] laid end to end from addr,
@@ -98,15 +125,13 @@ class Fixture:
         return out
 
     def elf_bytes(self):
-        strtab, names = b"\0", []
-        for name, _, _ in self.syms:
-            names.append(len(strtab))
-            strtab += name.encode() + b"\0"
-        symtab = bytes(16) + b"".join(
-            struct.pack("<IIIBBH", off, addr, size, 0x12, 0, 1)   # GLOBAL FUNC in .text
-            for off, (_, addr, size) in zip(names, self.syms))
-        shstr = b"\0.text\0.symtab\0.strtab\0.shstrtab\0"
-        body = [bytes(self.text), symtab, strtab, shstr]
+        strtab, symtab = b"\0", bytes(16)
+        for syms, info, shndx in ((self.syms, 0x12, 1), (self.dsyms, 0x11, 2)):   # FUNC, OBJECT
+            for name, addr, size in syms:
+                symtab += struct.pack("<IIIBBH", len(strtab), addr, size, info, 0, shndx)
+                strtab += name.encode() + b"\0"
+        shstr = b"\0.text\0.symtab\0.strtab\0.shstrtab\0.rodata\0"
+        body = [bytes(self.text), bytes(self.rodata), symtab, strtab, shstr]
         offs, at = [], 52
         for b in body:
             offs.append(at)
@@ -114,11 +139,12 @@ class Fixture:
         shoff = at
         sh = [bytes(40),
               struct.pack("<10I", 1, 1, 0x6, BASE, offs[0], len(body[0]), 0, 0, 4, 0),
-              struct.pack("<10I", 7, 2, 0, 0, offs[1], len(body[1]), 3, 1, 4, 16),
-              struct.pack("<10I", 15, 3, 0, 0, offs[2], len(body[2]), 0, 0, 1, 0),
-              struct.pack("<10I", 23, 3, 0, 0, offs[3], len(body[3]), 0, 0, 1, 0)]
+              struct.pack("<10I", 33, 1, 0x2, RODATA, offs[1], len(body[1]), 0, 0, 4, 0),
+              struct.pack("<10I", 7, 2, 0, 0, offs[2], len(body[2]), 4, 1, 4, 16),
+              struct.pack("<10I", 15, 3, 0, 0, offs[3], len(body[3]), 0, 0, 1, 0),
+              struct.pack("<10I", 23, 3, 0, 0, offs[4], len(body[4]), 0, 0, 1, 0)]
         head = (b"\x7fELF\x01\x01\x01" + bytes(9) +
-                struct.pack("<HHIIIIIHHHHHH", 2, 94, 1, BASE, 0, shoff, 0, 52, 0, 0, 40, len(sh), 4))
+                struct.pack("<HHIIIIIHHHHHH", 2, 94, 1, BASE, 0, shoff, 0, 52, 0, 0, 40, len(sh), 5))
         return head + b"".join(body) + b"".join(sh)
 
     def scan(self, inside=range(0)):
@@ -348,6 +374,142 @@ class Boundaries(unittest.TestCase):
         fails, ignored = fx.scan()
         self.assertEqual((len(fails), ignored), (1, 0))
         self.assertIn("overlaps itself at 0x42000005", fails[0])
+
+
+G = BASE + 0x80                   # a noreturn callee
+
+
+def noreturn_then_pad(fx):
+    """Review F2: f is entry; call8 g (g never returns); one pad byte; then a
+    real call8 bare at +7 that only an indirect path reaches. The stream
+    walks the call's fall-through into the pad and decodes 00 25 0f as one
+    instruction, exactly as objdump's sweep does, so the real call sits
+    strictly inside an instruction both decoders agree on."""
+    fx.function("g", G, ENTRY + RETW_N, [(3, "entry", "a1, 32"), (2, "retw.n", "")])
+    code = ENTRY + call8(BASE + 3, G) + bytes([0]) + call8(BASE + 7, BARE) + RETW_N
+    fx.function("f", BASE, code, [(3, "entry", "a1, 32"), (3, "call8", f"{G:x} <g>"),
+                                  (3, "x1", ""), (3, "x2", "")])
+    return BASE + 7
+
+
+class IndirectEntries(unittest.TestCase):
+    """Review round 1, F2: an address the image stores, or an exception
+    landing pad, is an entry the stream's direct-branch walk cannot see."""
+
+    def test_real_call_reached_by_a_jump_table_after_a_noreturn_call_fails(self):
+        fx = Fixture()
+        real = noreturn_then_pad(fx)
+        fx.table(RODATA + 0x40, BASE + 3, real)       # two cases: one in step, one not
+        fails, ignored = fx.scan()
+        self.assertEqual((len(fails), ignored), (1, 0))
+        self.assertTrue(fails[0].startswith(boundary(real) + " (inside a reachable instruction, but"), fails[0])
+
+    def test_a_stored_word_into_the_middle_of_the_run_vetoes_a_later_coincidence(self):
+        # The table's case lands one byte before the hit's container, inside
+        # an instruction of the same straight run: that run may be decoded
+        # out of step with what the table reaches.
+        fx = Fixture()
+        hit = coincidence(fx)
+        fx.table(RODATA + 0x40, BASE + 1)
+        fails, ignored = fx.scan()
+        self.assertEqual((len(fails), ignored), (1, 0))
+        self.assertTrue(fails[0].startswith(boundary(hit) + " (inside a reachable instruction, but"), fails[0])
+        self.assertIn("the word at 0x3c000040 holds 0x42000001", fails[0])
+
+    def test_a_stored_word_before_a_return_does_not_veto_the_branch_target_after_it(self):
+        # f: entry; beqz.n L; or; retw.n; L: the coincidence. The word lands
+        # inside the or, but the run ends at retw.n: L is reached by the
+        # branch, in step, whatever enters the middle of the or.
+        fx = Fixture()
+        label = BASE + 10
+        code = ENTRY + beqz_n(BASE + 3, label) + OR_A10 + RETW_N + host(label, BARE) + OR_A10 + RETW_N
+        fx.function("f", BASE, code,
+                    [(3, "entry", "a1, 32"), (2, "beqz.n", f"a2, {label:x} <f+0xa>"),
+                     (3, "or", "a10, a0, a0"), (2, "retw.n", ""), HOST_ROW,
+                     (3, "or", "a10, a0, a0"), (2, "retw.n", "")])
+        fx.table(RODATA + 0x40, BASE + 6)
+        self.assertEqual(fx.scan(), ([], 1))
+
+    def test_instruction_bytes_that_spell_an_address_do_not_veto(self):
+        # k's l8ui and or are, byte for byte, 22 04 00 00 42 20: the word at
+        # k+4 reads 0x42000004, inside the coincidence's container. Those
+        # bytes are instructions the stream decoded, not stored data.
+        fx = Fixture()
+        coincidence(fx)
+        k = BASE + 0x40
+        fx.function("k", k, ENTRY + bytes([0x22, 0x04, 0x00, 0x00, 0x42, 0x20]) + RETW_N,
+                    [(3, "entry", "a1, 32"), (3, "l8ui", "a2, a4, 0"), (3, "or", "a4, a2, a0"),
+                     (2, "retw.n", "")])
+        self.assertEqual(fx.scan(), ([], 1))
+
+    def test_a_stored_word_to_an_instruction_start_does_not_veto(self):
+        fx = Fixture()
+        coincidence(fx)
+        fx.table(RODATA + 0x40, BASE, BASE + 3, BARE)
+        self.assertEqual(fx.scan(), ([], 1))
+
+    def test_real_call_at_a_landing_pad_after_a_noreturn_call_fails(self):
+        fx = Fixture()
+        real = noreturn_then_pad(fx)
+        fx.landing_pad(BASE, 14, real)
+        fails, ignored = fx.scan()
+        self.assertEqual((len(fails), ignored), (1, 0))
+        self.assertTrue(fails[0].startswith(boundary(real)), fails[0])
+
+    def test_landing_pads_are_walked_so_a_coincidence_inside_one_is_ignored(self):
+        # f: entry; retw.n; then a landing pad holding the coincidence.
+        fx = Fixture()
+        code = ENTRY + RETW_N + host(BASE + 5, BARE) + OR_A10 + RETW_N
+        fx.function("f", BASE, code, [(3, "entry", "a1, 32"), (2, "retw.n", ""), HOST_ROW,
+                                      (3, "or", "a10, a0, a0"), (2, "retw.n", "")])
+        fx.landing_pad(BASE, len(code), BASE + 5)
+        self.assertEqual(fx.scan(), ([], 1))
+
+    def test_landing_pad_base_named_in_the_lsda_is_used(self):
+        fx = Fixture()
+        code = ENTRY + RETW_N + host(BASE + 5, BARE) + OR_A10 + RETW_N
+        fx.function("f", BASE, code, [(3, "entry", "a1, 32"), (2, "retw.n", ""), HOST_ROW,
+                                      (3, "or", "a10, a0, a0"), (2, "retw.n", "")])
+        fx.landing_pad(BASE, len(code), BASE + 5, base=BASE + 1)
+        self.assertEqual(fx.scan(), ([], 1))
+
+    def test_unreadable_exception_tables_classify_nothing(self):
+        fx = Fixture()
+        hit = coincidence(fx)
+        fx.landing_pad(BASE, 11, BASE + 3)
+        fx.rodata[0x82] = 0x0C                          # call-site encoding sdata8: not handled
+        fails, ignored = fx.scan()
+        self.assertEqual((len(fails), ignored), (1, 0))
+        self.assertTrue(fails[0].startswith(boundary(hit) + " (not classified: the exception tables"), fails[0])
+
+    def test_unreferenced_code_after_a_noreturn_call_is_the_documented_assumption(self):
+        # With no stored address and no landing pad, nothing in the image
+        # reaches +7: the stream takes the call's fall-through as code, which
+        # is the one assumption xtensa_stream.py states. Pinned so that
+        # closing it, or widening it, is a visible change.
+        fx = Fixture()
+        noreturn_then_pad(fx)
+        self.assertEqual(fx.scan(), ([], 1))
+
+
+class FailDetail(unittest.TestCase):
+    """Review round 1, F3: a non-boundary FAIL says where to start decoding."""
+
+    def test_unproven_hit_names_the_nearest_stream_start_its_bytes_and_stored_words(self):
+        fx = Fixture()
+        code = ENTRY + RETW_N + host(BASE + 5, BARE) + OR_A10 + RETW_N
+        fx.function("f", BASE, code, [(3, "entry", "a1, 32"), (2, "retw.n", ""), HOST_ROW,
+                                      (3, "or", "a10, a0, a0"), (2, "retw.n", "")])
+        fails, _ = fx.scan()
+        self.assertEqual(len(fails), 1)
+        self.assertIn("[nearest stream start 0x42000003; bytes a5 0f 00; stored as a word at: none]", fails[0])
+
+    def test_stored_address_is_named(self):
+        fx = Fixture()
+        real = noreturn_then_pad(fx)
+        fx.table(RODATA + 0x40, real)
+        fails, _ = fx.scan()
+        self.assertIn("stored as a word at: 0x3c000040]", fails[0])
 
 
 class Decoder(unittest.TestCase):
