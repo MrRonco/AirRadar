@@ -171,6 +171,66 @@ else
     bad "host suite: a passing suite stops the release: $(tail -1 "$T/out")"
 fi
 
+# Review round 1 of the heap trap, sec-M3 / code-M4: the release runs every
+# ELF gate (no-diag-endpoints, heaptrap-iram, ota-rollback-hook) through
+# tests/release/release-elf-gates.sh and stops on any failure; and it refuses
+# a build_opt.h that would compile a bench-only image. These run each step's
+# own lines (banner to next banner) against fixtures.
+gatestep() {   # <gates rc> -> $T/out, rc
+  local d="$T/gf-$1"
+  mkdir -p "$d/tests/release"
+  printf '#!/bin/sh
+echo "gate ran on $1 with $2"
+exit %s
+' "$1" > "$d/tests/release/release-elf-gates.sh"
+  chmod +x "$d/tests/release/release-elf-gates.sh"
+  { echo 'set -euo pipefail'
+    echo 'die() { echo "release-build: $*" >&2; exit 1; }'
+    echo 'step() { echo "== $*"; }'
+    echo "REPO='$d'; ELF=/x.elf; XBIN=/xbin"
+    awk '/^# ---- release ELF gates/{p=1; print; next} p && /^# ---- /{exit} p' "$ROOT/tools/release-build.sh"
+    echo 'echo "reached the end"'
+  } > "$T/gates.sh"
+  env PATH="$SAFE_PATH" bash "$T/gates.sh" > "$T/out" 2>&1
+}
+if ! grep -q '^# ---- release ELF gates' "$ROOT/tools/release-build.sh"; then
+  bad "release-build.sh has no release ELF gates step"
+else
+  if gatestep 1; then bad "ELF gates: a failing gate let the release go on"
+  elif grep -q '^release-build: .*gate' "$T/out"; then ok "ELF gates: a failing gate stops the release"
+  else bad "ELF gates: stopped, but not by the gate step: $(tail -1 "$T/out")"; fi
+  gatestep 0 && grep -q 'gate ran on /x.elf with /xbin' "$T/out" && grep -q 'reached the end' "$T/out" &&
+    ok "ELF gates: passing gates let the release go on" ||
+    bad "ELF gates: passing gates stopped the release: $(tail -1 "$T/out")"
+fi
+optstep() {   # <build_opt.h contents> -> $T/out, rc
+  mkdir -p "$T/of"; printf '%s\n' "$1" > "$T/of/build_opt.h"
+  { echo 'set -euo pipefail'
+    echo 'die() { echo "release-build: $*" >&2; exit 1; }'
+    echo 'step() { echo "== $*"; }'
+    echo "SKETCH='$T/of'"
+    awk '/^# ---- build options/{p=1; print; next} p && /^# ---- /{exit} p' "$ROOT/tools/release-build.sh"
+    echo 'echo "reached the end"'
+  } > "$T/opt.sh"
+  env PATH="$SAFE_PATH" bash "$T/opt.sh" > "$T/out" 2>&1
+}
+opt_refused() {   # name, contents
+  if optstep "$2"; then bad "$1 (the release went on)"
+  elif grep -q '^release-build: .*build_opt.h' "$T/out"; then ok "$1"
+  else bad "$1 (stopped, but not by the build-options step: $(tail -1 "$T/out"))"; fi
+}
+if ! grep -q '^# ---- build options' "$ROOT/tools/release-build.sh"; then
+  bad "release-build.sh has no build-options step"
+else
+  opt_refused "build_opt.h: -DAR_HEAPTRAP_SELFTEST=1 is refused"  $'-DUPDATE_SIGN\n-DAR_HEAPTRAP_SELFTEST=1'
+  opt_refused "build_opt.h: -DAR_HEAPTRAP_SELFTEST is refused"    '-DAR_HEAPTRAP_SELFTEST'
+  opt_refused "build_opt.h: -DAR_DIAG is refused"                 $'-DAR_DIAG\n-DUPDATE_SIGN'
+  opt_refused "build_opt.h: -D AR_DIAG=1 (spaced) is refused"     '-D AR_DIAG=1'
+  optstep $'-DUPDATE_SIGN\n-Ddns_clear_cache=ar_dns_clear_cache_locked' && grep -q 'reached the end' "$T/out" &&
+    ok "build_opt.h: the release redirects are accepted" ||
+    bad "build_opt.h: the release redirects were refused: $(tail -1 "$T/out")"
+fi
+
 # Every case above stops at the arduino-cli check, so bash never reaches the
 # rest of the script: a syntax error after the compile step would pass them
 # all and surface only in a real release run, after minutes of compiling.

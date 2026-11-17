@@ -34,7 +34,13 @@ expect FAIL no-trap        '/api/state'
 # under pipefail, reported the trap as missing from an image that had it.
 big=(); for i in $(seq 1 20000); do big+=("filler string number $i for a large image"); done
 expect ok   large-release  "$METRIC" "${big[@]}"
-expect FAIL both           '/api/heapwalk' '[heap] selftest: done'
+# sec-L3: the trap's metric is present, so only the two faults can fail it.
+expect FAIL both           "$METRIC" '/api/heapwalk' '[heap] selftest: done'
+# sec-L5: the self-test's code without its tag (a reworded message, or the
+# tag string folded away) is still the self-test: its symbol names it.
+expect FAIL selftest-sym   "$METRIC" '_ZL11selfTestRunPcj'
+expect FAIL selftest-loop  "$METRIC" '_ZL12selfTestLoopmPcj'
+expect ok   self-word      "$METRIC" 'runs a self test at boot'
 "$CHECK" "$W/does-not-exist.elf" >/dev/null 2>&1 && { echo "FAIL missing file passed"; fails=$((fails + 1)); } \
   || echo "ok   missing file: FAIL"
 [ $fails -eq 0 ] && echo "ok   no-diag-endpoints.sh: all cases" || { echo "FAIL $fails case(s)"; exit 1; }

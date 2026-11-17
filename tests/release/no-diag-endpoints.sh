@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Franco Raso
+#
 # A release build must not carry the diagnostic heap walk (review S6): its
 # diff prints raw heap bytes, which can include freshly saved secrets.
 # Nor the heap trap's bench self-test (rule 44, AR_HEAPTRAP_SELFTEST): it
@@ -18,7 +21,9 @@ if [ -n "$hits" ]; then
   echo "$hits"
   fail=1
 fi
-hits=$(printf '%s\n' "$str" | grep -F '[heap] selftest' | sort -u || true)
+# The tag, and the self-test's own symbols (review sec-L5): a reworded
+# message must not slip the code itself through.
+hits=$(printf '%s\n' "$str" | grep -E '\[heap\] selftest|selfTestRun|selfTestLoop' | sort -u || true)
 if [ -n "$hits" ]; then
   echo "FAIL release build carries the heap-trap self-test (AR_HEAPTRAP_SELFTEST):"
   echo "$hits"
