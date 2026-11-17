@@ -9,8 +9,10 @@
 
 static constexpr uint32_t kWindowMs = 1000;
 
-void heapPrintGateInit(HeapPrintGate* g, uint8_t perPass, uint16_t perSec, uint32_t staleMs) {
+void heapPrintGateInit(HeapPrintGate* g, uint8_t perPass, uint16_t perSec, uint32_t staleMs,
+                       uint32_t backoffMs) {
   memset(g, 0, sizeof *g);
+  g->backoffMs = backoffMs;
   g->perPass = perPass ? perPass : 1;      // a zero budget would never print, and never drop
   g->perSec = perSec ? perSec : 1;
   g->staleMs = staleMs;
@@ -36,7 +38,16 @@ HeapPrintVerdict heapPrintAsk(HeapPrintGate* g, uint32_t nowMs, size_t len, Heap
   // refused, so it must not age towards a drop -- nor cost a probe.
   if (g->passUsed >= g->perPass || g->winUsed >= g->perSec) return HPV_WAIT;
   if (!g->roomKnown) {
-    g->room = probe ? probe(probeCtx) : -1;
+    if (g->backingOff && nowMs - g->noRoomAt < g->backoffMs) {
+      g->room = 0;                        // resting: as the console said last time
+    } else {
+      g->backingOff = false;
+      g->room = probe ? probe(probeCtx) : -1;
+      if (g->room >= 0 && (size_t)g->room < len) {
+        g->backingOff = true;
+        g->noRoomAt = nowMs;
+      }
+    }
     g->roomKnown = true;
   }
   const int32_t room = g->room;
@@ -51,9 +62,13 @@ HeapPrintVerdict heapPrintAsk(HeapPrintGate* g, uint32_t nowMs, size_t len, Heap
     return HPV_DROP;
   }
   g->waiting = false;
+  g->backingOff = false;                  // the console took a line: it is draining
   g->passUsed++;
   g->winUsed++;
-  if (room >= 0) g->room = room - (int32_t)len;   // what this pass has left
+  if (room >= 0) {                       // what this pass has left, header and alignment too
+    const int32_t charge = (int32_t)(((len + 3u) & ~(size_t)3u) + kHeapRingItemHeader);
+    g->room = room > charge ? room - charge : 0;
+  }
   return HPV_WRITE;
 }
 

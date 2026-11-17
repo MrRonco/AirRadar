@@ -44,13 +44,22 @@ struct HeapPrintGate {
   uint32_t dropped;       // lines discarded (airradar_heaptrap_overflow_total)
   bool     roomKnown;     // the console was probed this pass (review round 2, R2-L1)
   int32_t  room;          // what it said, less what has been written since
+  uint32_t backoffMs;     // after "no room", the probe rests this long (R3-L2)
+  bool     backingOff;
+  uint32_t noRoomAt;      // when the console last said no
 };
+// What one line costs the CDC driver's no-split ring beyond its bytes: an
+// 8-byte item header, and the item rounded up to 4. The room the driver
+// reports already covers one item's header, so the first line is checked
+// against it as is; each line written is charged in full (R3-L2).
+static constexpr uint32_t kHeapRingItemHeader = 8;
 // What the console takes without blocking, or -1 when a write cannot block
 // (no host listening). It may wait (the CDC TX lock), so the gate calls it at
 // most once a pass, and only for a line the budgets would let out.
 typedef int32_t (*HeapRoomFn)(void* ctx);
 
-void heapPrintGateInit(HeapPrintGate* g, uint8_t perPass, uint16_t perSec, uint32_t staleMs);
+void heapPrintGateInit(HeapPrintGate* g, uint8_t perPass, uint16_t perSec, uint32_t staleMs,
+                       uint32_t backoffMs);
 // Start of a loop pass.
 void heapPrintPassBegin(HeapPrintGate* g, uint32_t nowMs);
 // May a len-byte line go out now? probe null means a write cannot block.

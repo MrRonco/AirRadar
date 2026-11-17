@@ -64,20 +64,26 @@ static void IRAM_ATTR onAllocFailed(size_t size, uint32_t caps, const char* fn) 
   uint32_t freeInt = 0;
   uint32_t pcs[AR_HEAPTRAP_PCS];
   unsigned npcs = 0;
-  uint8_t how;
-  if (isr) how = HFH_ISR;
-  else if (!spi_flash_cache_enabled()) how = HFH_CACHE_OFF;     // sec-L2: say so, never 0
-  else if (heapFailRingFull(&g_ht.ring)) how = HFH_BUSY;         // a burst: count, cost nothing
-  else {
+  // Everything after this runs on the FAILING task's stack, so its room is
+  // measured first (review rounds 2 and 3, R2-L4 and R3-L1): under the read
+  // margin nothing is read at all (heap_caps_get_free_size is a call with
+  // frames of its own), under the unwind margin the free value but no
+  // callers. Both inputs are IRAM-safe: the stack pointer register, and the
+  // TCB's stack start (pxTaskGetStackStart, IRAM in this core). An ISR runs
+  // on the interrupt stack, which that start does not describe: it reads
+  // nothing anyway.
+  uint8_t how = isr ? (uint8_t)HFH_ISR
+                    : heapTrapHowForStack((uint32_t)esp_cpu_get_sp(),
+                                          (uint32_t)pxTaskGetStackStart(NULL),
+                                          AR_HEAPTRAP_READ_STACK_MARGIN, AR_HEAPTRAP_BT_STACK_MARGIN);
+  if (how == HFH_STACK_LOW || how == HFH_ISR) {
+    // nothing more to do on this stack
+  } else if (!spi_flash_cache_enabled()) {
+    how = HFH_CACHE_OFF;                                         // sec-L2: say so, never 0
+  } else if (heapFailRingFull(&g_ht.ring)) {
+    how = HFH_BUSY;                                              // a burst: count, cost nothing
+  } else {
     freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    // The unwind runs on the FAILING task's stack (review round 2, R2-L4):
-    // a task within the margin of its stack end gets the free value but no
-    // callers. Both reads are IRAM-safe: the stack pointer register, and
-    // the TCB's stack start (pxTaskGetStackStart, IRAM in this core).
-    how = heapTrapStackRoom((uint32_t)esp_cpu_get_sp(), (uint32_t)pxTaskGetStackStart(NULL),
-                            AR_HEAPTRAP_BT_STACK_MARGIN)
-              ? HFH_READ
-              : HFH_READ_SHALLOW;
   }
   if (how == HFH_READ) {
     // The callers, from this task's own stack (internal, or PSRAM with the

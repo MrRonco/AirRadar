@@ -101,10 +101,14 @@ enum HeapFailHow : uint8_t {
                      //  failing task's time short during a burst
   HFH_READ_SHALLOW,  // freeInt read, but the task's stack was too near its end
                      //  to unwind on (review round 2, R2-L4): no callers
+  HFH_STACK_LOW,     // too little stack even for the free read (R3-L1): nothing read
 };
-// May the hook unwind on this stack? sp is the stack pointer, stackStart the
-// lowest address of the task's stack (it grows down); 0 means unknown.
-HEAP_TRAP_IRAM bool heapTrapStackRoom(uint32_t sp, uint32_t stackStart, uint32_t margin);
+// What the hook may do on this stack (a task context with the cache on and
+// room in the ring): HFH_READ, HFH_READ_SHALLOW or HFH_STACK_LOW. sp is the
+// stack pointer, stackStart the lowest address of the task's stack (it
+// grows down; 0 = unknown, treated as no room).
+HEAP_TRAP_IRAM uint8_t heapTrapHowForStack(uint32_t sp, uint32_t stackStart, uint32_t readMargin,
+                                           uint32_t unwindMargin);
 
 struct HeapFailRec {
   uint32_t ms;
@@ -244,6 +248,7 @@ size_t heapTrapFormatEndLine(char* buf, size_t cap, const HeapEndRec* e, const H
                              uint32_t minNow, unsigned i);
 struct HeapMinLine {
   uint32_t minNow, freeNow, largestNow;
+  bool largestRead;       // largestNow is from this moment (else printed n/a)
   uint16_t busy;
   const char* tlsHolder;  // null: the slot is free
   uint32_t tlsAgeMs;
@@ -261,3 +266,8 @@ void heapMinLineMerge(HeapMinLine* pending, bool waiting, const HeapMinLine* fre
 // "[heap] tls session #N name: lowest free L in D ms" for the session that ended.
 size_t heapTrapFormatTlsSession(char* buf, size_t cap, const HeapTlsWatch* w);
 size_t heapTrapFormatArmed(char* buf, size_t cap, bool snapshotBuffers);
+// Once, at AR_HEAPTRAP_BASELINE_AT_MS: the steady heap a dip's block counts
+// are read against (review round 3, code R3-L3).
+size_t heapTrapFormatBaseline(char* buf, size_t cap, uint32_t ms, uint32_t freeInt,
+                              uint32_t largest, uint32_t allocBlocks, uint32_t allocBytes,
+                              uint32_t freeBlocks);

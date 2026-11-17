@@ -9,7 +9,7 @@
 #   1. the callback heapTrapBegin() registers is the onAllocFailed checked
 #      here (its address is loaded there, beside the registration call), and
 #      there is exactly one;
-#   2. onAllocFailed, heapFailPush, heapFailRingFull, heapTrapStackRoom,
+#   2. onAllocFailed, heapFailPush, heapFailRingFull, heapTrapHowForStack,
 #      heapTrapCopyName and putPlaceholder (each if not inlined) are in
 #      internal IRAM;
 #   3. every direct call they make lands in IRAM or ROM -- and so does every
@@ -147,7 +147,7 @@ fi
 check onAllocFailed 1 1
 check heapFailPush 1 0
 check heapFailRingFull 0 0
-check heapTrapStackRoom 0 0
+check heapTrapHowForStack 0 0
 check heapTrapCopyName 1 0
 check putPlaceholder 0 0
 if [ $fails -gt 0 ]; then

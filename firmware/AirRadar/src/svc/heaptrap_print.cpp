@@ -30,6 +30,8 @@
 static HeapPrintGate s_gate;
 static unsigned s_snapLine = 0;                   // the snapshot line printed next
 static unsigned s_endLine = 0;                    // the end record's line printed next
+static uint8_t s_baseline = 0;                    // 0 not yet, 1 taken and waiting, 2 printed
+static uint32_t s_baseMs, s_baseFree, s_baseLargest, s_baseBlocks, s_baseBytes, s_baseFreeBlocks;
 static uint32_t s_ringLostSeen = 0;
 static HeapMinLog s_minLog;
 static HeapMinCap s_minCap;
@@ -66,7 +68,7 @@ static bool emit(uint32_t nowMs, const char* line, size_t n) {
 
 void heapTrapPrintBegin(bool snapshotBuffers) {
   heapPrintGateInit(&s_gate, AR_HEAPTRAP_PRINT_PER_PASS, AR_HEAPTRAP_PRINT_PER_SEC,
-                    AR_HEAPTRAP_PRINT_STALE_MS);
+                    AR_HEAPTRAP_PRINT_STALE_MS, AR_HEAPTRAP_PRINT_BACKOFF_MS);
   heapMinLogInit(&s_minLog, AR_HEAPTRAP_LOG_MIN_BYTES);
   heapMinCapInit(&s_minCap, AR_HEAPTRAP_MIN_CAPTURE_STEP);
   char line[256];
@@ -154,8 +156,10 @@ static void watchNewMin() {
   m.minNow = mn;
   m.freeNow = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   // A heap walk: only for a line not already waiting (review round 2, R2-L2).
-  if (!s_minPending)
+  if (!s_minPending) {
     m.largestNow = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    m.largestRead = true;
+  }
   m.busy = heapTrapBusyNow();
   uint32_t grantMs = 0;
   if (tlsHolderName(s_minHolder, sizeof s_minHolder, &grantMs)) {
@@ -234,6 +238,27 @@ static void selfTestLoop(uint32_t nowMs, char* line, size_t cap) {
 }
 #endif  // AR_HEAPTRAP_SELFTEST
 
+// The steady heap a dip's block counts are compared with (HIL 32 b). Taken
+// once; printed through the gate like everything else.
+static void printBaseline(uint32_t nowMs, char* line, size_t cap) {
+  if (s_baseline == 0 && nowMs >= AR_HEAPTRAP_BASELINE_AT_MS) {
+    multi_heap_info_t info;                       // the one heap walk, taken once
+    heap_caps_get_info(&info, MALLOC_CAP_INTERNAL);
+    s_baseMs = nowMs;
+    s_baseFree = (uint32_t)info.total_free_bytes;
+    s_baseLargest = (uint32_t)info.largest_free_block;
+    s_baseBlocks = (uint32_t)info.allocated_blocks;
+    s_baseBytes = (uint32_t)info.total_allocated_bytes;
+    s_baseFreeBlocks = (uint32_t)info.free_blocks;
+    s_baseline = 1;
+  }
+  if (s_baseline == 1 &&
+      emit(nowMs, line,
+           heapTrapFormatBaseline(line, cap, s_baseMs, s_baseFree, s_baseLargest, s_baseBlocks,
+                                  s_baseBytes, s_baseFreeBlocks)))
+    s_baseline = 2;
+}
+
 void heapTrapLoop(uint32_t nowMs) {
   char line[256];
   heapPrintPassBegin(&s_gate, nowMs);
@@ -244,6 +269,7 @@ void heapTrapLoop(uint32_t nowMs) {
   printRecords(nowMs, line, sizeof line);
   if (s_minPending && emit(nowMs, line, heapTrapFormatNewMin(line, sizeof line, &s_minLine)))
     s_minPending = false;
+  printBaseline(nowMs, line, sizeof line);
 #if AR_HEAPTRAP_SELFTEST
   selfTestLoop(nowMs, line, sizeof line);
 #endif

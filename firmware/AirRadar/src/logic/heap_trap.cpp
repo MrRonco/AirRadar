@@ -88,8 +88,12 @@ HEAP_TRAP_IRAM void heapTrapCopyName(char* dst, size_t cap, const char* src) {
   dst[i] = '\0';
 }
 
-HEAP_TRAP_IRAM bool heapTrapStackRoom(uint32_t sp, uint32_t stackStart, uint32_t margin) {
-  return stackStart != 0 && sp >= stackStart && sp - stackStart >= margin;
+HEAP_TRAP_IRAM uint8_t heapTrapHowForStack(uint32_t sp, uint32_t stackStart, uint32_t readMargin,
+                                           uint32_t unwindMargin) {
+  if (stackStart == 0 || sp < stackStart) return HFH_STACK_LOW;
+  const uint32_t room = sp - stackStart;
+  if (room >= unwindMargin && room >= readMargin) return HFH_READ;
+  return room >= readMargin ? HFH_READ_SHALLOW : HFH_STACK_LOW;
 }
 
 HEAP_TRAP_IRAM bool heapFailRingFull(const HeapFailRing* r) {
@@ -105,14 +109,14 @@ HEAP_TRAP_IRAM bool heapFailPush(HeapFailRing* r, uint32_t ms, uint32_t size, ui
     r->overflow++;
     return false;
   }
-  if (how > HFH_READ_SHALLOW) how = HFH_CACHE_OFF;   // unknown: claim nothing was read
+  if (how > HFH_STACK_LOW) how = HFH_CACHE_OFF;      // unknown: claim nothing was read
   HeapFailRec* e = &r->rec[r->head & (AR_HEAPTRAP_RING - 1)];
   e->ms = ms;
   e->size = size;
   e->caps = caps;
   e->how = how;
   e->freeInt = (how == HFH_READ || how == HFH_READ_SHALLOW) ? freeInt : 0;
-  if (how == HFH_READ_SHALLOW) npcs = 0;         // no unwind was done
+  if (how == HFH_READ_SHALLOW || how == HFH_STACK_LOW) npcs = 0;   // no unwind was done
   e->func = func;
   if (how == HFH_ISR) putPlaceholder(e->task, sizeof e->task, 'i', 's', 'r');
   else heapTrapCopyName(e->task, sizeof e->task, task);
@@ -283,6 +287,7 @@ size_t heapTrapFormatFail(char* buf, size_t cap, const HeapFailRec* r) {
     case HFH_READ_SHALLOW: o.add("free %lu", (unsigned long)r->freeInt); break;
     case HFH_ISR:       o.add("free not read in an ISR"); break;
     case HFH_BUSY:      o.add("free not read (ring full)"); break;
+    case HFH_STACK_LOW: o.add("free not read: stack low"); break;
     default:            o.add("free not read with the cache off"); break;
   }
   if (r->func) {
@@ -469,11 +474,13 @@ size_t heapTrapFormatEndLine(char* buf, size_t cap, const HeapEndRec* e, const H
 
 void heapMinLineMerge(HeapMinLine* pending, bool waiting, const HeapMinLine* fresh) {
   if (!waiting) { *pending = *fresh; return; }
-  const uint32_t largest = pending->largestNow;
   const bool captured = pending->captured, unseen = pending->unseen;
   const uint32_t serial = pending->serial;
   *pending = *fresh;
-  pending->largestNow = largest;
+  // No second heap walk for the largest block, and the one read earlier is
+  // from another moment than this minimum: printed n/a (code R3-L4).
+  pending->largestNow = 0;
+  pending->largestRead = false;
   pending->unseen = unseen || fresh->unseen;
   if (!fresh->captured && captured) {
     pending->captured = true;
@@ -484,8 +491,10 @@ void heapMinLineMerge(HeapMinLine* pending, bool waiting, const HeapMinLine* fre
 size_t heapTrapFormatNewMin(char* buf, size_t cap, const HeapMinLine* m) {
   Out o = start(buf, cap);
   if (!m) return 0;
-  o.add("[heap] new min %lu (free %lu, largest %lu); ", (unsigned long)m->minNow,
-        (unsigned long)m->freeNow, (unsigned long)m->largestNow);
+  o.add("[heap] new min %lu (free %lu, largest ", (unsigned long)m->minNow,
+        (unsigned long)m->freeNow);
+  if (m->largestRead) o.add("%lu); ", (unsigned long)m->largestNow);
+  else o.add("n/a); ");
   addBusy(o, m->busy);
   o.add("; tls ");
   if (m->tlsHolder) {
@@ -524,5 +533,15 @@ size_t heapTrapFormatArmed(char* buf, size_t cap, bool snapshotBuffers) {
         (unsigned)AR_HEAPTRAP_RING, (unsigned)AR_HEAPTRAP_MAX_TASKS);
   if (!snapshotBuffers)
     o.add("[heap] trap: no PSRAM for the snapshot - dips are counted, not captured\n");
+  return o.done();
+}
+
+size_t heapTrapFormatBaseline(char* buf, size_t cap, uint32_t ms, uint32_t freeInt,
+                              uint32_t largest, uint32_t allocBlocks, uint32_t allocBytes,
+                              uint32_t freeBlocks) {
+  Out o = start(buf, cap);
+  o.add("[heap] baseline at %lu ms: free %lu largest %lu; blocks %lu used (%lu B), %lu free\n",
+        (unsigned long)ms, (unsigned long)freeInt, (unsigned long)largest,
+        (unsigned long)allocBlocks, (unsigned long)allocBytes, (unsigned long)freeBlocks);
   return o.done();
 }

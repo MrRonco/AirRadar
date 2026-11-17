@@ -567,8 +567,8 @@
 // RC7's normal lows (the TLS handshake peak over a whole healthy day) were
 // 26-27 K. The trap takes about 4.8 K of internal RAM at boot, before
 // anything else -- measured on the linked ELF: 3,072 B sampler stack, about
-// 350 B TCB, 742 B of statics (the failure ring and its lock, the dip
-// machine, the print gate) and 609 B of IRAM hook, which on the S3 comes out
+// 350 B TCB, 779 B of statics (the failure ring and its lock, the dip
+// machine, the print gate) and 631 B of IRAM hook, which on the S3 comes out
 // of the same SRAM -- so on RC8 the same handshake peaks at about 21.5-22.5 K
 // (an estimate: HIL 32 b measures it at hour 1). Its history, event log and
 // table, snapshot and task scratch (about 6 K) are PSRAM.
@@ -614,11 +614,15 @@
 // addresses (resolve with addr2line against the release ELF).
 #define AR_HEAPTRAP_RING               8
 #define AR_HEAPTRAP_PCS                5
-// The hook unwinds on the failing task's own stack; with less than this left
-// below the stack pointer it records the free value and no callers. The
-// hook's frame (112 B) plus the unwinder's two frames need about 250 B; the
-// rest is margin for a task that was already near its end.
-#define AR_HEAPTRAP_BT_STACK_MARGIN  512
+// The hook runs on the failing task's own stack. With less than BT_MARGIN
+// left below the stack pointer it records the free value and no callers
+// (the unwinder's two frames need about 150 B past the hook's own 112 B);
+// with less than READ_MARGIN it reads nothing at all, because even
+// heap_caps_get_free_size is a call chain with frames of its own (review
+// round 3, R3-L1). The rest of each figure is margin for a task that was
+// already near its end.
+#define AR_HEAPTRAP_BT_STACK_MARGIN    512
+#define AR_HEAPTRAP_READ_STACK_MARGIN  256
 // Tasks one snapshot can list (uxTaskGetSystemState refuses a smaller array
 // outright). A configured panel runs about 25.
 #define AR_HEAPTRAP_MAX_TASKS         40
@@ -643,6 +647,15 @@
 #define AR_HEAPTRAP_PRINT_PER_PASS     2
 #define AR_HEAPTRAP_PRINT_PER_SEC     40
 #define AR_HEAPTRAP_PRINT_STALE_MS  2000
+// After the console says "no room", the gate does not ask again for this
+// long: each availableForWrite() can sit up to 100 ms on the CDC TX lock
+// behind another task's blocked write (review round 3, R3-L2). The stale
+// clock keeps running, so a refused line is still dropped on time.
+#define AR_HEAPTRAP_PRINT_BACKOFF_MS   50
+// Once, this long after boot, loop() prints the steady heap ("[heap]
+// baseline": free, largest, blocks used and free) that a dip's block counts
+// are read against (HIL 32 b; review round 3, code R3-L3). One heap walk.
+#define AR_HEAPTRAP_BASELINE_AT_MS  600000
 // Bench only: -DAR_HEAPTRAP_SELFTEST=1 builds a self-test that proves the trap
 // fires (HIL 32 a). A release must never define it: release-build.sh refuses
 // a build_opt.h that does, and no-diag-endpoints.sh fails a release ELF that
