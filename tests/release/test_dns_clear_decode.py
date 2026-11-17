@@ -68,6 +68,7 @@ class Fixture:
     def __init__(self):
         self.text = bytearray(TEXT)
         self.rodata = bytearray(0x100)
+        self.rodata_name = b".rodata"
         self.syms = []                # (name, addr, size)
         self.dsyms = []               # data symbols in .rodata: (name, addr, size)
         self.blocks = []              # (name, addr, [(addr, nbytes, mnemonic, operands)])
@@ -81,21 +82,29 @@ class Fixture:
         """A jump table (or any stored address words) in .rodata."""
         self.rodata[addr - RODATA:addr - RODATA + 4 * len(words)] = struct.pack(f"<{len(words)}I", *words)
 
-    def landing_pad(self, func, size, pad, base=None):
-        """__eh_frame: a zPL CIE and one FDE for [func, func+size) whose
-        LSDA's one call-site entry lands at pad (absptr, uleb128). With base,
-        the LSDA names its landing-pad base (absptr) instead of omitting it."""
-        cie = (struct.pack("<I", 0) + bytes([1]) + b"zPL\0" + bytes([1, 0x7C, 0]) +
-               bytes([6, 0x00]) + struct.pack("<I", 0) + bytes([0x00]))
+    def landing_pad(self, func, size, pad, base=None, version=1, aug=b"zPL",
+                    lsda_enc=0x00, record64=False, symbol=True):
+        """__eh_frame: one CIE and one FDE for [func, func+size) whose LSDA's
+        one call-site entry lands at pad (uleb128). With base, the LSDA names
+        its landing-pad base (absptr) instead of omitting it. version, aug and
+        lsda_enc (the CIE's L encoding: 0x00 absptr, 0x1b pcrel sdata4, ...)
+        build what the parser must accept or reject; record64 makes the first
+        record 64-bit; symbol=False leaves __eh_frame out of the symbols."""
+        cie = (struct.pack("<I", 0) + bytes([version]) + aug + b"\0" + bytes([1, 0x7C, 0]) +
+               bytes([6, 0x00]) + struct.pack("<I", 0) + bytes([lsda_enc]))
         cie += bytes(-(len(cie) + 4) % 4)
         lsda = RODATA + 0x80
         fde_off = 4 + len(cie)
+        field = RODATA + fde_off + 4 + 4 + 8 + 1          # where the LSDA pointer sits
+        pointer = (lsda - field) & 0xFFFFFFFF if lsda_enc & 0x70 == 0x10 else lsda
         fde = (struct.pack("<I", fde_off + 4) + struct.pack("<II", func, size) +
-               bytes([4]) + struct.pack("<I", lsda))
+               bytes([4]) + struct.pack("<I", pointer))
         fde += bytes(-(len(fde) + 4) % 4)
-        frame = struct.pack("<I", len(cie)) + cie + struct.pack("<I", len(fde)) + fde + bytes(4)
+        first = 0xFFFFFFFF if record64 else len(cie)
+        frame = struct.pack("<I", first) + cie + struct.pack("<I", len(fde)) + fde + bytes(4)
         self.rodata[0:len(frame)] = frame
-        self.dsyms.append(("__eh_frame", RODATA, len(frame)))
+        if symbol:
+            self.dsyms.append(("__eh_frame", RODATA, len(frame)))
         start = bytes([0xFF]) if base is None else bytes([0x00]) + struct.pack("<I", base)
         table = bytes([0, 2, pad - (func if base is None else base), 0])   # call site 0+2 -> pad
         lsda = start + bytes([0xFF, 0x01, len(table)]) + table
@@ -130,7 +139,7 @@ class Fixture:
             for name, addr, size in syms:
                 symtab += struct.pack("<IIIBBH", len(strtab), addr, size, info, 0, shndx)
                 strtab += name.encode() + b"\0"
-        shstr = b"\0.text\0.symtab\0.strtab\0.shstrtab\0.rodata\0"
+        shstr = b"\0.text\0.symtab\0.strtab\0.shstrtab\0" + self.rodata_name + b"\0"
         body = [bytes(self.text), bytes(self.rodata), symtab, strtab, shstr]
         offs, at = [], 52
         for b in body:
@@ -482,6 +491,65 @@ class IndirectEntries(unittest.TestCase):
         self.assertEqual((len(fails), ignored), (1, 0))
         self.assertTrue(fails[0].startswith(boundary(hit) + " (not classified: the exception tables"), fails[0])
 
+    def test_pc_relative_lsda_pointer_lands_on_the_right_pad(self):
+        # The toolchain's own CIEs are absptr, but the parser claims pcrel:
+        # without the pc-relative step the LSDA pointer is a small offset.
+        fx = Fixture()
+        code = ENTRY + RETW_N + host(BASE + 5, BARE) + OR_A10 + RETW_N
+        fx.function("f", BASE, code, [(3, "entry", "a1, 32"), (2, "retw.n", ""), HOST_ROW,
+                                      (3, "or", "a10, a0, a0"), (2, "retw.n", "")])
+        fx.landing_pad(BASE, len(code), BASE + 5, lsda_enc=0x1B)
+        self.assertEqual(fx.scan(), ([], 1))
+
+    def assert_tables_rejected(self, why, **table):
+        """Exception tables the parser must refuse: then nothing is ignored."""
+        fx = Fixture()
+        hit = coincidence(fx)
+        fx.landing_pad(BASE, 11, BASE + 3, **table)
+        fails, ignored = fx.scan()
+        self.assertEqual((len(fails), ignored), (1, 0), fails)
+        self.assertTrue(fails[0].startswith(boundary(hit) + " (not classified: the exception tables"), fails[0])
+        self.assertIn(why, fails[0])
+
+    def test_indirect_lsda_pointer_classifies_nothing(self):
+        self.assert_tables_rejected("indirect pointer encoding 0x80", lsda_enc=0x80)
+
+    def test_unknown_pointer_application_classifies_nothing(self):
+        self.assert_tables_rejected("pointer application 0x30", lsda_enc=0x30)
+
+    def test_64_bit_record_classifies_nothing(self):
+        self.assert_tables_rejected("64-bit .eh_frame record", record64=True)
+
+    def test_augmentation_without_z_classifies_nothing(self):
+        self.assert_tables_rejected("CIE augmentation 'eh'", aug=b"eh")
+
+    def test_unknown_z_augmentation_letter_classifies_nothing(self):
+        self.assert_tables_rejected("CIE augmentation 'zPLX'", aug=b"zPLX")
+
+    def test_cie_version_4_classifies_nothing(self):
+        # Version 4 adds address and segment sizes: read as 1 or 3 it would
+        # misparse without an error.
+        self.assert_tables_rejected("CIE version 4", version=4)
+
+    def test_cie_version_3_is_read(self):
+        fx = Fixture()
+        code = ENTRY + RETW_N + host(BASE + 5, BARE) + OR_A10 + RETW_N
+        fx.function("f", BASE, code, [(3, "entry", "a1, 32"), (2, "retw.n", ""), HOST_ROW,
+                                      (3, "or", "a10, a0, a0"), (2, "retw.n", "")])
+        fx.landing_pad(BASE, len(code), BASE + 5, version=3)
+        self.assertEqual(fx.scan(), ([], 1))
+
+    def test_eh_frame_section_without_the_symbol_classifies_nothing(self):
+        # Real images keep .eh_frame inside .flash.rodata behind __eh_frame;
+        # a section of its own with no symbol must not mean "no landing pads".
+        fx = Fixture()
+        hit = coincidence(fx)
+        fx.landing_pad(BASE, 11, BASE + 3, symbol=False)
+        fx.rodata_name = b".eh_frame"
+        fails, ignored = fx.scan()
+        self.assertEqual((len(fails), ignored), (1, 0))
+        self.assertTrue(fails[0].startswith(boundary(hit) + " (not classified: the image has an .eh_frame"), fails[0])
+
     def test_unreferenced_code_after_a_noreturn_call_is_the_documented_assumption(self):
         # With no stored address and no landing pad, nothing in the image
         # reaches +7: the stream takes the call's fall-through as code, which
@@ -490,6 +558,44 @@ class IndirectEntries(unittest.TestCase):
         fx = Fixture()
         noreturn_then_pad(fx)
         self.assertEqual(fx.scan(), ([], 1))
+
+
+    def test_inline_table_inside_the_function_is_the_second_documented_assumption(self):
+        # Review round 2, R2-2 (adv2): the same call, named by a table word
+        # inside f's own bytes after it. The stream decodes those bytes as
+        # instructions, and words inside its own instruction bytes cannot
+        # veto (code spells code-range values constantly), so it is ignored.
+        fx = Fixture()
+        fx.function("g", G, ENTRY + RETW_N, [(3, "entry", "a1, 32"), (2, "retw.n", "")])
+        real = BASE + 7
+        code = ENTRY + call8(BASE + 3, G) + bytes([0]) + call8(real, BARE) + RETW_N + struct.pack("<I", real)
+        fx.function("f", BASE, code, [(3, "entry", "a1, 32"), (3, "call8", f"{G:x} <g>"),
+                                      (3, "x1", ""), (3, "x2", ""),
+                                      (3, "bnone", f"a0, a0, {BASE + 0x10:x} <f+0x10>"), (3, "y", "")])
+        self.assertEqual(fx.scan(), ([], 1))
+
+    def test_an_unaligned_stored_word_vetoes(self):
+        fx = Fixture()
+        real = noreturn_then_pad(fx)
+        fx.table(RODATA + 0x41, real)
+        fails, ignored = fx.scan()
+        self.assertEqual((len(fails), ignored), (1, 0))
+        self.assertIn("the word at 0x3c000041 holds 0x42000007", fails[0])
+
+    def test_a_stored_word_into_a_later_run_vetoes_that_run(self):
+        # f: entry; beqz.n L; or; retw.n; L: the coincidence. L's run is not
+        # the image's first, and the word names the hit inside it.
+        fx = Fixture()
+        label = BASE + 10
+        code = ENTRY + beqz_n(BASE + 3, label) + OR_A10 + RETW_N + host(label, BARE) + OR_A10 + RETW_N
+        fx.function("f", BASE, code,
+                    [(3, "entry", "a1, 32"), (2, "beqz.n", f"a2, {label:x} <f+0xa>"),
+                     (3, "or", "a10, a0, a0"), (2, "retw.n", ""), HOST_ROW,
+                     (3, "or", "a10, a0, a0"), (2, "retw.n", "")])
+        fx.table(RODATA + 0x40, label + 1)
+        fails, ignored = fx.scan()
+        self.assertEqual((len(fails), ignored), (1, 0))
+        self.assertIn("the word at 0x3c000040 holds 0x4200000b", fails[0])
 
 
 class FailDetail(unittest.TestCase):
