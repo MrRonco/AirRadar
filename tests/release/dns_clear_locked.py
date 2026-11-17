@@ -50,9 +50,9 @@ What it establishes, and how:
    A hit at an instruction boundary of either decode fails. The stream's
    decoder is checked against every instruction objdump listed (length,
    target, fall-through); if it disagrees anywhere, the stream overlaps
-   itself, or the exception tables cannot be read or found (an .eh_frame
-   section without its __eh_frame symbol; eh_frame.py lists what it reads,
-   and caps the walk at 1 MiB), no hit is ignored.
+   itself, or the exception tables cannot be read or found (no __eh_frame
+   symbol, which every image this project links has; eh_frame.py lists what
+   it reads, and caps the walk at 1 MiB), no hit is ignored.
    THE ASSUMPTION, which this does not prove: inside a function symbol's
    range, an instruction that can fall through (a call included) is followed
    by an instruction. Compiled code keeps it (the assembler pads with no-ops
@@ -270,11 +270,9 @@ class Elf:
         cannot be read: then the stream is broken and classifies nothing."""
         eh = self.symbol("__eh_frame")
         if eh is None:
-            tables = [s[0] for s in self.sections if s[0].startswith(".eh_frame") and s[5]]
-            if tables:
-                return set(), (f"the image has an {tables[0]} section but no __eh_frame "
-                               "symbol, so its landing pads cannot be found")
-            return set(), None
+            # Every image this project links has it, with the tables inside
+            # .flash.rodata where no section name gives them away.
+            return set(), "the image has no __eh_frame symbol, so its landing pads cannot be found"
         try:
             return landing_pads(self.read, eh), None
         except ValueError as e:

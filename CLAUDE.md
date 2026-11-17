@@ -536,20 +536,20 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    pad and that objdump lists the same way (`tests/release/xtensa_stream.py`,
    `eh_frame.py`), and no word stored in the image, outside the stream's
    own instruction bytes, points into the middle of that straight run.
-   Exception tables the parser cannot read, or cannot find, mean nothing is
-   ignored. objdump's listing alone is no evidence: it loses
-   sync after every alignment pad, so a real call at a branch target reads
-   as mid-instruction there. The decode rests on one assumption it does not
-   prove: an instruction that can fall through, a call included, is
-   followed by an instruction. Data straight after a call that never
-   returns breaks it, and a real call there reached by no recorded path (no
-   landing pad, and no stored word outside the stream's own instruction
-   bytes; an inline table inside the function is decoded as code, so it
-   cannot veto) would be ignored; hand-written assembly is the only
-   realistic source. Anything not shown to be a coincidence
-   (literal pools, code reached only by a jump table) still fails, about
-   once in 35-50 builds. The FAIL line names the nearest stream start:
-   decode from there, not from the whole listing, and never edit the check.
+   Exception tables the parser cannot read, or an image with no
+   `__eh_frame` symbol, mean nothing is ignored. objdump's listing alone is
+   no evidence: it loses sync after every alignment pad, so a real call at
+   a branch target reads as mid-instruction there. The decode rests on one
+   assumption it does not prove: an instruction that can fall through, a
+   call included, is followed by an instruction. Data straight after a
+   call that never returns breaks it, and a real call there reached by no
+   recorded path (no landing pad, and no stored word outside the stream's
+   own instruction bytes; an inline table inside the function is decoded as
+   code, so it cannot veto) would be ignored; hand-written assembly is the
+   only realistic source. Anything not shown to be a coincidence (literal
+   pools, code reached only by a jump table) still fails, about once in
+   35-50 builds. The FAIL line names the nearest stream start: decode from
+   there, not from the whole listing, and never edit the check.
    The straight-line rule exists because listing calls was not enough: the
    round-2 re-check built a lock taken on alternate calls, and an unlocked
    else-branch that objdump never printed (it lost sync after an alignment
