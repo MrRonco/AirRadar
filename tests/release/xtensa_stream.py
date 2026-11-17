@@ -19,7 +19,13 @@ instruction that cannot fall through (j, jx, ret, retw, ill, rfe and the like,
 erring towards stopping), and start again at every direct branch, jump, loop
 or call target. Every byte the stream holds was proved to be an instruction
 by a path from an entry. Code reached only indirectly (a jump table, an
-exception landing pad) is not in it.
+exception landing pad) is not in it. It assumes what compiled code
+guarantees: inside a function symbol's range, an instruction that can fall
+through is followed by an instruction. The assembler pads only where nothing
+falls through (after a jump or a return), and pads elsewhere with no-ops.
+Hand-written assembly that put data straight after such an instruction would
+be decoded as code; where that went wrong, the overlap check below would most
+likely see it, but it is an assumption, not a proof.
 
 Its decoder is checked against objdump on every instruction objdump listed:
 length, target and whether it can fall through. On any disagreement, or if the
