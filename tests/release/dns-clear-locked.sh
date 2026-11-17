@@ -17,7 +17,10 @@
 #   - hostByName() calls ar_dns_clear_cache_locked() and resolves through
 #     ar_lwip_getaddrinfo_counted();
 #   - only ar_dns_clear_cache_bare() refers to dns_clear_cache, only the
-#     wrapper refers to the bare helper, and nothing calls the helper directly;
+#     wrapper refers to the bare helper, and nothing calls the helper directly
+#     (a call/j byte pattern is ignored only when it lies inside a real
+#     instruction of the reachable stream, under the one assumption
+#     tests/release/xtensa_stream.py states; the count is printed);
 #   - the wrapper calls coreLockRun(ar_core_lock_ops, ar_dns_clear_cache_bare);
 #   - ar_core_lock_ops holds the four port functions in order, and each makes
 #     exactly the lwIP port calls it stands for (the holder and initialised
@@ -42,6 +45,11 @@ command -v python3 >/dev/null || { echo "FAIL python3 not found"; exit 1; }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# The checker's own fixtures first (well under a second): a checker that has
+# never been seen to fail proves nothing (rules 18 and 27).
+python3 -I "$here/test_dns_clear_decode.py" > "$tmp/selftest.out" 2>&1 || {
+  echo "FAIL the checker's fixture tests fail (tests/release/test_dns_clear_decode.py):"
+  tail -20 "$tmp/selftest.out" | sed 's/^/     /'; exit 1; }
 # Xtensa objdump decodes only what the .xt.prop tables mark as code, and in the
 # linked image they do not cover the sketch's or the libraries' functions: those
 # print as data words. Without the tables it decodes every symbol's range as code.
