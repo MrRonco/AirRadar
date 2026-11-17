@@ -557,6 +557,55 @@
 // lost, never overwritten in place.
 #define AR_WIFI_DISC_LOG_SLOTS          8
 
+// The internal-heap trap (rule 44, logic/heap_trap, svc/heaptrap). RC7's 24 h
+// soak saw airradar_heap_min fall from 26,344 to 744 B inside one 2 s sample,
+// and nothing measured could say what held the RAM. Release code: it prints
+// sizes, task names and route paths, never heap bytes, URLs or queries.
+// A dip is free internal below DIP_BYTES. The soak's normal TLS lows were
+// 26-27 K, so normal running never trips it; it re-arms only once free is
+// back at DIP_BYTES + HYST_BYTES, so one dip that hovers is one episode.
+#define AR_HEAPTRAP_DIP_BYTES      (16 * 1024)
+#define AR_HEAPTRAP_HYST_BYTES      (4 * 1024)
+// Within one episode the sampler captures again when free has fallen this far
+// below the last capture, up to SNAPS_PER_DIP captures, so the snapshot that
+// names the tasks is taken near the bottom, not only at the edge.
+#define AR_HEAPTRAP_DEEPER_BYTES    (4 * 1024)
+#define AR_HEAPTRAP_SNAPS_PER_DIP      3
+// loop() prints "[heap] new min" for every new low of the minimum-ever
+// watermark (airradar_heap_min) under this: it catches a dip too short for
+// the sampler to see.
+#define AR_HEAPTRAP_LOG_MIN_BYTES  (24 * 1024)
+// The sampler: one heap_caps_get_free_size() per tick, pinned to core 1 just
+// above loop() (priority 1), so it preempts loop's own allocations and does
+// not compete with core 0's Wi-Fi, lwIP and network tasks for the CPU it needs
+// to run there. The stack is internal RAM; the snapshot buffers are PSRAM.
+#define AR_HEAPTRAP_PERIOD_MS          1
+#define AR_HEAPTRAP_CORE               1
+#define AR_HEAPTRAP_PRIO               2
+#define AR_HEAPTRAP_STACK           3072
+// Failed allocations queued by the alloc-failed hook for loop() to print. A
+// full ring drops the NEWEST record and counts it: the first failure of a
+// burst is the one that names the cause.
+#define AR_HEAPTRAP_RING               8
+// Tasks one snapshot can list (uxTaskGetSystemState refuses a smaller array
+// outright). A configured panel runs about 25.
+#define AR_HEAPTRAP_MAX_TASKS         40
+#define AR_HEAPTRAP_NAME_LEN          16   // = CONFIG_FREERTOS_MAX_TASK_NAME_LEN
+// Bench only: -DAR_HEAPTRAP_SELFTEST=1 builds a self-test that proves the trap
+// fires (HIL 32 a). A release must never define it; no-diag-endpoints.sh
+// fails a release ELF that carries its tag. About AT_MS after boot, once no
+// network task is alive, loop() allocates internal RAM in CHUNK steps until
+// free is below TARGET, requests FAIL_BYTES (more internal RAM than exists),
+// holds for HOLD_MS so the sampler sees the dip, then frees everything.
+#define AR_HEAPTRAP_SELFTEST_AT_MS        60000
+#define AR_HEAPTRAP_SELFTEST_WAIT_MS      60000   // most it waits for idle tasks
+#define AR_HEAPTRAP_SELFTEST_CHUNK         1024
+#define AR_HEAPTRAP_SELFTEST_TARGET  (AR_HEAPTRAP_DIP_BYTES - 2048)
+#define AR_HEAPTRAP_SELFTEST_HOLD_MS        100
+#define AR_HEAPTRAP_SELFTEST_FAIL_BYTES (1024 * 1024)
+#define AR_HEAPTRAP_SELFTEST_MAX_BLOCKS     192
+#define AR_HEAPTRAP_SELFTEST_TAG   "[heap] selftest"
+
 // --- first run and Wi-Fi provisioning: layout (review C-L5) ---
 // Every overlay screen's close button: 52 px square (9.9 mm), its right edge
 // 24 px in from the screen's, 22 px down.
