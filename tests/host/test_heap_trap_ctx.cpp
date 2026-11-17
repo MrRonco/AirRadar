@@ -12,7 +12,7 @@
 namespace {
 HeapPrintGate gateFresh() {
   HeapPrintGate g;
-  heapPrintGateInit(&g, 2, 40, 2000);   // the shipped constants, spelled out
+  heapPrintGateInit(&g, 2, 40, 2000, 50);   // the shipped constants, spelled out
   return g;
 }
 const int kA = 1, kB = 2;               // two distinct "task handles"
@@ -79,20 +79,22 @@ TEST(heapprint_probes_the_console_once_a_pass_and_only_within_budget) {
   heapPrintPassBegin(&g, 100);
   CHECK_EQ((int)ask(&g, 100, 120, &p), (int)HPV_WRITE);
   CHECK_EQ(p.calls, 1);
-  CHECK_EQ((int)ask(&g, 100, 120, &p), (int)HPV_WAIT);               // 80 left of the 200
+  // 200 less the line, its 8-byte ring header and its alignment: 72 left.
+  CHECK_EQ((int)ask(&g, 100, 120, &p), (int)HPV_WAIT);
   CHECK_EQ(p.calls, 1);                                              // not asked again
-  CHECK_EQ((int)ask(&g, 100, 80, &p), (int)HPV_WRITE);               // what is left fits
+  CHECK_EQ((int)ask(&g, 100, 73, &p), (int)HPV_WAIT);                // a byte too many
+  CHECK_EQ((int)ask(&g, 100, 72, &p), (int)HPV_WRITE);               // what is left fits
   CHECK_EQ(p.calls, 1);
   CHECK_EQ((int)ask(&g, 100, 1, &p), (int)HPV_WAIT);                 // budget spent
   CHECK_EQ(p.calls, 1);
-  heapPrintPassBegin(&g, 101);
+  heapPrintPassBegin(&g, 200);
   p.room = 0;
-  CHECK_EQ((int)ask(&g, 101, 10, &p), (int)HPV_WAIT);
-  CHECK_EQ((int)ask(&g, 101, 10, &p), (int)HPV_WAIT);                // a pending line, no re-probe
+  CHECK_EQ((int)ask(&g, 200, 10, &p), (int)HPV_WAIT);
+  CHECK_EQ((int)ask(&g, 200, 10, &p), (int)HPV_WAIT);                // a pending line, no re-probe
   CHECK_EQ(p.calls, 2);
   // A pass whose budget is spent before any line asks never probes at all.
   HeapPrintGate h;
-  heapPrintGateInit(&h, 1, 1, 2000);
+  heapPrintGateInit(&h, 1, 1, 2000, 50);
   Probe q{-1, 0};
   heapPrintPassBegin(&h, 0);
   CHECK_EQ((int)ask(&h, 0, 10, &q), (int)HPV_WRITE);
@@ -104,6 +106,48 @@ TEST(heapprint_probes_the_console_once_a_pass_and_only_within_budget) {
   CHECK_EQ((int)heapPrintAsk(&h, 0, 10, nullptr, nullptr), (int)HPV_WAIT);   // no probe: budget first
   heapPrintPassBegin(&h, 1000);
   CHECK_EQ((int)heapPrintAsk(&h, 1000, 10, nullptr, nullptr), (int)HPV_WRITE);  // no probe = cannot block
+}
+
+// Review round 3, R3-L2: a waiting line must not probe the console every
+// ~2 ms pass for the 2 s it may wait -- each probe can sit 100 ms on the
+// CDC lock behind another task's blocked write. After "no room" the probe
+// backs off for 50 ms; the stale-drop clock keeps running meanwhile.
+TEST(heapprint_backs_off_the_probe_after_no_room) {
+  HeapPrintGate g = gateFresh();
+  Probe p{0, 0};
+  heapPrintPassBegin(&g, 1000);
+  CHECK_EQ((int)ask(&g, 1000, 40, &p), (int)HPV_WAIT);
+  CHECK_EQ(p.calls, 1);
+  p.room = 4096;                                                     // the host drains...
+  for (uint32_t t = 1002; t < 1050; t += 2) {
+    heapPrintPassBegin(&g, t);
+    CHECK_EQ((int)ask(&g, t, 40, &p), (int)HPV_WAIT);                // ...unasked for 50 ms
+  }
+  CHECK_EQ(p.calls, 1);
+  heapPrintPassBegin(&g, 1050);
+  CHECK_EQ((int)ask(&g, 1050, 40, &p), (int)HPV_WRITE);
+  CHECK_EQ(p.calls, 2);
+  // Still refused at every probe: about 40 probes in the 2 s, not 1,000,
+  // and the line is dropped on time.
+  HeapPrintGate h = gateFresh();
+  Probe q{0, 0};
+  HeapPrintVerdict v = HPV_WAIT;
+  uint32_t t = 5000;
+  for (; v == HPV_WAIT && t < 9000; t += 2) {
+    heapPrintPassBegin(&h, t);
+    v = ask(&h, t, 40, &q);
+  }
+  CHECK_EQ((int)v, (int)HPV_DROP);
+  CHECK_EQ(t - 2, 7000u);                                            // 2,000 ms after the first refusal
+  CHECK(q.calls >= 40 && q.calls <= 41);
+  // A short answer counts as no room too (it would not take the line).
+  HeapPrintGate k = gateFresh();
+  Probe r{30, 0};
+  heapPrintPassBegin(&k, 0);
+  CHECK_EQ((int)ask(&k, 0, 40, &r), (int)HPV_WAIT);
+  heapPrintPassBegin(&k, 10);
+  CHECK_EQ((int)ask(&k, 10, 20, &r), (int)HPV_WAIT);                 // a shorter line waits too
+  CHECK_EQ(r.calls, 1);
 }
 
 TEST(heapprint_drops_a_line_refused_for_stale_ms_and_counts_it) {
@@ -129,7 +173,7 @@ TEST(heapprint_drops_a_line_refused_for_stale_ms_and_counts_it) {
 
 TEST(heapprint_budget_waits_never_age_into_a_drop) {
   HeapPrintGate g;
-  heapPrintGateInit(&g, 1, 1, 2000);
+  heapPrintGateInit(&g, 1, 1, 2000, 50);
   Probe p{-1, 0};
   heapPrintPassBegin(&g, 0);
   CHECK_EQ((int)ask(&g, 0, 10, &p), (int)HPV_WRITE);
@@ -144,13 +188,13 @@ TEST(heapprint_budget_waits_never_age_into_a_drop) {
   CHECK_EQ((int)ask(&g, 3000, 10, &p), (int)HPV_WAIT);
   CHECK_EQ(g.dropped, 0u);
   p.room = -1;
-  heapPrintPassBegin(&g, 3001);
-  CHECK_EQ((int)ask(&g, 3001, 10, &p), (int)HPV_WRITE);
+  heapPrintPassBegin(&g, 3050);                                      // past the probe's back-off
+  CHECK_EQ((int)ask(&g, 3050, 10, &p), (int)HPV_WRITE);
 }
 
 TEST(heapprint_degenerate_budgets_still_progress) {
   HeapPrintGate g;
-  heapPrintGateInit(&g, 0, 0, 0);       // treated as one line a pass, one a second, drop at once
+  heapPrintGateInit(&g, 0, 0, 0, 0);    // treated as one line a pass, one a second, drop at once
   Probe p{-1, 0};
   heapPrintPassBegin(&g, 0);
   CHECK_EQ((int)ask(&g, 0, 10, &p), (int)HPV_WRITE);
@@ -496,18 +540,19 @@ TEST(heapmin_pending_line_merges_without_losing_its_promise) {
   CHECK_EQ(pending.minNow, 12000u);
   CHECK_EQ(pending.freeNow, 30000u);
   CHECK_EQ(pending.samplerLow, 14000u);
-  CHECK_EQ(pending.largestNow, 9000u);                               // kept: not re-read
+  CHECK(!pending.largestRead);                                       // not re-read: printed n/a
   CHECK(pending.captured);
   CHECK_EQ(pending.serial, 3u);
   CHECK(pending.unseen);                                             // either was unseen
-  fresh.captured = true; fresh.serial = 4; fresh.largestNow = 7000;
+  fresh.captured = true; fresh.serial = 4; fresh.largestNow = 7000; fresh.largestRead = false;
   heapMinLineMerge(&pending, true, &fresh);
   CHECK_EQ(pending.serial, 4u);                                      // the newer capture
-  CHECK_EQ(pending.largestNow, 9000u);
+  CHECK(!pending.largestRead);
   // Nothing waiting: the fresh line, whole.
-  fresh.captured = false; fresh.unseen = false;
+  fresh.captured = false; fresh.unseen = false; fresh.largestRead = true;
   heapMinLineMerge(&pending, false, &fresh);
   CHECK_EQ(pending.largestNow, 7000u);
+  CHECK(pending.largestRead);
   CHECK(!pending.captured);
   CHECK(!pending.unseen);
 }

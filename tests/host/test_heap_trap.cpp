@@ -301,15 +301,36 @@ TEST(heaptrap_shallow_record_keeps_its_free_and_no_callers) {
   CHECK_EQ(a.pcs[0], 0u);                          // shallow: no unwind, whatever was passed
 }
 
-// Review round 2, sec R2-L4: the hook unwinds on the FAILING task's stack;
-// a task near its stack end gets no backtrace. Both values are IRAM-safe
-// reads (the stack pointer and the TCB's stack start).
-TEST(heaptrap_stack_room_for_the_unwind) {
-  CHECK(heapTrapStackRoom(0x3FC90400u, 0x3FC90000u, 512));           // 1,024 B left
-  CHECK(heapTrapStackRoom(0x3FC90200u, 0x3FC90000u, 512));           // exactly the margin
-  CHECK(!heapTrapStackRoom(0x3FC901FFu, 0x3FC90000u, 512));          // a byte short
-  CHECK(!heapTrapStackRoom(0x3FC8FF00u, 0x3FC90000u, 512));          // below the base: corrupt
-  CHECK(!heapTrapStackRoom(0x3FC90400u, 0, 512));                    // base unknown
+// Review rounds 2 and 3 (sec R2-L4, R3-L1): the hook runs on the FAILING
+// task's stack. With less than the unwind margin left it reads free but no
+// callers; with less than the read margin it reads nothing at all, because
+// heap_caps_get_free_size is a call with frames of its own. Both inputs are
+// IRAM-safe reads (the stack pointer and the TCB's stack start).
+TEST(heaptrap_hook_reads_only_what_the_stack_can_afford) {
+  const uint32_t base = 0x3FC90000u;
+  CHECK_EQ((int)heapTrapHowForStack(base + 1024, base, 256, 512), (int)HFH_READ);
+  CHECK_EQ((int)heapTrapHowForStack(base + 512, base, 256, 512), (int)HFH_READ);   // exactly
+  CHECK_EQ((int)heapTrapHowForStack(base + 511, base, 256, 512), (int)HFH_READ_SHALLOW);
+  CHECK_EQ((int)heapTrapHowForStack(base + 256, base, 256, 512), (int)HFH_READ_SHALLOW);
+  CHECK_EQ((int)heapTrapHowForStack(base + 255, base, 256, 512), (int)HFH_STACK_LOW);
+  CHECK_EQ((int)heapTrapHowForStack(base - 16, base, 256, 512), (int)HFH_STACK_LOW);  // corrupt
+  CHECK_EQ((int)heapTrapHowForStack(base + 4096, 0, 256, 512), (int)HFH_STACK_LOW);   // unknown
+}
+
+TEST(heaptrap_stack_low_record_reads_nothing) {
+  HeapFailRing r;
+  heapFailRingInit(&r);
+  const uint32_t pcs[1] = {0x42001234u};
+  CHECK(heapFailPush(&r, 7, 32, 0x800, 4444, HFH_STACK_LOW, nullptr, "ipc0", pcs, 1));
+  HeapFailRec a;
+  CHECK(heapFailPeek(&r, &a));
+  CHECK_EQ((int)a.how, (int)HFH_STACK_LOW);
+  CHECK_EQ(a.freeInt, 0u);
+  CHECK_EQ(a.pcs[0], 0u);
+  char b[160];
+  heapTrapFormatFail(b, sizeof b, &a);
+  CHECK_EQ((const char*)b, "[heap] alloc failed: 32 B caps 0x800 in ipc0 at 7 ms, "
+                           "free not read: stack low\n");
 }
 
 TEST(heaptrap_ring_full_precheck_matches_the_push) {
@@ -578,7 +599,8 @@ TEST(heaptrap_formatter_never_emits_a_query_string) {
   // The watermark line takes a path from its caller: a query never survives.
   char b[256];
   HeapMinLine m{};
-  m.minNow = 19456; m.freeNow = 140000; m.largestNow = 45044; m.busy = HT_BUSY_ROUTE;
+  m.minNow = 19456; m.freeNow = 140000; m.largestNow = 45044; m.largestRead = true;
+  m.busy = HT_BUSY_ROUTE;
   m.tlsHolder = "route"; m.tlsAgeMs = 900; m.samplerLow = 20100;
   m.webPath = "/api/probe?url=http://user:pw@feeder.example/data&q=1";
   heapTrapFormatNewMin(b, sizeof b, &m);
@@ -601,7 +623,8 @@ TEST(heaptrap_formatter_never_emits_a_query_string) {
 TEST(heaptrap_new_min_without_web_and_other_lines) {
   char b[256];
   HeapMinLine m{};
-  m.minNow = 15000; m.freeNow = 150000; m.largestNow = 45044; m.samplerLow = 21000;
+  m.minNow = 15000; m.freeNow = 150000; m.largestNow = 45044; m.largestRead = true;
+  m.samplerLow = 21000;
   heapTrapFormatNewMin(b, sizeof b, &m);
   CHECK_EQ((const char*)b, "[heap] new min 15000 (free 150000, largest 45044); busy none; tls free; "
                            "sampler low 21000\n");
@@ -610,7 +633,17 @@ TEST(heaptrap_new_min_without_web_and_other_lines) {
   CHECK_EQ((const char*)b, "[heap] new min 15000 (free 150000, largest 45044); busy none; tls free; "
                            "sampler low 21000; shorter than the sampler's period; "
                            "capture min #3 follows\n");
+  // Review round 3, code R3-L4: a merged line's largest block is from an
+  // earlier moment than its minimum, so it is not printed as if it were not.
+  m.largestRead = false;
+  heapTrapFormatNewMin(b, sizeof b, &m);
+  CHECK(has(b, "[heap] new min 15000 (free 150000, largest n/a); "));
   CHECK_EQ(heapTrapFormatNewMin(b, sizeof b, nullptr), (size_t)0);
+  // Review round 3, code R3-L3: HIL 32 (b) compares a dip's block counts
+  // with a steady-state baseline, which the console now prints once.
+  heapTrapFormatBaseline(b, sizeof b, 600012, 148000, 45044, 1012, 151234, 41);
+  CHECK_EQ((const char*)b, "[heap] baseline at 600012 ms: free 148000 largest 45044; "
+                           "blocks 1012 used (151234 B), 41 free\n");
   HeapTlsWatch w;
   heapTlsWatchInit(&w, 20480);
   w.sessions = 12; w.endLow = 19000; w.endDurMs = 512;
