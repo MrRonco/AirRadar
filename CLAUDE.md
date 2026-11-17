@@ -531,14 +531,21 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    and any stored address, that reaches the helper or `dns_clear_cache()`.
    That byte scan also finds patterns made of parts of real instructions
    (rc8r4 stopped on one in LVGL; about one build in seven did). One is
-   ignored, and counted, only when it lies inside an instruction proved
-   reachable by a recursive-descent decode from every function entry and
-   listed the same way by objdump (`tests/release/xtensa_stream.py`).
-   objdump's listing alone is no proof: it loses sync after every alignment
-   pad, so a real call at a branch target reads as mid-instruction there.
-   Anything not proved (literal pools, code reached only by a jump table or
-   a landing pad) still fails, about once in 35-50 builds: read the
-   disassembly, never edit the check.
+   ignored, and counted, only when it lies inside an instruction that a
+   recursive-descent decode reaches from a function entry or a C++ landing
+   pad and that objdump lists the same way (`tests/release/xtensa_stream.py`,
+   `eh_frame.py`), and no word stored in the image points into the middle
+   of that straight run. objdump's listing alone is no evidence: it loses
+   sync after every alignment pad, so a real call at a branch target reads
+   as mid-instruction there. The decode rests on one assumption it does not
+   prove: an instruction that can fall through, a call included, is
+   followed by an instruction. Data straight after a call that never
+   returns breaks it, and a real call there reached by no recorded path (no
+   stored address, no landing pad) would be ignored; hand-written assembly
+   is the only realistic source. Anything not shown to be a coincidence
+   (literal pools, code reached only by a jump table) still fails, about
+   once in 35-50 builds. The FAIL line names the nearest stream start:
+   decode from there, not from the whole listing, and never edit the check.
    The straight-line rule exists because listing calls was not enough: the
    round-2 re-check built a lock taken on alternate calls, and an unlocked
    else-branch that objdump never printed (it lost sync after an alignment
