@@ -50,7 +50,9 @@ What it establishes, and how:
    A hit at an instruction boundary of either decode fails. The stream's
    decoder is checked against every instruction objdump listed (length,
    target, fall-through); if it disagrees anywhere, the stream overlaps
-   itself, or the exception tables cannot be read, no hit is ignored.
+   itself, or the exception tables cannot be read or found (an .eh_frame
+   section without its __eh_frame symbol; eh_frame.py lists what it reads,
+   and caps the walk at 1 MiB), no hit is ignored.
    THE ASSUMPTION, which this does not prove: inside a function symbol's
    range, an instruction that can fall through (a call included) is followed
    by an instruction. Compiled code keeps it (the assembler pads with no-ops
@@ -58,8 +60,11 @@ What it establishes, and how:
    or a return). Data or padding straight after a call to a function that
    never returns breaks it: the stream walks into it as code, exactly as
    objdump does. A real call there that something reaches indirectly, with
-   neither a stored address nor a landing pad pointing at it, would be
-   ignored (test_dns_clear_decode.py pins this case).
+   no landing pad and no stored word outside the stream's own instruction
+   bytes pointing at it, would be ignored. That includes an inline table
+   inside the function itself: the stream decodes its words as code, and
+   words inside stream instructions cannot veto, because code spells
+   code-range values constantly. test_dns_clear_decode.py pins both cases.
    Still over-approximated, so these fail although they may be coincidences:
    patterns in bytes no function symbol covers (literal pools, padding,
    vectors), in a function objdump did not list, in code reached only
