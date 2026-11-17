@@ -254,16 +254,26 @@ class Elf:
         once: it walks the whole image."""
         if self._stream is None or self._stream[0] is not fn:
             listing = {i[0]: i[1:] for insns in fn.values() for i in insns if i}
-            pads, broken, eh = set(), None, self.symbol("__eh_frame")
-            if eh is not None:
-                try:
-                    pads = landing_pads(self.read, eh)
-                except ValueError as e:
-                    broken = f"the exception tables could not be read ({e})"
+            pads, broken = self.landing_pads()
             data = [(addr, self.data[off:off + size]) for _, _, _, addr, off, size in self.loaded()]
             self._stream = (fn, Stream(self.code(), self.function_ranges(), listing,
                                        roots=pads, data=data, broken=broken))
         return self._stream[1]
+
+    def landing_pads(self):
+        """(pads, None), or (set(), why) when the exception tables exist but
+        cannot be read: then the stream is broken and classifies nothing."""
+        eh = self.symbol("__eh_frame")
+        if eh is None:
+            tables = [s[0] for s in self.sections if s[0].startswith(".eh_frame") and s[5]]
+            if tables:
+                return set(), (f"the image has an {tables[0]} section but no __eh_frame "
+                               "symbol, so its landing pads cannot be found")
+            return set(), None
+        try:
+            return landing_pads(self.read, eh), None
+        except ValueError as e:
+            return set(), f"the exception tables could not be read ({e})"
 
     def word_hits(self, value):
         """Every byte position, in every loaded section, holding value."""

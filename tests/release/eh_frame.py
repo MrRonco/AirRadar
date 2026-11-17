@@ -10,14 +10,22 @@ boundary, never the "middle" of whatever the call's fall-through decoded.
 
 The pads live in each function's LSDA (.gcc_except_table), as offsets from
 the function's start in its call-site table, so they are never stored as
-address words. Only what this toolchain emits is understood: CIE augmentation
-z, P, L, R and S; pointers absptr, uleb128, udata2/4, sleb128 and sdata2/4,
-absolute or pc-relative. Anything else raises ValueError, and the caller
-then classifies nothing (fail closed).
+address words. Only what this toolchain emits is understood: CIE version 1
+or 3; CIE augmentation z, P, L, R and S; pointers absptr, uleb128, udata2/4,
+sleb128 and sdata2/4, absolute or pc-relative; 32-bit records. Anything else
+raises ValueError, and the caller then classifies nothing (fail closed).
+
+The record walk stops at a zero-length terminator and is capped at 1 MiB
+(LIMIT): rc8r4's tables are about 87 KB. A larger image raises, so the cap
+can only produce a false failure, never a miss; raise LIMIT if one appears.
+
+Fail closed means unreadable tables are caught, not corrupted ones: a table
+that still parses gives whatever pads it names.
 """
 import struct
 
 OMIT = 0xFF
+LIMIT = 1 << 20                     # bytes of .eh_frame records walked at most
 _FIXED = {0x0: "<I", 0x2: "<H", 0x3: "<I", 0xA: "<h", 0xB: "<i"}
 
 
@@ -62,6 +70,8 @@ class _Reader:
     def cie(self, body):
         """{'aug', 'R', 'L'} of the CIE whose body (after the id) starts at body."""
         version, at = self.byte(body)
+        if version not in (1, 3):           # 4 adds address and segment sizes
+            raise ValueError(f"CIE version {version} at {body:#x}")
         aug = b""
         while True:
             c, at = self.byte(at)
@@ -109,7 +119,7 @@ class _Reader:
         return pads
 
 
-def landing_pads(read, start, limit=1 << 20):
+def landing_pads(read, start, limit=LIMIT):
     """Every landing pad named by the .eh_frame that starts at start."""
     r, cies, pads, at = _Reader(read), {}, set(), start
     while at < start + limit:
