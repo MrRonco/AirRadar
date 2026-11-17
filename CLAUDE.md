@@ -634,6 +634,51 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    into CONNECTED re-applies `setSleep(false)` whoever reconnected.
    **A station that has dropped is the app's to bring back; never trust the
    core to keep trying.**
+44. **(v7.3) The internal-heap trap is release code, and its hook runs where
+   nothing else may.** RC7's 24 h soak: `airradar_heap_min` fell from 26,344
+   to 744 B between two 2 s samples and nothing could say what held ~151 KB
+   of internal RAM at that instant (and `heap_min` is a *sum of per-heap
+   minimums reached at different times*, so it can even understate the real
+   low). A bench build would not do: the event takes a day to arrive, so the
+   probe has to ship. `svc/heaptrap` runs three, with the decisions and the
+   text in `logic/heap_trap` (host-tested, rule 18 metrics at one site each):
+   - **The failed-alloc hook** (`heap_caps_register_failed_alloc_callback`,
+     first line after `Serial.begin`) runs inside `heap_caps_*` in *the
+     failing task* -- Wi-Fi, lwIP, mbedTLS -- or in an ISR, maybe with the
+     flash cache off. So: IRAM code calling only IRAM/ROM, touching only an
+     internal `.bss` ring under `portENTER_CRITICAL_SAFE`; no allocation,
+     print, LVGL or `String`; and **no string literal**, because a literal is
+     flash rodata (`"isr"` and `"?"` are written byte by byte). The free and
+     largest reads are flash functions, so they are taken only in a task
+     with `spi_flash_cache_enabled()`. The function-name pointer is kept only
+     if `esp_ptr_in_drom()`. `tests/release/heaptrap-iram.sh` proves all of
+     this on the linked ELF; it failed on the first build, which had both
+     literals.
+   - **The dip sampler** ("heaptrap", core 1, priority 2, 3 KB internal
+     stack) polls free internal RAM every 1 ms and, below 16 KB, snapshots
+     the task list (`uxTaskGetSystemState` into a PSRAM buffer allocated at
+     boot), the in-flight flags, the TLS holder (its name is copied at the
+     grant in `state.cpp`, so a handle is never dereferenced after its task
+     is gone), loop's stage and the web route **by id** -- a fixed literal
+     path, never the URI, so no query string can reach the console. One
+     edge capture plus up to two deeper ones per episode; re-arm at
+     threshold + 4 KB. PSRAM is safe here because **no ordinary task runs
+     while the cache is off** (the flash op suspends its own core's
+     scheduler and parks the other in IRAM); the hook is not ordinary and
+     must never touch PSRAM.
+   - **loop() is the only printer**, with `Serial.write()` of a stack
+     buffer. **Never `Serial.printf()` near the floor: it mallocs for any
+     line over 64 bytes.** It also prints `[heap] new min` below 24 KB.
+   Rejected: `heap_caps_monitor_local_minimum_free_size_start()` (it
+   repurposes the very minimum `airradar_heap_min` reads) and `lwip_fcntl`
+   for socket counts (it takes the core lock). The socket count reads
+   `lwip_socket_dbg_get_socket()`, straight-line address arithmetic over a
+   static table (disassembled from the shipped `liblwip.a`) plus one aligned
+   load per slot: a read, not a raw lwIP call in rule 42's sense. The bench
+   self-test (`-DAR_HEAPTRAP_SELFTEST`) drives the heap to the floor on
+   purpose and must never ship: `tests/release/no-diag-endpoints.sh` rejects
+   its tag and requires the trap's metric. A probe that only runs on the
+   bench cannot catch a fault that takes a day to arrive.
 
 ## Threading contract
 
@@ -660,6 +705,10 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
 - A task ends by clearing its flag and calling `vTaskDelete(NULL)`, which
   **never returns** — see rule 17, which is the most expensive lesson in this
   file.
+- One long-lived task is the exception: the heap trap's sampler (rule 44),
+  core 1, priority 2, polling every 1 ms. It reads flags and heap counters,
+  writes only its own snapshot slot (ready flag last, release/acquire), and
+  never touches LVGL, `g_tracks`, `g_set` or NVS; loop() prints what it took.
 
 ## Architecture that matters when modifying
 
