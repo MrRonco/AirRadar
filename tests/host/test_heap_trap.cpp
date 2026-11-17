@@ -427,6 +427,16 @@ TEST(heaptrap_snapshot_history_events_and_kinds) {
   CHECK(has(snapLine(s, 2), "; tls free; yield"));             // no age without a holder
   s.tlsHolder = HT_TLS_GONE;
   CHECK(has(snapLine(s, 2), "; tls (exited task) held 1840 ms; "));
+  // The holder's name as copied at the grant: a deeper capture has no task
+  // list to look it up in, and a walked one may not list it any more.
+  heapTrapCopyName(s.tlsName, sizeof s.tlsName, "route");
+  s.walked = 0;
+  CHECK(has(snapLine(s, 2), "; tls route held 1840 ms; "));
+  s.walked = 1;
+  CHECK(has(snapLine(s, 2), "; tls route (not in the task list) held 1840 ms; "));
+  s.tlsHolder = 1;                                 // listed: the task line is marked too
+  CHECK(has(snapLine(s, 2), "; tls route held 1840 ms; "));
+  CHECK(has(snapLine(s, 10), "hwm 4321 tls\n"));
 }
 
 TEST(heaptrap_snapshot_context_variants) {

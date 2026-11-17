@@ -328,14 +328,38 @@ TEST(heapmin_capture_wanted_steps_and_respects_the_sampler) {
 }
 
 TEST(heapmin_unseen_counts_only_lows_the_sampler_missed) {
+  // Every loop pass reports whether the sampler saw a dip since the last
+  // pass; a new-min line uses that pass's answer.
   HeapUnseen u{};
-  CHECK(!heapMinUnseen(&u, 18000, 16384, 0, false));                 // above the threshold
-  CHECK(heapMinUnseen(&u, 15000, 16384, 0, false));                  // no episode ever: missed
+  CHECK(!heapDipSeenPass(&u, 0, false));
+  CHECK(!heapMinUnseen(&u, 18000, 16384, false));                    // above the threshold
+  CHECK(heapMinUnseen(&u, 15000, 16384, false));                     // no episode: missed
   CHECK_EQ(u.count, 1u);                                             // airradar_heap_unseen_lows_total
-  CHECK(!heapMinUnseen(&u, 900, 16384, 1, false));                   // an episode since: seen
-  CHECK(!heapMinUnseen(&u, 800, 16384, 2, true));                    // one open now: seen
-  CHECK(heapMinUnseen(&u, 700, 16384, 2, false));                    // none since the last line
+  CHECK(heapDipSeenPass(&u, 1, false));                              // an episode began and ended
+  CHECK(!heapMinUnseen(&u, 900, 16384, true));                       // ...in this pass: seen
+  CHECK(heapDipSeenPass(&u, 1, true));                               // one open now: seen
+  CHECK(!heapDipSeenPass(&u, 1, false));                             // later passes: nothing new
+  // An episode hours ago must not hide a short dip now (round 1 compared
+  // with the episode count at the previous new-min line, so it did).
+  CHECK(!heapDipSeenPass(&u, 1, false));
+  CHECK(heapMinUnseen(&u, 700, 16384, false));
   CHECK_EQ(u.count, 2u);
+  CHECK_EQ(u.lastEpisodes, 1u);
+}
+
+TEST(heaptrap_min_capture_skips_a_dip_the_sampler_already_captured) {
+  // The self-test's dip: the episode opens and closes while loop() is held,
+  // so the first pass after it sees the new minimum and the closed episode
+  // together. The dip has its own capture; the minimum asks for none.
+  HeapUnseen u{};
+  HeapMinCap c;
+  heapMinCapInit(&c, 4096);
+  heapDipSeenPass(&u, 0, false);
+  const bool seen = heapDipSeenPass(&u, 1, false);
+  CHECK(seen);
+  CHECK(!heapMinCaptureWanted(&c, 12900, seen, true));
+  CHECK(!heapDipSeenPass(&u, 1, false));
+  CHECK(heapMinCaptureWanted(&c, 18000, false, true));               // a near-dip, no episode
 }
 
 TEST(heaptrap_pc_fixup_matches_idf) {

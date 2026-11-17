@@ -1512,7 +1512,8 @@ static void handleMetrics() {
   snprintf(l, sizeof(l), "airradar_heap_largest %u\n",
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)); s += l;
   // Rule 44 / HIL 32: the heap trap. Each value is written at one site in
-  // logic/heap_trap (heapDipStep, heapFailPush, heapTrapSlotOffer).
+  // logic/heap_trap* (heapDipStep, heapFailPush, heapTrapSlotOffer,
+  // heapPrintAsk, heapMinUnseen, heapTlsWatchStep).
   s += F("# TYPE airradar_heap_dips_total counter\n");
   snprintf(l, sizeof(l), "airradar_heap_dips_total %lu\n",
            (unsigned long)heapTrapDips()); s += l;
@@ -1528,6 +1529,18 @@ static void handleMetrics() {
   s += F("# TYPE airradar_heaptrap_overflow_total counter\n");
   snprintf(l, sizeof(l), "airradar_heaptrap_overflow_total %lu\n",
            (unsigned long)heapTrapOverflow()); s += l;
+  s += F("# TYPE airradar_heap_sampler_min_bytes gauge\n");
+  snprintf(l, sizeof(l), "airradar_heap_sampler_min_bytes %lu\n",
+           (unsigned long)heapTrapSamplerMin()); s += l;
+  s += F("# TYPE airradar_heap_unseen_lows_total counter\n");
+  snprintf(l, sizeof(l), "airradar_heap_unseen_lows_total %lu\n",
+           (unsigned long)heapTrapUnseenLows()); s += l;
+  s += F("# TYPE airradar_tls_session_low_bytes gauge\n");
+  snprintf(l, sizeof(l), "airradar_tls_session_low_bytes %lu\n",
+           (unsigned long)heapTrapTlsSessionLow()); s += l;
+  s += F("# TYPE airradar_tls_low_sessions_total counter\n");
+  snprintf(l, sizeof(l), "airradar_tls_low_sessions_total %lu\n",
+           (unsigned long)heapTrapTlsLowSessions()); s += l;
   // Block-level accounting for the heap-drain hunt. heap_free tells us bytes
   // are going missing; allocated_blocks tells us HOW MANY allocations are
   // outstanding. Dividing the per-poll byte loss by the per-poll block growth

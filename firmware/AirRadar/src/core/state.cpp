@@ -166,6 +166,7 @@ static volatile bool s_tlsYieldWanted = false;   // an essential caller waits
 // so nobody has to dereference a handle whose task may already be gone.
 static void* volatile s_tlsHolder = nullptr;
 static char s_tlsHolderName[AR_HEAPTRAP_NAME_LEN] = "";
+static uint32_t s_tlsGrantMs = 0;                // millis() at the grant (review H2.2)
 
 // Both tests matter: total free covers the handshake's many small allocations,
 // largest-block covers mbedTLS's single ~16.4 KB contiguous record buffer.
@@ -198,6 +199,7 @@ bool tlsTryAcquire(bool essential) {
     s_tlsBusy = true;
     s_tlsHolder = xTaskGetCurrentTaskHandle();
     strlcpy(s_tlsHolderName, pcTaskGetName(NULL), sizeof s_tlsHolderName);
+    s_tlsGrantMs = millis();
     got = true;
   }
   portEXIT_CRITICAL(&g_dataMux);
@@ -219,11 +221,12 @@ bool tlsYieldRequested() { return s_tlsYieldWanted; }
 
 void* tlsHolderTask() { return s_tlsHolder; }
 
-bool tlsHolderName(char* out, size_t cap) {
+bool tlsHolderName(char* out, size_t cap, uint32_t* grantMs) {
   if (!out || !cap) return false;
   portENTER_CRITICAL(&g_dataMux);
   const bool held = s_tlsHolder != nullptr;
   strlcpy(out, held ? s_tlsHolderName : "", cap);
+  if (grantMs) *grantMs = held ? s_tlsGrantMs : 0;
   portEXIT_CRITICAL(&g_dataMux);
   return held;
 }

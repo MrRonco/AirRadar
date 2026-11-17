@@ -139,17 +139,20 @@ void heapMinCapInit(HeapMinCap* c, uint32_t step);
 // A new "[heap] new min" fired at minNow: ask the sampler for a capture? Not
 // while a dip episode is open (it captures itself), not while the slot is
 // busy, and only step under the last minimum captured.
-bool heapMinCaptureWanted(HeapMinCap* c, uint32_t minNow, bool episodeOpen, bool slotFree);
+// `dipSeen`: heapDipSeenPass()'s answer for this pass.
+bool heapMinCaptureWanted(HeapMinCap* c, uint32_t minNow, bool dipSeen, bool slotFree);
 
 struct HeapUnseen {
-  uint32_t lastEpisodes;    // dip episodes at the previous new-min line
+  uint32_t lastEpisodes;    // dip episodes at the previous loop pass
   uint32_t count;           // airradar_heap_unseen_lows_total (rule 18: here only)
 };
-// At a new-min line: a low under the dip threshold with no dip episode since
-// the previous new-min line, and none open, is a dip shorter than the
-// sampler's period. Returns whether this one was.
-bool heapMinUnseen(HeapUnseen* u, uint32_t minNow, uint32_t threshold, uint32_t episodesNow,
-                   bool episodeOpen);
+// Every loop pass, before the new-min check: whether the sampler saw a dip
+// since the previous pass (an episode began, or one is open).
+bool heapDipSeenPass(HeapUnseen* u, uint32_t episodesNow, bool episodeOpen);
+// At a new-min line: a low under the dip threshold that the sampler did not
+// see in this pass is a dip shorter than its period. Returns whether this
+// one was, and counts it.
+bool heapMinUnseen(HeapUnseen* u, uint32_t minNow, uint32_t threshold, bool seenThisPass);
 
 // Xtensa return addresses carry the caller's window size in the top two
 // bits and point past the call: the PC to give addr2line (as IDF's

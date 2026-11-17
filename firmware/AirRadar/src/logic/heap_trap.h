@@ -188,6 +188,7 @@ struct HeapSnap {
   uint32_t freeInt, largestInt, minInt, freePsram;
   uint16_t busy;          // HT_BUSY_*
   int8_t   tlsHolder;     // index into tasks, HT_TLS_FREE or HT_TLS_GONE
+  char     tlsName[AR_HEAPTRAP_NAME_LEN];   // the holder as named at the grant, or ""
   uint8_t  tlsYield;      // an essential caller waits for the slot
   uint32_t tlsConn;       // airradar_tls_conn at the capture
   uint8_t  loopStage;     // core/stall.h StallStage, or HT_STAGE_NONE

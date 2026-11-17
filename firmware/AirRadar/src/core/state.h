@@ -130,8 +130,9 @@ bool tlsGateOpen();
 // The task holding the TLS slot (a TaskHandle_t), or null. For diagnostics
 // only: read without the lock, so it can be a moment stale (rule 44).
 void* tlsHolderTask();
-// Its name as copied at the grant; false (and "") when the slot is free.
-bool tlsHolderName(char* out, size_t cap);
+// Its name as copied at the grant, and the grant's millis(); false (and "")
+// when the slot is free.
+bool tlsHolderName(char* out, size_t cap, uint32_t* grantMs = nullptr);
 // How many optional TLS fetches have been refused for want of internal RAM.
 // Without this, "this airline has no route" and "we are out of heap" look
 // identical from the outside. Exported by /metrics.

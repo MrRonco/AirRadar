@@ -16,9 +16,11 @@ void heapDipInit(HeapDip* d, uint32_t threshold, uint32_t hysteresis,
   d->rearmAt = (threshold > UINT32_MAX - hysteresis) ? UINT32_MAX : threshold + hysteresis;
   d->deeperStep = deeperStep;
   d->maxSnaps = maxSnaps;
+  d->lowestEver = UINT32_MAX;
 }
 
 HeapDipEvent heapDipStep(HeapDip* d, uint32_t freeBytes, uint32_t nowMs) {
+  if (freeBytes < d->lowestEver) d->lowestEver = freeBytes;
   if (!d->below) {
     if (freeBytes >= d->threshold) return HDE_NONE;
     d->below = true;
@@ -86,38 +88,47 @@ HEAP_TRAP_IRAM void heapTrapCopyName(char* dst, size_t cap, const char* src) {
   dst[i] = '\0';
 }
 
-HEAP_TRAP_IRAM bool heapFailRingFull(const HeapFailRing*) { return false; }   // STUB
-bool heapFailPeek(const HeapFailRing*, HeapFailRec*) { return false; }           // STUB
-void heapFailDrop(HeapFailRing*) {}                                                // STUB
+HEAP_TRAP_IRAM bool heapFailRingFull(const HeapFailRing* r) {
+  return r->head - r->tail >= AR_HEAPTRAP_RING;
+}
 
 HEAP_TRAP_IRAM bool heapFailPush(HeapFailRing* r, uint32_t ms, uint32_t size, uint32_t caps,
                                  uint32_t freeInt, uint8_t how, const char* func,
                                  const char* task, const uint32_t* pcs, unsigned npcs) {
-  (void)pcs; (void)npcs;
-  const bool isr = how == HFH_ISR;
   r->total++;
   r->lastSize = size;
-  if (r->head - r->tail >= AR_HEAPTRAP_RING) {   // full: keep the first, count the rest
+  if (heapFailRingFull(r)) {                     // full: keep the first, count the rest
     r->overflow++;
     return false;
   }
+  if (how > HFH_BUSY) how = HFH_CACHE_OFF;       // unknown: claim nothing was read
   HeapFailRec* e = &r->rec[r->head & (AR_HEAPTRAP_RING - 1)];
   e->ms = ms;
   e->size = size;
   e->caps = caps;
   e->how = how;
-  e->freeInt = isr ? 0 : freeInt;
+  e->freeInt = (how == HFH_READ) ? freeInt : 0;
   e->func = func;
-  if (isr) putPlaceholder(e->task, sizeof e->task, 'i', 's', 'r');
+  if (how == HFH_ISR) putPlaceholder(e->task, sizeof e->task, 'i', 's', 'r');
   else heapTrapCopyName(e->task, sizeof e->task, task);
+  for (unsigned i = 0; i < AR_HEAPTRAP_PCS; ++i) e->pcs[i] = (pcs && i < npcs) ? pcs[i] : 0;
   r->head++;                                     // published last
   return true;
 }
 
-bool heapFailPop(HeapFailRing* r, HeapFailRec* out) {
+bool heapFailPeek(const HeapFailRing* r, HeapFailRec* out) {
   if (r->tail == r->head) return false;
   *out = r->rec[r->tail & (AR_HEAPTRAP_RING - 1)];
-  r->tail++;
+  return true;
+}
+
+void heapFailDrop(HeapFailRing* r) {
+  if (r->tail != r->head) r->tail++;
+}
+
+bool heapFailPop(HeapFailRing* r, HeapFailRec* out) {
+  if (!heapFailPeek(r, out)) return false;
+  heapFailDrop(r);
   return true;
 }
 
@@ -262,15 +273,22 @@ size_t heapTrapFormatFail(char* buf, size_t cap, const HeapFailRec* r) {
   o.add("[heap] alloc failed: %lu B caps 0x%lx in ", (unsigned long)r->size, (unsigned long)r->caps);
   o.name(r->task, sizeof r->task - 1);
   o.add(" at %lu ms, ", (unsigned long)r->ms);
-  if (r->how == HFH_ISR) {
-    o.add("free not read in an ISR");
-  } else {
-    o.add("free %lu", (unsigned long)r->freeInt);
+  switch (r->how) {
+    case HFH_READ:      o.add("free %lu", (unsigned long)r->freeInt); break;
+    case HFH_ISR:       o.add("free not read in an ISR"); break;
+    case HFH_BUSY:      o.add("free not read (ring full)"); break;
+    default:            o.add("free not read with the cache off"); break;
   }
   if (r->func) {
     o.add(" (");
     o.name(r->func, 32);
     o.add(")");
+  }
+  bool any = false;
+  for (unsigned i = 0; i < AR_HEAPTRAP_PCS; ++i) {
+    if (!r->pcs[i]) continue;
+    o.add(any ? " 0x%08lx" : " from 0x%08lx", (unsigned long)heapTrapPcFixup(r->pcs[i]));
+    any = true;
   }
   o.add("\n");
   return o.done();
@@ -282,24 +300,78 @@ size_t heapTrapFormatLost(char* buf, size_t cap, uint32_t lost) {
   return o.done();
 }
 
+namespace {
+const char* evName(uint8_t kind) {
+  static const char* const kNames[] = {"feeder", "route", "wx", "iss", "logo", "map"};
+  return kind < sizeof kNames / sizeof kNames[0] ? kNames[kind] : "?";
+}
+
+void addTls(Out& o, const HeapSnap* s, unsigned shown) {
+  o.add("tls ");
+  if (s->tlsHolder == HT_TLS_FREE) { o.add("free"); return; }
+  const bool listed = s->tlsHolder >= 0 && (unsigned)s->tlsHolder < shown;
+  if (s->tlsName[0]) {
+    o.name(s->tlsName, sizeof s->tlsName - 1);
+    if (s->walked && !listed) o.add(" (not in the task list)");
+  } else if (listed) {
+    o.name(s->tasks[s->tlsHolder].name, sizeof s->tasks[0].name - 1);
+  } else {
+    o.add("(exited task)");
+  }
+  o.add(" held %lu ms", (unsigned long)s->tlsAgeMs);
+}
+
+void addHist(Out& o, const char* step, const uint32_t* v, uint8_t n) {
+  o.add(" free by %s, oldest first:", step);
+  const unsigned k = n < AR_HEAPTRAP_HIST_SHOW ? n : AR_HEAPTRAP_HIST_SHOW;
+  if (!k) o.add(" none");
+  for (unsigned i = 0; i < k; ++i) o.add(" %lu", (unsigned long)v[i]);
+  o.add("\n");
+}
+
+void addEvent(Out& o, const HeapSnap* s, const HeapEvRec& e) {
+  if (e.ms <= s->ms) o.add(" event -%lu ms ", (unsigned long)(s->ms - e.ms));
+  else o.add(" event +%lu ms ", (unsigned long)(e.ms - s->ms));
+  if (e.kind == HEK_TLS) {
+    o.add(e.on ? "tls grant " : "tls release ");
+    if (e.who[0]) o.name(e.who, sizeof e.who - 1);
+    else o.add("?");
+  } else if (e.kind == HEK_WEB) {
+    o.add("web ");
+    o.path(heapTrapRoutePath(e.arg));
+    if (!e.on) o.add(" done");
+  } else {
+    o.add("%s %s", evName(e.kind), e.on ? "start" : "end");
+  }
+  o.add("\n");
+}
+}  // namespace
+
 size_t heapTrapFormatSnapLine(char* buf, size_t cap, const HeapSnap* s, unsigned i) {
   Out o = start(buf, cap);
   if (!s) return 0;
-  const unsigned shown = s->taskShown < AR_HEAPTRAP_MAX_TASKS ? s->taskShown : AR_HEAPTRAP_MAX_TASKS;
-  if (i >= 3 + shown) return 0;
-  o.add("[heap] dip #%lu.%u", (unsigned long)s->episode, (unsigned)s->index);
+  const unsigned shown = !s->walked ? 0
+                         : (s->taskShown < AR_HEAPTRAP_MAX_TASKS ? s->taskShown
+                                                                 : AR_HEAPTRAP_MAX_TASKS);
+  const unsigned evN = s->evN < AR_HEAPTRAP_SNAP_EVENTS ? s->evN : AR_HEAPTRAP_SNAP_EVENTS;
+  const unsigned kEvents = 5, kTaskCount = kEvents + evN, kTasks = kTaskCount + 1;
+  if (i >= kTasks + shown) return 0;
+  if (s->kind == HSK_MIN) o.add("[heap] min #%lu", (unsigned long)s->episode);
+  else o.add("[heap] dip #%lu.%u", (unsigned long)s->episode, (unsigned)s->index);
   if (i == 0) {
-    o.add(" at %lu ms: free %lu largest %lu min %lu psram %lu\n", (unsigned long)s->ms,
-          (unsigned long)s->freeInt, (unsigned long)s->largestInt, (unsigned long)s->minInt,
-          (unsigned long)s->freePsram);
+    o.add(" at %lu ms: free %lu largest %lu min %lu psram %lu; sampler low %lu; "
+          "capture %lu us, walk %lu us\n",
+          (unsigned long)s->ms, (unsigned long)s->freeInt, (unsigned long)s->largestInt,
+          (unsigned long)s->minInt, (unsigned long)s->freePsram, (unsigned long)s->samplerLow,
+          (unsigned long)s->captureUs, (unsigned long)s->walkUs);
   } else if (i == 1) {
+    o.add(" blocks %lu used (%lu B), %lu free\n", (unsigned long)s->allocBlocks,
+          (unsigned long)s->allocBytes, (unsigned long)s->freeBlocks);
+  } else if (i == 2) {
     o.add(" ");
     addBusy(o, s->busy);
-    o.add("; tls ");
-    if (s->tlsHolder == HT_TLS_FREE) o.add("free");
-    else if (s->tlsHolder >= 0 && (unsigned)s->tlsHolder < shown)
-      o.name(s->tasks[s->tlsHolder].name, sizeof s->tasks[0].name - 1);
-    else o.add("(exited task)");
+    o.add("; ");
+    addTls(o, s, shown);
     o.add("; yield %u; tls_conn %lu; sockets ", (unsigned)(s->tlsYield ? 1 : 0),
           (unsigned long)s->tlsConn);
     if (s->sockets < 0) o.add("n/a");
@@ -310,22 +382,31 @@ size_t heapTrapFormatSnapLine(char* buf, size_t cap, const HeapSnap* s, unsigned
       o.path(heapTrapRoutePath(s->webRoute));
     }
     o.add("\n");
-  } else if (i == 2) {
-    if (s->taskShown == 0)
+  } else if (i == 3) {
+    addHist(o, "8 ms", s->fine, s->fineN);
+  } else if (i == 4) {
+    addHist(o, "128 ms", s->coarse, s->coarseN);
+  } else if (i < kTaskCount) {
+    addEvent(o, s, s->ev[i - kEvents]);
+  } else if (i == kTaskCount) {
+    if (!s->walked)
+      o.add(" tasks not walked: a deeper capture, see its events\n");
+    else if (s->taskShown == 0)
       o.add(" tasks %u, more than %u: not listed\n", (unsigned)s->taskCount,
             (unsigned)AR_HEAPTRAP_MAX_TASKS);
     else
       o.add(" tasks %u, listed %u\n", (unsigned)s->taskCount, shown);
   } else {
-    const HeapTaskRec& t = s->tasks[i - 3];
+    const unsigned t = i - kTasks;
+    const HeapTaskRec& r = s->tasks[t];
     o.add(" task ");
-    o.name(t.name, sizeof t.name - 1);
-    o.add(" %c p%u c", stateLetter(t.state), (unsigned)t.prio);
-    if (t.core < 0) o.add("-");
-    else o.add("%d", (int)t.core);
-    o.add(" hwm %lu", (unsigned long)t.hwm);
-    if (t.extStack) o.add(" psram-stack");
-    if (s->tlsHolder == (int)(i - 3)) o.add(" tls");
+    o.name(r.name, sizeof r.name - 1);
+    o.add(" %c p%u c", stateLetter(r.state), (unsigned)r.prio);
+    if (r.core < 0) o.add("-");
+    else o.add("%d", (int)r.core);
+    o.add(" hwm %lu", (unsigned long)r.hwm);
+    if (r.extStack) o.add(" psram-stack");
+    if (s->tlsHolder == (int)t) o.add(" tls");
     o.add("\n");
   }
   return o.done();
@@ -340,8 +421,38 @@ size_t heapTrapFormatRecover(char* buf, size_t cap, uint32_t episode, uint32_t d
   return o.done();
 }
 
-size_t heapTrapFormatNewMin(char*, size_t, const HeapMinLine*) { return 0; }   // STUB
-size_t heapTrapFormatTlsSession(char*, size_t, const HeapTlsWatch*) { return 0; }  // STUB
+size_t heapTrapFormatNewMin(char* buf, size_t cap, const HeapMinLine* m) {
+  Out o = start(buf, cap);
+  if (!m) return 0;
+  o.add("[heap] new min %lu (free %lu, largest %lu); ", (unsigned long)m->minNow,
+        (unsigned long)m->freeNow, (unsigned long)m->largestNow);
+  addBusy(o, m->busy);
+  o.add("; tls ");
+  if (m->tlsHolder) {
+    o.name(m->tlsHolder, AR_HEAPTRAP_NAME_LEN - 1);
+    o.add(" held %lu ms", (unsigned long)m->tlsAgeMs);
+  } else {
+    o.add("free");
+  }
+  o.add("; sampler low %lu", (unsigned long)m->samplerLow);
+  if (m->unseen) o.add("; shorter than the sampler's period");
+  if (m->webPath) {
+    o.add("; set in web ");
+    o.path(m->webPath);
+  }
+  if (m->captured) o.add("; capture min #%lu follows", (unsigned long)m->serial);
+  o.add("\n");
+  return o.done();
+}
+
+size_t heapTrapFormatTlsSession(char* buf, size_t cap, const HeapTlsWatch* w) {
+  Out o = start(buf, cap);
+  if (!w) return 0;
+  o.add("[heap] tls session #%lu ", (unsigned long)w->sessions);
+  o.name(w->endName, sizeof w->endName - 1);
+  o.add(": lowest free %lu in %lu ms\n", (unsigned long)w->endLow, (unsigned long)w->endDurMs);
+  return o.done();
+}
 
 size_t heapTrapFormatArmed(char* buf, size_t cap, bool snapshotBuffers) {
   Out o = start(buf, cap);

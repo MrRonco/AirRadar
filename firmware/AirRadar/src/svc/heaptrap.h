@@ -19,8 +19,9 @@
 // in PSRAM and starts the sampler. Prints the "[heap] trap armed" line.
 void heapTrapBegin();
 // Every loop pass: prints queued records, a finished snapshot, an episode's
-// end and a new minimum. With AR_HEAPTRAP_SELFTEST it also runs the bench
-// self-test once.
+// end, a low TLS session and a new minimum -- a line or two at a time, never
+// blocking (heaptrap_print.cpp). With AR_HEAPTRAP_SELFTEST it also runs the
+// bench self-test once.
 void heapTrapLoop(uint32_t nowMs);
 // loop() marks the stage it is in (core/stall.h StallStage, or HT_STAGE_NONE).
 void heapTrapStage(uint8_t stage);
@@ -35,3 +36,8 @@ uint32_t heapTrapDipLow();               // airradar_heap_dip_low_bytes
 uint32_t heapTrapAllocFailed();          // airradar_alloc_failed_total
 uint32_t heapTrapAllocFailedLastSize();  // airradar_alloc_failed_last_size
 uint32_t heapTrapOverflow();             // airradar_heaptrap_overflow_total
+// Review round 1, H2.5 and H2.6.
+uint32_t heapTrapSamplerMin();           // airradar_heap_sampler_min_bytes
+uint32_t heapTrapUnseenLows();           // airradar_heap_unseen_lows_total
+uint32_t heapTrapTlsSessionLow();        // airradar_tls_session_low_bytes
+uint32_t heapTrapTlsLowSessions();       // airradar_tls_low_sessions_total
