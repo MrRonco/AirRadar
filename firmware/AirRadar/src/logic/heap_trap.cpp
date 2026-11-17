@@ -536,12 +536,29 @@ size_t heapTrapFormatArmed(char* buf, size_t cap, bool snapshotBuffers) {
   return o.done();
 }
 
-size_t heapTrapFormatBaseline(char* buf, size_t cap, uint32_t ms, uint32_t freeInt,
-                              uint32_t largest, uint32_t allocBlocks, uint32_t allocBytes,
-                              uint32_t freeBlocks) {
+HeapBaselineDue heapBaselineDue(uint32_t nowMs, uint32_t atMs, uint32_t giveUpMs, uint16_t busy,
+                                bool tlsHeld) {
+  if (nowMs < atMs) return HBD_NOT_YET;
+  if (!busy && !tlsHeld) return HBD_IDLE;
+  return nowMs - atMs >= giveUpMs ? HBD_GAVE_UP : HBD_NOT_YET;
+}
+
+size_t heapTrapFormatBaseline(char* buf, size_t cap, const HeapBaseline* b) {
   Out o = start(buf, cap);
-  o.add("[heap] baseline at %lu ms: free %lu largest %lu; blocks %lu used (%lu B), %lu free\n",
-        (unsigned long)ms, (unsigned long)freeInt, (unsigned long)largest,
-        (unsigned long)allocBlocks, (unsigned long)allocBytes, (unsigned long)freeBlocks);
+  if (!b) return 0;
+  o.add("[heap] baseline at %lu ms: free %lu largest %lu; blocks %lu used (%lu B), %lu free; ",
+        (unsigned long)b->ms, (unsigned long)b->freeInt, (unsigned long)b->largest,
+        (unsigned long)b->allocBlocks, (unsigned long)b->allocBytes,
+        (unsigned long)b->freeBlocks);
+  addBusy(o, b->busy);
+  o.add("; tls ");
+  if (b->tlsHolder) {
+    o.name(b->tlsHolder, AR_HEAPTRAP_NAME_LEN - 1);
+    o.add(" held %lu ms", (unsigned long)b->tlsAgeMs);
+  } else {
+    o.add("free");
+  }
+  if (b->notIdle) o.add("; not idle by the give-up time");
+  o.add("\n");
   return o.done();
 }

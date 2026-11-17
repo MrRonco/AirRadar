@@ -38,14 +38,18 @@ HeapPrintVerdict heapPrintAsk(HeapPrintGate* g, uint32_t nowMs, size_t len, Heap
   // refused, so it must not age towards a drop -- nor cost a probe.
   if (g->passUsed >= g->perPass || g->winUsed >= g->perSec) return HPV_WAIT;
   if (!g->roomKnown) {
-    if (g->backingOff && nowMs - g->noRoomAt < g->backoffMs) {
+    // Signed: a pass clock read before the probe returned is still resting.
+    if (g->backingOff && (int32_t)(nowMs - g->noRoomAt) < (int32_t)g->restMs) {
       g->room = 0;                        // resting: as the console said last time
     } else {
       g->backingOff = false;
-      g->room = probe ? probe(probeCtx) : -1;
+      uint32_t done = nowMs;
+      g->room = probe ? probe(probeCtx, &done) : -1;
       if (g->room >= 0 && (size_t)g->room < len) {
+        const uint32_t took = (int32_t)(done - nowMs) > 0 ? done - nowMs : 0;
         g->backingOff = true;
-        g->noRoomAt = nowMs;
+        g->noRoomAt = done;
+        g->restMs = took > g->backoffMs / 2 ? 2 * took : g->backoffMs;
       }
     }
     g->roomKnown = true;

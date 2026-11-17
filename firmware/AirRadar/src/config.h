@@ -652,10 +652,14 @@
 // behind another task's blocked write (review round 3, R3-L2). The stale
 // clock keeps running, so a refused line is still dropped on time.
 #define AR_HEAPTRAP_PRINT_BACKOFF_MS   50
-// Once, this long after boot, loop() prints the steady heap ("[heap]
+// Once, from this long after boot, loop() prints the steady heap ("[heap]
 // baseline": free, largest, blocks used and free) that a dip's block counts
 // are read against (HIL 32 b; review round 3, code R3-L3). One heap walk.
 #define AR_HEAPTRAP_BASELINE_AT_MS  600000
+// ...at the first loop pass from then with no network task busy and no TLS
+// holder, so it is not a handshake's low; after this much longer it is taken
+// regardless and says "not idle" (review round 4, R4-L2).
+#define AR_HEAPTRAP_BASELINE_GIVEUP_MS  300000
 // Bench only: -DAR_HEAPTRAP_SELFTEST=1 builds a self-test that proves the trap
 // fires (HIL 32 a). A release must never define it: release-build.sh refuses
 // a build_opt.h that does, and no-diag-endpoints.sh fails a release ELF that

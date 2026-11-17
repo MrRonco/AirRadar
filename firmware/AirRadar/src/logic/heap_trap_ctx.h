@@ -46,7 +46,8 @@ struct HeapPrintGate {
   int32_t  room;          // what it said, less what has been written since
   uint32_t backoffMs;     // after "no room", the probe rests this long (R3-L2)
   bool     backingOff;
-  uint32_t noRoomAt;      // when the console last said no
+  uint32_t noRoomAt;      // when the probe that said no RETURNED (R4-L1)
+  uint32_t restMs;        // this rest: backoffMs, or twice that probe's time if longer
 };
 // What one line costs the CDC driver's no-split ring beyond its bytes: an
 // 8-byte item header, and the item rounded up to 4. The room the driver
@@ -55,8 +56,10 @@ struct HeapPrintGate {
 static constexpr uint32_t kHeapRingItemHeader = 8;
 // What the console takes without blocking, or -1 when a write cannot block
 // (no host listening). It may wait (the CDC TX lock), so the gate calls it at
-// most once a pass, and only for a line the budgets would let out.
-typedef int32_t (*HeapRoomFn)(void* ctx);
+// most once a pass, and only for a line the budgets would let out. It sets
+// *doneMs to the clock when it returns (preset to the pass's time), so a
+// probe that waited is rested from its end, not its start (R4-L1).
+typedef int32_t (*HeapRoomFn)(void* ctx, uint32_t* doneMs);
 
 void heapPrintGateInit(HeapPrintGate* g, uint8_t perPass, uint16_t perSec, uint32_t staleMs,
                        uint32_t backoffMs);

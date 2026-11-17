@@ -266,8 +266,17 @@ void heapMinLineMerge(HeapMinLine* pending, bool waiting, const HeapMinLine* fre
 // "[heap] tls session #N name: lowest free L in D ms" for the session that ended.
 size_t heapTrapFormatTlsSession(char* buf, size_t cap, const HeapTlsWatch* w);
 size_t heapTrapFormatArmed(char* buf, size_t cap, bool snapshotBuffers);
-// Once, at AR_HEAPTRAP_BASELINE_AT_MS: the steady heap a dip's block counts
-// are read against (review round 3, code R3-L3).
-size_t heapTrapFormatBaseline(char* buf, size_t cap, uint32_t ms, uint32_t freeInt,
-                              uint32_t largest, uint32_t allocBlocks, uint32_t allocBytes,
-                              uint32_t freeBlocks);
+// Once: the steady heap a dip's block counts are read against (review round
+// 3, code R3-L3), at the first idle moment -- no network task busy, no TLS
+// holder -- after atMs, or at atMs + giveUpMs regardless (round 4, R4-L2).
+enum HeapBaselineDue : uint8_t { HBD_NOT_YET, HBD_IDLE, HBD_GAVE_UP };
+HeapBaselineDue heapBaselineDue(uint32_t nowMs, uint32_t atMs, uint32_t giveUpMs, uint16_t busy,
+                                bool tlsHeld);
+struct HeapBaseline {
+  uint32_t ms, freeInt, largest, allocBlocks, allocBytes, freeBlocks;
+  uint16_t busy;          // HT_BUSY_* when it was taken
+  const char* tlsHolder;  // null: the slot was free
+  uint32_t tlsAgeMs;
+  bool notIdle;           // taken at the give-up time, not an idle moment
+};
+size_t heapTrapFormatBaseline(char* buf, size_t cap, const HeapBaseline* b);

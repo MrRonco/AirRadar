@@ -31,7 +31,8 @@ static HeapPrintGate s_gate;
 static unsigned s_snapLine = 0;                   // the snapshot line printed next
 static unsigned s_endLine = 0;                    // the end record's line printed next
 static uint8_t s_baseline = 0;                    // 0 not yet, 1 taken and waiting, 2 printed
-static uint32_t s_baseMs, s_baseFree, s_baseLargest, s_baseBlocks, s_baseBytes, s_baseFreeBlocks;
+static HeapBaseline s_base;
+static char s_baseHolder[AR_HEAPTRAP_NAME_LEN];
 static uint32_t s_ringLostSeen = 0;
 static HeapMinLog s_minLog;
 static HeapMinCap s_minCap;
@@ -49,9 +50,10 @@ uint32_t heapTrapUnseenLows() { return s_unseen.count; }
 // What the console takes without blocking: -1 when no host is listening
 // (the CDC write then discards rather than waits). The gate calls it at most
 // once a pass, and only for a line its budgets would let out (R2-L1).
-static int32_t consoleRoom(void*) {
+static int32_t consoleRoom(void*, uint32_t* doneMs) {
   if (!Serial) return -1;
   const int a = Serial.availableForWrite();
+  *doneMs = millis();                             // after any wait on the CDC lock
   return a < 0 ? 0 : (int32_t)a;
 }
 
@@ -240,22 +242,34 @@ static void selfTestLoop(uint32_t nowMs, char* line, size_t cap) {
 
 // The steady heap a dip's block counts are compared with (HIL 32 b). Taken
 // once; printed through the gate like everything else.
+// Taken at the first idle moment (no network task, no TLS holder) after
+// AR_HEAPTRAP_BASELINE_AT_MS, so it is not a handshake's low, or at the
+// give-up time regardless; either way the line says what was running (R4-L2).
 static void printBaseline(uint32_t nowMs, char* line, size_t cap) {
-  if (s_baseline == 0 && nowMs >= AR_HEAPTRAP_BASELINE_AT_MS) {
+  if (s_baseline == 0) {
+    if (nowMs < AR_HEAPTRAP_BASELINE_AT_MS) return;   // nothing read before then
+    const uint16_t busy = heapTrapBusyNow();
+    uint32_t grantMs = 0;
+    const bool held = tlsHolderName(s_baseHolder, sizeof s_baseHolder, &grantMs);
+    const HeapBaselineDue due = heapBaselineDue(nowMs, AR_HEAPTRAP_BASELINE_AT_MS,
+                                                AR_HEAPTRAP_BASELINE_GIVEUP_MS, busy, held);
+    if (due == HBD_NOT_YET) return;
     multi_heap_info_t info;                       // the one heap walk, taken once
     heap_caps_get_info(&info, MALLOC_CAP_INTERNAL);
-    s_baseMs = nowMs;
-    s_baseFree = (uint32_t)info.total_free_bytes;
-    s_baseLargest = (uint32_t)info.largest_free_block;
-    s_baseBlocks = (uint32_t)info.allocated_blocks;
-    s_baseBytes = (uint32_t)info.total_allocated_bytes;
-    s_baseFreeBlocks = (uint32_t)info.free_blocks;
+    s_base = HeapBaseline{};
+    s_base.ms = nowMs;
+    s_base.freeInt = (uint32_t)info.total_free_bytes;
+    s_base.largest = (uint32_t)info.largest_free_block;
+    s_base.allocBlocks = (uint32_t)info.allocated_blocks;
+    s_base.allocBytes = (uint32_t)info.total_allocated_bytes;
+    s_base.freeBlocks = (uint32_t)info.free_blocks;
+    s_base.busy = busy;
+    s_base.tlsHolder = held ? s_baseHolder : nullptr;
+    s_base.tlsAgeMs = held ? millis() - grantMs : 0;
+    s_base.notIdle = (due == HBD_GAVE_UP);
     s_baseline = 1;
   }
-  if (s_baseline == 1 &&
-      emit(nowMs, line,
-           heapTrapFormatBaseline(line, cap, s_baseMs, s_baseFree, s_baseLargest, s_baseBlocks,
-                                  s_baseBytes, s_baseFreeBlocks)))
+  if (s_baseline == 1 && emit(nowMs, line, heapTrapFormatBaseline(line, cap, &s_base)))
     s_baseline = 2;
 }
 
