@@ -565,12 +565,13 @@
 //
 // The thresholds, re-derived with the trap's own cost (review round 1, M3).
 // RC7's normal lows (the TLS handshake peak over a whole healthy day) were
-// 26-27 K. The trap takes about 4.7 K of internal RAM at boot, before
+// 26-27 K. The trap takes about 4.8 K of internal RAM at boot, before
 // anything else -- measured on the linked ELF: 3,072 B sampler stack, about
-// 350 B TCB, 730 B of statics (the failure ring and its lock, the dip
-// machine, the print gate) and 545 B of IRAM hook, which on the S3 comes out
-// of the same SRAM -- so on RC8 the same handshake peaks at about 21.5-22.5 K.
-// Its history, event log, snapshot and task scratch (4.8 K) are PSRAM.
+// 350 B TCB, 742 B of statics (the failure ring and its lock, the dip
+// machine, the print gate) and 609 B of IRAM hook, which on the S3 comes out
+// of the same SRAM -- so on RC8 the same handshake peaks at about 21.5-22.5 K
+// (an estimate: HIL 32 b measures it at hour 1). Its history, event log and
+// table, snapshot and task scratch (about 6 K) are PSRAM.
 //   * DIP_BYTES 16 K: 5.5-6.5 K under the new normal low, so normal running
 //     never trips it, and far above the field lows (0.5-0.75 K), so a real
 //     dip is captured on the way down while whatever is taking the RAM is
@@ -613,6 +614,11 @@
 // addresses (resolve with addr2line against the release ELF).
 #define AR_HEAPTRAP_RING               8
 #define AR_HEAPTRAP_PCS                5
+// The hook unwinds on the failing task's own stack; with less than this left
+// below the stack pointer it records the free value and no callers. The
+// hook's frame (112 B) plus the unwinder's two frames need about 250 B; the
+// rest is margin for a task that was already near its end.
+#define AR_HEAPTRAP_BT_STACK_MARGIN  512
 // Tasks one snapshot can list (uxTaskGetSystemState refuses a smaller array
 // outright). A configured panel runs about 25.
 #define AR_HEAPTRAP_MAX_TASKS         40

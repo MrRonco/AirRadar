@@ -29,6 +29,7 @@
 
 static HeapPrintGate s_gate;
 static unsigned s_snapLine = 0;                   // the snapshot line printed next
+static unsigned s_endLine = 0;                    // the end record's line printed next
 static uint32_t s_ringLostSeen = 0;
 static HeapMinLog s_minLog;
 static HeapMinCap s_minCap;
@@ -44,8 +45,9 @@ uint32_t heapTrapPrintDropped() { return s_gate.dropped; }
 uint32_t heapTrapUnseenLows() { return s_unseen.count; }
 
 // What the console takes without blocking: -1 when no host is listening
-// (the CDC write then discards rather than waits).
-static int32_t consoleRoom() {
+// (the CDC write then discards rather than waits). The gate calls it at most
+// once a pass, and only for a line its budgets would let out (R2-L1).
+static int32_t consoleRoom(void*) {
   if (!Serial) return -1;
   const int a = Serial.availableForWrite();
   return a < 0 ? 0 : (int32_t)a;
@@ -55,7 +57,7 @@ static int32_t consoleRoom() {
 // false when it must wait for a later pass.
 static bool emit(uint32_t nowMs, const char* line, size_t n) {
   if (!n) return true;
-  switch (heapPrintAsk(&s_gate, nowMs, n, consoleRoom())) {
+  switch (heapPrintAsk(&s_gate, nowMs, n, consoleRoom, nullptr)) {
     case HPV_WRITE: Serial.write((const uint8_t*)line, n); return true;
     case HPV_DROP:  return true;
     default:        return false;
@@ -118,13 +120,24 @@ static void printSnapshot(uint32_t nowMs, char* line, size_t cap) {
   }
 }
 
+static void printEnd(uint32_t nowMs, char* line, size_t cap) {
+  if (!htLoadAcq(&g_ht.endReady)) return;
+  const HeapHistView* hist = g_ht.ctx ? &g_ht.ctx->endHist : nullptr;
+  const uint32_t mn = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+  for (;;) {
+    const size_t n = heapTrapFormatEndLine(line, cap, &g_ht.end, hist, mn, s_endLine);
+    if (!n) {
+      s_endLine = 0;
+      htStoreRel(&g_ht.endReady, false);
+      return;
+    }
+    if (!emit(nowMs, line, n)) return;
+    s_endLine++;
+  }
+}
+
 static void printRecords(uint32_t nowMs, char* line, size_t cap) {
-  if (htLoadAcq(&g_ht.endReady) &&
-      emit(nowMs, line,
-           heapTrapFormatRecover(line, cap, g_ht.endEpisode, g_ht.endDurMs, g_ht.endSamples,
-                                 g_ht.endLow,
-                                 (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL))))
-    htStoreRel(&g_ht.endReady, false);
+  printEnd(nowMs, line, cap);
   if (g_ht.ctx && htLoadAcq(&g_ht.sessReady) &&
       emit(nowMs, line, heapTrapFormatTlsSession(line, cap, &g_ht.ctx->sessOut)))
     htStoreRel(&g_ht.sessReady, false);
@@ -137,11 +150,12 @@ static void watchNewMin() {
   const bool seen = heapDipSeenPass(&s_unseen, g_ht.dip.episodes, g_ht.dip.below);
   const uint32_t mn = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
   if (!heapMinLogStep(&s_minLog, mn)) return;
-  HeapMinLine& m = s_minLine;
-  m = HeapMinLine{};
+  HeapMinLine m{};
   m.minNow = mn;
   m.freeNow = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-  m.largestNow = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+  // A heap walk: only for a line not already waiting (review round 2, R2-L2).
+  if (!s_minPending)
+    m.largestNow = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
   m.busy = heapTrapBusyNow();
   uint32_t grantMs = 0;
   if (tlsHolderName(s_minHolder, sizeof s_minHolder, &grantMs)) {
@@ -162,6 +176,7 @@ static void watchNewMin() {
     m.serial = g_ht.minSerial;
     htStoreRel(&g_ht.minCapWanted, true);
   }
+  heapMinLineMerge(&s_minLine, s_minPending, &m);   // keeps a promised "min #K"
   s_minPending = true;
 }
 

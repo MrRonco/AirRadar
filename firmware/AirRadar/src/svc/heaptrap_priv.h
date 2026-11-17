@@ -19,6 +19,7 @@ struct HeapTrapCtx {            // PSRAM: the sampler's own history (review H2)
   HeapEvLog ev;
   HeapTlsWatch tls;
   HeapTlsWatch sessOut;         // the session slot's copy
+  HeapHistView endHist;         // the history at an episode's end (code R2-L2)
 };
 
 struct HeapTrapShared {
@@ -28,7 +29,7 @@ struct HeapTrapShared {
   HeapSnap* snap;               // PSRAM
   HeapTrapCtx* ctx;             // PSRAM
   bool snapReady, endReady, sessReady, minCapWanted;
-  uint32_t endEpisode, endDurMs, endSamples, endLow;
+  HeapEndRec end;               // the end slot (endHist beside it, in ctx)
   uint32_t minSerial;           // the "[heap] min #K" being asked for
   uint32_t slotOverflow;        // written through heapTrapSlotOffer only
   volatile uint8_t stage;

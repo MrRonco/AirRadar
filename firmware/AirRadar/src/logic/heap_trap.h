@@ -99,7 +99,12 @@ enum HeapFailHow : uint8_t {
   HFH_CACHE_OFF,     // a task with the flash cache off: nothing read (sec-L2)
   HFH_BUSY,          // the ring was full on entry: nothing read, to keep the
                      //  failing task's time short during a burst
+  HFH_READ_SHALLOW,  // freeInt read, but the task's stack was too near its end
+                     //  to unwind on (review round 2, R2-L4): no callers
 };
+// May the hook unwind on this stack? sp is the stack pointer, stackStart the
+// lowest address of the task's stack (it grows down); 0 means unknown.
+HEAP_TRAP_IRAM bool heapTrapStackRoom(uint32_t sp, uint32_t stackStart, uint32_t margin);
 
 struct HeapFailRec {
   uint32_t ms;
@@ -203,10 +208,10 @@ struct HeapSnap {
   uint32_t captureUs;     // this capture took, all of it
   uint32_t walkUs;        // of which the task walk (kernel lock held)
   uint32_t tlsAgeMs;      // how long the holder has held the TLS slot
+  uint8_t  infoRead;      // heap_caps_get_info was taken (first capture only, R2-L3)
   uint32_t allocBlocks, freeBlocks, allocBytes;   // heap_caps_get_info, internal
-  uint8_t  fineN, coarseN;
-  uint32_t fine[AR_HEAPTRAP_HIST_SHOW];     // lowest per 8 ms, oldest first
-  uint32_t coarse[AR_HEAPTRAP_HIST_SHOW];   // lowest per 128 ms, oldest first
+  HeapHistView hist;      // the free history at the capture
+  HeapEvLast last;        // each kind's last start and end (R2-M1)
   uint8_t  evN;
   HeapEvRec ev[AR_HEAPTRAP_SNAP_EVENTS];    // oldest first
   HeapTaskRec tasks[AR_HEAPTRAP_MAX_TASKS];
@@ -226,11 +231,17 @@ size_t heapTrapPathCopy(char* dst, size_t cap, const char* path);
 size_t heapTrapFormatFail(char* buf, size_t cap, const HeapFailRec* r);
 size_t heapTrapFormatLost(char* buf, size_t cap, uint32_t lost);
 // Line i of a snapshot: 0 the heap, 1 its blocks, 2 what was in flight,
-// 3 and 4 the free history, then one per event, the task count, and one per
-// task. Returns 0 past the last line.
+// 3 and 4 the free history, 5 each kind's last start and end, then one per
+// event, the task count, and one per task. Returns 0 past the last line.
 size_t heapTrapFormatSnapLine(char* buf, size_t cap, const HeapSnap* s, unsigned i);
-size_t heapTrapFormatRecover(char* buf, size_t cap, uint32_t episode, uint32_t durMs,
-                             uint32_t samples, uint32_t low, uint32_t minNow);
+// An episode's end: line 0 "[heap] dip #E over after ...", then (with a
+// history) the free history at the recovery, which covers the bottom and
+// the rise (review round 2, code R2-L2). Returns 0 past the last line.
+struct HeapEndRec {
+  uint32_t episode, durMs, samples, low;
+};
+size_t heapTrapFormatEndLine(char* buf, size_t cap, const HeapEndRec* e, const HeapHistView* hist,
+                             uint32_t minNow, unsigned i);
 struct HeapMinLine {
   uint32_t minNow, freeNow, largestNow;
   uint16_t busy;
@@ -243,6 +254,10 @@ struct HeapMinLine {
   uint32_t serial;        // K
 };
 size_t heapTrapFormatNewMin(char* buf, size_t cap, const HeapMinLine* m);
+// A new low arrived while *pending (if waiting) had not yet left the print
+// gate: take the new values, but keep the largest block already read (it is
+// a heap walk; review round 2, R2-L2) and any capture it announced (R2-L5).
+void heapMinLineMerge(HeapMinLine* pending, bool waiting, const HeapMinLine* fresh);
 // "[heap] tls session #N name: lowest free L in D ms" for the session that ended.
 size_t heapTrapFormatTlsSession(char* buf, size_t cap, const HeapTlsWatch* w);
 size_t heapTrapFormatArmed(char* buf, size_t cap, bool snapshotBuffers);

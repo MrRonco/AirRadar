@@ -69,8 +69,17 @@ static void IRAM_ATTR onAllocFailed(size_t size, uint32_t caps, const char* fn) 
   else if (!spi_flash_cache_enabled()) how = HFH_CACHE_OFF;     // sec-L2: say so, never 0
   else if (heapFailRingFull(&g_ht.ring)) how = HFH_BUSY;         // a burst: count, cost nothing
   else {
-    how = HFH_READ;
     freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    // The unwind runs on the FAILING task's stack (review round 2, R2-L4):
+    // a task within the margin of its stack end gets the free value but no
+    // callers. Both reads are IRAM-safe: the stack pointer register, and
+    // the TCB's stack start (pxTaskGetStackStart, IRAM in this core).
+    how = heapTrapStackRoom((uint32_t)esp_cpu_get_sp(), (uint32_t)pxTaskGetStackStart(NULL),
+                            AR_HEAPTRAP_BT_STACK_MARGIN)
+              ? HFH_READ
+              : HFH_READ_SHALLOW;
+  }
+  if (how == HFH_READ) {
     // The callers, from this task's own stack (internal, or PSRAM with the
     // cache on): esp_backtrace_* are IRAM and check each frame before
     // reading the next.
@@ -137,6 +146,10 @@ static void walkTasks(HeapSnap* s, void* holder) {
   }
 }
 
+// walk: the first capture of an episode, or a new-minimum capture. Only
+// those take the two walks under a lock -- the task list (kernel lock) and
+// heap_caps_get_info (heap lock, review round 2, R2-L3); a deeper capture
+// reads the O(1) values and the sampler's own history and table.
 static void capture(HeapSnap* s, uint8_t kind, uint32_t serial, uint8_t index, uint32_t freeNow,
                     uint32_t nowMs, bool walk) {
   const int64_t t0 = esp_timer_get_time();
@@ -146,12 +159,15 @@ static void capture(HeapSnap* s, uint8_t kind, uint32_t serial, uint8_t index, u
   s->index = index;
   s->ms = nowMs;
   s->freeInt = freeNow;
-  multi_heap_info_t info;                         // one walk, under the heap lock
-  heap_caps_get_info(&info, MALLOC_CAP_INTERNAL);
-  s->largestInt = (uint32_t)info.largest_free_block;
-  s->allocBlocks = (uint32_t)info.allocated_blocks;
-  s->freeBlocks = (uint32_t)info.free_blocks;
-  s->allocBytes = (uint32_t)info.total_allocated_bytes;
+  if (walk) {
+    multi_heap_info_t info;                       // one walk, under the heap lock
+    heap_caps_get_info(&info, MALLOC_CAP_INTERNAL);
+    s->infoRead = 1;
+    s->largestInt = (uint32_t)info.largest_free_block;
+    s->allocBlocks = (uint32_t)info.allocated_blocks;
+    s->freeBlocks = (uint32_t)info.free_blocks;
+    s->allocBytes = (uint32_t)info.total_allocated_bytes;
+  }
   s->minInt = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
   s->freePsram = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
   s->samplerLow = g_ht.dip.lowestEver;
@@ -170,7 +186,8 @@ static void capture(HeapSnap* s, uint8_t kind, uint32_t serial, uint8_t index, u
   } else {
     s->tlsHolder = HT_TLS_FREE;
   }
-  heapHistSummary(&g_ht.ctx->hist, s->fine, &s->fineN, s->coarse, &s->coarseN);
+  heapHistView(&g_ht.ctx->hist, &s->hist);
+  s->last = g_ht.ctx->ev.last;
   s->evN = (uint8_t)heapEvLogCopy(&g_ht.ctx->ev, s->ev, AR_HEAPTRAP_SNAP_EVENTS);
   if (walk) walkTasks(s, holder);
   else s->taskCount = (uint16_t)uxTaskGetNumberOfTasks();
@@ -181,7 +198,7 @@ static void capture(HeapSnap* s, uint8_t kind, uint32_t serial, uint8_t index, u
 // writer: this task, which is also the only reader (capture()).
 static void sampleContext(uint32_t freeNow, uint32_t nowMs) {
   HeapTrapCtx* c = g_ht.ctx;
-  heapHistPush(&c->hist, freeNow);
+  heapHistPush(&c->hist, freeNow, nowMs);
   void* holder = tlsHolderTask();
   char name[AR_HEAPTRAP_NAME_LEN];
   const char* nm = nullptr;
@@ -209,10 +226,9 @@ static void onEvent(HeapDipEvent ev, uint32_t freeNow, uint32_t nowMs) {
     htStoreRel(&g_ht.snapReady, true);            // ready flag last
   }
   if (p.endRecord) {
-    g_ht.endEpisode = g_ht.dip.episodes;
-    g_ht.endDurMs = g_ht.dip.lastDurMs;
-    g_ht.endSamples = g_ht.dip.lastSamples;
-    g_ht.endLow = g_ht.dip.lastLow;
+    g_ht.end = HeapEndRec{g_ht.dip.episodes, g_ht.dip.lastDurMs, g_ht.dip.lastSamples,
+                          g_ht.dip.lastLow};
+    if (g_ht.ctx) heapHistView(&g_ht.ctx->hist, &g_ht.ctx->endHist);   // the bottom and the rise
     htStoreRel(&g_ht.endReady, true);
   }
 }

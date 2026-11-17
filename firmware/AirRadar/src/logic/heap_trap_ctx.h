@@ -42,14 +42,20 @@ struct HeapPrintGate {
   bool     waiting;       // the line at the head has been refused for room
   uint32_t waitSince;
   uint32_t dropped;       // lines discarded (airradar_heaptrap_overflow_total)
+  bool     roomKnown;     // the console was probed this pass (review round 2, R2-L1)
+  int32_t  room;          // what it said, less what has been written since
 };
+// What the console takes without blocking, or -1 when a write cannot block
+// (no host listening). It may wait (the CDC TX lock), so the gate calls it at
+// most once a pass, and only for a line the budgets would let out.
+typedef int32_t (*HeapRoomFn)(void* ctx);
 
 void heapPrintGateInit(HeapPrintGate* g, uint8_t perPass, uint16_t perSec, uint32_t staleMs);
 // Start of a loop pass.
 void heapPrintPassBegin(HeapPrintGate* g, uint32_t nowMs);
-// May a len-byte line go out now? room is what the console takes without
-// blocking, or -1 when a write cannot block (no host listening).
-HeapPrintVerdict heapPrintAsk(HeapPrintGate* g, uint32_t nowMs, size_t len, int32_t room);
+// May a len-byte line go out now? probe null means a write cannot block.
+HeapPrintVerdict heapPrintAsk(HeapPrintGate* g, uint32_t nowMs, size_t len, HeapRoomFn probe,
+                              void* probeCtx);
 
 // --------------------------------------------------- episode event -> plan
 struct HeapEvPlan {
@@ -65,26 +71,46 @@ HeapEvPlan heapTrapOnEvent(uint8_t ev, bool haveBuffers, bool snapSlotFree, bool
 // --------------------------------------------------------- free history
 struct HeapHist {
   uint32_t fine[AR_HEAPTRAP_HIST_FINE];      // ring of raw samples
+  uint32_t fineMs[AR_HEAPTRAP_HIST_FINE];    // ...and when each was taken
   uint32_t coarse[AR_HEAPTRAP_HIST_COARSE];  // ring of per-bucket minimums
+  uint32_t coarseFirstMs[AR_HEAPTRAP_HIST_COARSE], coarseLastMs[AR_HEAPTRAP_HIST_COARSE];
   uint32_t n;            // samples pushed
   uint32_t nc;           // coarse buckets completed
   uint32_t bucketMin;
   uint32_t bucketN;
+  uint32_t bucketFirstMs;
+};
+// The newest samples summarised, oldest first: up to HIST_SHOW values each
+// the lowest of 8 fine samples, and up to HIST_SHOW each the lowest of 4
+// coarse buckets (128 samples). Only whole groups. A group is a count of
+// SAMPLES, nominally 1 ms each; the spans say how long they really took
+// (a late tick or a flash write stretches them; review round 2, R2-L6).
+struct HeapHistView {
+  uint8_t  fineN, coarseN;
+  uint32_t fineSpanMs, coarseSpanMs;         // newest used sample - oldest used sample
+  uint32_t fine[AR_HEAPTRAP_HIST_SHOW];
+  uint32_t coarse[AR_HEAPTRAP_HIST_SHOW];
 };
 void heapHistInit(HeapHist* h);
-void heapHistPush(HeapHist* h, uint32_t freeBytes);
-// The newest samples summarised, oldest first: up to HIST_SHOW values each
-// the lowest of 8 fine samples (the last 128 ms), and up to HIST_SHOW each
-// the lowest of 4 coarse buckets (the last 2,048 ms). Only whole groups.
-void heapHistSummary(const HeapHist* h, uint32_t* fine, uint8_t* fineN, uint32_t* coarse,
-                     uint8_t* coarseN);
+void heapHistPush(HeapHist* h, uint32_t freeBytes, uint32_t nowMs);
+void heapHistView(const HeapHist* h, HeapHistView* v);
 
 // ------------------------------------------------------------ event log
 enum HeapEvKind : uint8_t {
   HEK_FEEDER = 0, HEK_ROUTE, HEK_WX, HEK_ISS, HEK_LOGO, HEK_MAP,   // the HT_BUSY_* bits, in order
   HEK_TLS,         // TLS slot granted / released (who = the holder)
   HEK_WEB,         // a web handler began / ended (arg = the WebRoute id)
+  HEK_N
 };
+// The last start and the last end of each kind, which a noisy ring cannot
+// scroll away (review round 2, R2-M1: feeder polls and web watchers fill 32
+// records in seconds, under exactly the load that produced RC7's dips).
+struct HeapEvLast {
+  uint32_t onMs[HEK_N], offMs[HEK_N];
+  uint8_t  onSeen, offSeen;   // bit k: onMs[k] / offMs[k] holds a time
+};
+static_assert(HEK_N <= 8, "HeapEvLast's seen masks are 8 bits");
+bool heapEvLastHas(const HeapEvLast* t, unsigned kind, bool on);
 struct HeapEvRec {
   uint32_t ms;
   uint8_t  kind;      // HeapEvKind
@@ -99,6 +125,7 @@ struct HeapEvLog {
   const void* lastHolder;
   char      lastHolderName[AR_HEAPTRAP_NAME_LEN];
   int8_t    lastRoute;
+  HeapEvLast last;                // written with every record
 };
 void heapEvLogInit(HeapEvLog* l);
 // One sample: a record per bit, holder or route that changed since the last.

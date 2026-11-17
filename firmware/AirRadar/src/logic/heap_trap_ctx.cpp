@@ -25,14 +25,21 @@ static void rollWindow(HeapPrintGate* g, uint32_t nowMs) {
 
 void heapPrintPassBegin(HeapPrintGate* g, uint32_t nowMs) {
   g->passUsed = 0;
+  g->roomKnown = false;
   rollWindow(g, nowMs);
 }
 
-HeapPrintVerdict heapPrintAsk(HeapPrintGate* g, uint32_t nowMs, size_t len, int32_t room) {
+HeapPrintVerdict heapPrintAsk(HeapPrintGate* g, uint32_t nowMs, size_t len, HeapRoomFn probe,
+                              void* probeCtx) {
   rollWindow(g, nowMs);
   // The budgets first: a line held back by them is not one the console has
-  // refused, so it must not age towards a drop.
+  // refused, so it must not age towards a drop -- nor cost a probe.
   if (g->passUsed >= g->perPass || g->winUsed >= g->perSec) return HPV_WAIT;
+  if (!g->roomKnown) {
+    g->room = probe ? probe(probeCtx) : -1;
+    g->roomKnown = true;
+  }
+  const int32_t room = g->room;
   if (room >= 0 && (size_t)room < len) {
     if (!g->waiting) {
       g->waiting = true;
@@ -46,6 +53,7 @@ HeapPrintVerdict heapPrintAsk(HeapPrintGate* g, uint32_t nowMs, size_t len, int3
   g->waiting = false;
   g->passUsed++;
   g->winUsed++;
+  if (room >= 0) g->room = room - (int32_t)len;   // what this pass has left
   return HPV_WRITE;
 }
 
@@ -86,12 +94,16 @@ void heapHistInit(HeapHist* h) {
   h->bucketMin = UINT32_MAX;
 }
 
-void heapHistPush(HeapHist* h, uint32_t freeBytes) {
+void heapHistPush(HeapHist* h, uint32_t freeBytes, uint32_t nowMs) {
   h->fine[h->n % AR_HEAPTRAP_HIST_FINE] = freeBytes;
+  h->fineMs[h->n % AR_HEAPTRAP_HIST_FINE] = nowMs;
   h->n++;
+  if (h->bucketN == 0) h->bucketFirstMs = nowMs;
   if (freeBytes < h->bucketMin) h->bucketMin = freeBytes;
   if (++h->bucketN >= AR_HEAPTRAP_HIST_COARSE_STEP) {
     h->coarse[h->nc % AR_HEAPTRAP_HIST_COARSE] = h->bucketMin;
+    h->coarseFirstMs[h->nc % AR_HEAPTRAP_HIST_COARSE] = h->bucketFirstMs;
+    h->coarseLastMs[h->nc % AR_HEAPTRAP_HIST_COARSE] = nowMs;
     h->nc++;
     h->bucketN = 0;
     h->bucketMin = UINT32_MAX;
@@ -99,9 +111,10 @@ void heapHistPush(HeapHist* h, uint32_t freeBytes) {
 }
 
 // The newest `avail` entries of a ring of `size`, as `groups` minimums of
-// `group` entries each, oldest first.
+// `group` entries each, oldest first. *firstIdx / *lastIdx: the ring
+// positions of the oldest and newest entry used (when groups > 0).
 static uint8_t summarise(const uint32_t* ring, uint32_t size, uint32_t written, unsigned group,
-                         uint32_t* out) {
+                         uint32_t* out, uint32_t* firstIdx, uint32_t* lastIdx) {
   const uint32_t avail = written < size ? written : size;
   const unsigned groups = (unsigned)(avail / group);
   const uint32_t first = written - groups * group;      // oldest entry used
@@ -113,13 +126,18 @@ static uint8_t summarise(const uint32_t* ring, uint32_t size, uint32_t written, 
     }
     out[g] = lo;
   }
+  *firstIdx = first % size;
+  *lastIdx = (written - 1) % size;
   return (uint8_t)groups;
 }
 
-void heapHistSummary(const HeapHist* h, uint32_t* fine, uint8_t* fineN, uint32_t* coarse,
-                     uint8_t* coarseN) {
-  *fineN = summarise(h->fine, AR_HEAPTRAP_HIST_FINE, h->n, kFineGroup, fine);
-  *coarseN = summarise(h->coarse, AR_HEAPTRAP_HIST_COARSE, h->nc, kCoarseGroup, coarse);
+void heapHistView(const HeapHist* h, HeapHistView* v) {
+  memset(v, 0, sizeof *v);
+  uint32_t a, b;
+  v->fineN = summarise(h->fine, AR_HEAPTRAP_HIST_FINE, h->n, kFineGroup, v->fine, &a, &b);
+  if (v->fineN) v->fineSpanMs = h->fineMs[b] - h->fineMs[a];          // unsigned: wrap-safe
+  v->coarseN = summarise(h->coarse, AR_HEAPTRAP_HIST_COARSE, h->nc, kCoarseGroup, v->coarse, &a, &b);
+  if (v->coarseN) v->coarseSpanMs = h->coarseLastMs[b] - h->coarseFirstMs[a];
 }
 
 // ============================================================ event log
@@ -129,7 +147,16 @@ void heapEvLogInit(HeapEvLog* l) {
   l->lastRoute = HT_ROUTE_NONE;
 }
 
+bool heapEvLastHas(const HeapEvLast* t, unsigned kind, bool on) {
+  if (kind >= HEK_N) return false;
+  return ((on ? t->onSeen : t->offSeen) >> kind) & 1u;
+}
+
 static HeapEvRec* evNext(HeapEvLog* l, uint32_t nowMs, uint8_t kind, bool on) {
+  if (kind < HEK_N) {                     // the table first: it is what cannot scroll
+    if (on) { l->last.onMs[kind] = nowMs; l->last.onSeen |= (uint8_t)(1u << kind); }
+    else    { l->last.offMs[kind] = nowMs; l->last.offSeen |= (uint8_t)(1u << kind); }
+  }
   HeapEvRec* r = &l->rec[l->n % AR_HEAPTRAP_EVENTS];
   l->n++;
   memset(r, 0, sizeof *r);

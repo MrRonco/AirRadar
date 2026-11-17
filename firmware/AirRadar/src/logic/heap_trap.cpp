@@ -88,6 +88,10 @@ HEAP_TRAP_IRAM void heapTrapCopyName(char* dst, size_t cap, const char* src) {
   dst[i] = '\0';
 }
 
+HEAP_TRAP_IRAM bool heapTrapStackRoom(uint32_t sp, uint32_t stackStart, uint32_t margin) {
+  return stackStart != 0 && sp >= stackStart && sp - stackStart >= margin;
+}
+
 HEAP_TRAP_IRAM bool heapFailRingFull(const HeapFailRing* r) {
   return r->head - r->tail >= AR_HEAPTRAP_RING;
 }
@@ -101,13 +105,14 @@ HEAP_TRAP_IRAM bool heapFailPush(HeapFailRing* r, uint32_t ms, uint32_t size, ui
     r->overflow++;
     return false;
   }
-  if (how > HFH_BUSY) how = HFH_CACHE_OFF;       // unknown: claim nothing was read
+  if (how > HFH_READ_SHALLOW) how = HFH_CACHE_OFF;   // unknown: claim nothing was read
   HeapFailRec* e = &r->rec[r->head & (AR_HEAPTRAP_RING - 1)];
   e->ms = ms;
   e->size = size;
   e->caps = caps;
   e->how = how;
-  e->freeInt = (how == HFH_READ) ? freeInt : 0;
+  e->freeInt = (how == HFH_READ || how == HFH_READ_SHALLOW) ? freeInt : 0;
+  if (how == HFH_READ_SHALLOW) npcs = 0;         // no unwind was done
   e->func = func;
   if (how == HFH_ISR) putPlaceholder(e->task, sizeof e->task, 'i', 's', 'r');
   else heapTrapCopyName(e->task, sizeof e->task, task);
@@ -274,7 +279,8 @@ size_t heapTrapFormatFail(char* buf, size_t cap, const HeapFailRec* r) {
   o.name(r->task, sizeof r->task - 1);
   o.add(" at %lu ms, ", (unsigned long)r->ms);
   switch (r->how) {
-    case HFH_READ:      o.add("free %lu", (unsigned long)r->freeInt); break;
+    case HFH_READ:
+    case HFH_READ_SHALLOW: o.add("free %lu", (unsigned long)r->freeInt); break;
     case HFH_ISR:       o.add("free not read in an ISR"); break;
     case HFH_BUSY:      o.add("free not read (ring full)"); break;
     default:            o.add("free not read with the cache off"); break;
@@ -284,6 +290,7 @@ size_t heapTrapFormatFail(char* buf, size_t cap, const HeapFailRec* r) {
     o.name(r->func, 32);
     o.add(")");
   }
+  if (r->how == HFH_READ_SHALLOW) o.add("; callers not read: stack low");
   bool any = false;
   for (unsigned i = 0; i < AR_HEAPTRAP_PCS; ++i) {
     if (!r->pcs[i]) continue;
@@ -321,11 +328,38 @@ void addTls(Out& o, const HeapSnap* s, unsigned shown) {
   o.add(" held %lu ms", (unsigned long)s->tlsAgeMs);
 }
 
-void addHist(Out& o, const char* step, const uint32_t* v, uint8_t n) {
-  o.add(" free by %s, oldest first:", step);
+void addHist(Out& o, unsigned samples, const uint32_t* v, uint8_t n, uint32_t spanMs) {
   const unsigned k = n < AR_HEAPTRAP_HIST_SHOW ? n : AR_HEAPTRAP_HIST_SHOW;
+  if (k) o.add(" free by %u samples over %lu ms, oldest first:", samples, (unsigned long)spanMs);
+  else o.add(" free by %u samples, oldest first:", samples);
   if (!k) o.add(" none");
   for (unsigned i = 0; i < k; ++i) o.add(" %lu", (unsigned long)v[i]);
+  o.add("\n");
+}
+
+void addFineHist(Out& o, const HeapHistView& h) {
+  addHist(o, AR_HEAPTRAP_HIST_FINE / AR_HEAPTRAP_HIST_SHOW, h.fine, h.fineN, h.fineSpanMs);
+}
+void addCoarseHist(Out& o, const HeapHistView& h) {
+  addHist(o, AR_HEAPTRAP_HIST_COARSE / AR_HEAPTRAP_HIST_SHOW * AR_HEAPTRAP_HIST_COARSE_STEP,
+          h.coarse, h.coarseN, h.coarseSpanMs);
+}
+
+void addAgo(Out& o, const HeapEvLast& t, unsigned k, bool on, uint32_t atMs) {
+  if (!heapEvLastHas(&t, k, on)) { o.add("-"); return; }
+  const uint32_t ms = on ? t.onMs[k] : t.offMs[k];
+  if (ms <= atMs) o.add("%lu", (unsigned long)(atMs - ms));
+  else o.add("+%lu", (unsigned long)(ms - atMs));
+}
+
+void addLast(Out& o, const HeapSnap* s) {
+  o.add(" last start/end, ms before:");
+  for (unsigned k = 0; k < HEK_N; ++k) {
+    o.add(" %s ", k == HEK_TLS ? "tls" : k == HEK_WEB ? "web" : evName((uint8_t)k));
+    addAgo(o, s->last, k, true, s->ms);
+    o.add("/");
+    addAgo(o, s->last, k, false, s->ms);
+  }
   o.add("\n");
 }
 
@@ -354,19 +388,23 @@ size_t heapTrapFormatSnapLine(char* buf, size_t cap, const HeapSnap* s, unsigned
                          : (s->taskShown < AR_HEAPTRAP_MAX_TASKS ? s->taskShown
                                                                  : AR_HEAPTRAP_MAX_TASKS);
   const unsigned evN = s->evN < AR_HEAPTRAP_SNAP_EVENTS ? s->evN : AR_HEAPTRAP_SNAP_EVENTS;
-  const unsigned kEvents = 5, kTaskCount = kEvents + evN, kTasks = kTaskCount + 1;
+  const unsigned kEvents = 6, kTaskCount = kEvents + evN, kTasks = kTaskCount + 1;
   if (i >= kTasks + shown) return 0;
   if (s->kind == HSK_MIN) o.add("[heap] min #%lu", (unsigned long)s->episode);
   else o.add("[heap] dip #%lu.%u", (unsigned long)s->episode, (unsigned)s->index);
   if (i == 0) {
-    o.add(" at %lu ms: free %lu largest %lu min %lu psram %lu; sampler low %lu; "
-          "capture %lu us, walk %lu us\n",
-          (unsigned long)s->ms, (unsigned long)s->freeInt, (unsigned long)s->largestInt,
+    o.add(" at %lu ms: free %lu largest ", (unsigned long)s->ms, (unsigned long)s->freeInt);
+    if (s->infoRead) o.add("%lu", (unsigned long)s->largestInt);
+    else o.add("n/a");
+    o.add(" min %lu psram %lu; sampler low %lu; capture %lu us, walk %lu us\n",
           (unsigned long)s->minInt, (unsigned long)s->freePsram, (unsigned long)s->samplerLow,
           (unsigned long)s->captureUs, (unsigned long)s->walkUs);
   } else if (i == 1) {
-    o.add(" blocks %lu used (%lu B), %lu free\n", (unsigned long)s->allocBlocks,
-          (unsigned long)s->allocBytes, (unsigned long)s->freeBlocks);
+    if (s->infoRead)
+      o.add(" blocks %lu used (%lu B), %lu free\n", (unsigned long)s->allocBlocks,
+            (unsigned long)s->allocBytes, (unsigned long)s->freeBlocks);
+    else
+      o.add(" blocks not read: a deeper capture\n");
   } else if (i == 2) {
     o.add(" ");
     addBusy(o, s->busy);
@@ -383,9 +421,11 @@ size_t heapTrapFormatSnapLine(char* buf, size_t cap, const HeapSnap* s, unsigned
     }
     o.add("\n");
   } else if (i == 3) {
-    addHist(o, "8 ms", s->fine, s->fineN);
+    addFineHist(o, s->hist);
   } else if (i == 4) {
-    addHist(o, "128 ms", s->coarse, s->coarseN);
+    addCoarseHist(o, s->hist);
+  } else if (i == 5) {
+    addLast(o, s);
   } else if (i < kTaskCount) {
     addEvent(o, s, s->ev[i - kEvents]);
   } else if (i == kTaskCount) {
@@ -412,13 +452,33 @@ size_t heapTrapFormatSnapLine(char* buf, size_t cap, const HeapSnap* s, unsigned
   return o.done();
 }
 
-size_t heapTrapFormatRecover(char* buf, size_t cap, uint32_t episode, uint32_t durMs,
-                             uint32_t samples, uint32_t low, uint32_t minNow) {
+size_t heapTrapFormatEndLine(char* buf, size_t cap, const HeapEndRec* e, const HeapHistView* hist,
+                             uint32_t minNow, unsigned i) {
   Out o = start(buf, cap);
-  o.add("[heap] dip #%lu over after %lu ms, %lu samples: lowest %lu, heap_min %lu\n",
-        (unsigned long)episode, (unsigned long)durMs, (unsigned long)samples,
-        (unsigned long)low, (unsigned long)minNow);
+  if (!e || i > (hist ? 2u : 0u)) return 0;
+  o.add("[heap] dip #%lu over", (unsigned long)e->episode);
+  if (i == 0)
+    o.add(" after %lu ms, %lu samples: lowest %lu, heap_min %lu\n", (unsigned long)e->durMs,
+          (unsigned long)e->samples, (unsigned long)e->low, (unsigned long)minNow);
+  else if (i == 1)
+    addFineHist(o, *hist);
+  else
+    addCoarseHist(o, *hist);
   return o.done();
+}
+
+void heapMinLineMerge(HeapMinLine* pending, bool waiting, const HeapMinLine* fresh) {
+  if (!waiting) { *pending = *fresh; return; }
+  const uint32_t largest = pending->largestNow;
+  const bool captured = pending->captured, unseen = pending->unseen;
+  const uint32_t serial = pending->serial;
+  *pending = *fresh;
+  pending->largestNow = largest;
+  pending->unseen = unseen || fresh->unseen;
+  if (!fresh->captured && captured) {
+    pending->captured = true;
+    pending->serial = serial;
+  }
 }
 
 size_t heapTrapFormatNewMin(char* buf, size_t cap, const HeapMinLine* m) {
