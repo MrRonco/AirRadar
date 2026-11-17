@@ -30,6 +30,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../config.h"
+#include "heap_trap_ctx.h"
 
 // Code the alloc-failed hook runs. On the device the hook can be called with
 // the flash cache disabled, so it must execute from IRAM; the section name is
@@ -69,6 +70,8 @@ struct HeapDip {
                           //  current or last episode, 0 before the first
   uint32_t lastDurMs;     // the last finished episode, ENTER to RECOVER
   uint32_t lastSamples;
+  uint32_t lowestEver;    // airradar_heap_sampler_min_bytes: every sample, not
+                          //  just dips (UINT32_MAX before the first)
 };
 
 void heapDipInit(HeapDip* d, uint32_t threshold, uint32_t hysteresis,
@@ -87,16 +90,27 @@ void heapDipSnapTaken(HeapDip* d, uint32_t freeBytes);
 bool heapTrapSlotOffer(bool slotFree, bool mustKeep, uint32_t* overflow);
 
 // ------------------------------------------------------- failed allocations
+// Whether the hook read free internal RAM for a record, and if not, why.
+// It never reads the largest block: that walks every block under the heap
+// lock, in the failing task, once per failure (review round 1, sec-M1).
+enum HeapFailHow : uint8_t {
+  HFH_READ = 0,      // freeInt is the free internal RAM at the failure
+  HFH_ISR,           // failed in an ISR: nothing read (flash code, maybe no cache)
+  HFH_CACHE_OFF,     // a task with the flash cache off: nothing read (sec-L2)
+  HFH_BUSY,          // the ring was full on entry: nothing read, to keep the
+                     //  failing task's time short during a burst
+};
+
 struct HeapFailRec {
   uint32_t ms;
   uint32_t size;          // requested bytes
   uint32_t caps;          // requested MALLOC_CAP_* bits
-  uint32_t freeInt;       // free internal at the failure (0 when isr)
-  uint32_t largestInt;    // largest internal block (0 when isr)
+  uint32_t freeInt;       // free internal at the failure (0 unless HFH_READ)
   const char* func;       // the heap function's name, only if it is a literal
                           //  in flash (the device checks), else null
-  uint8_t  isr;           // failed in an ISR: free/largest were not read
+  uint8_t  how;           // HeapFailHow
   char     task[AR_HEAPTRAP_NAME_LEN];
+  uint32_t pcs[AR_HEAPTRAP_PCS];   // raw return addresses above the heap, 0 = none
 };
 
 struct HeapFailRing {
@@ -113,10 +127,17 @@ void heapFailRingInit(HeapFailRing* r);
 // The hook's half. Writes the record into the next slot, or counts it as an
 // overflow when AR_HEAPTRAP_RING records are waiting. Never blocks, never
 // allocates, never calls out. Returns whether the record was kept.
+// An ISR record is named "isr" whatever task is passed. pcs may be null.
 HEAP_TRAP_IRAM bool heapFailPush(HeapFailRing* r, uint32_t ms, uint32_t size, uint32_t caps,
-                                 uint32_t freeInt, uint32_t largestInt, const char* func,
-                                 const char* task, bool isr);
-// loop()'s half: the oldest waiting record, or false.
+                                 uint32_t freeInt, uint8_t how, const char* func,
+                                 const char* task, const uint32_t* pcs, unsigned npcs);
+// The hook's cheap pre-check: a push now would only be counted.
+HEAP_TRAP_IRAM bool heapFailRingFull(const HeapFailRing* r);
+// loop()'s half: look at the oldest waiting record, then drop it once it has
+// been printed (or dropped by the print gate). Single consumer.
+bool heapFailPeek(const HeapFailRing* r, HeapFailRec* out);
+void heapFailDrop(HeapFailRing* r);
+// Peek and drop in one: the oldest waiting record, or false.
 bool heapFailPop(HeapFailRing* r, HeapFailRec* out);
 // Bounded copy of a task name: at most cap-1 bytes, always NUL-terminated,
 // a null source reads "?". Any byte outside printable ASCII becomes '?'.
@@ -154,8 +175,14 @@ struct HeapTaskRec {
   uint8_t  extStack;      // the stack is in PSRAM
 };
 
+enum HeapSnapKind : uint8_t {
+  HSK_DIP = 0,     // a dip episode's capture: "[heap] dip #E.I"
+  HSK_MIN,         // asked for by a new allocator minimum: "[heap] min #K"
+};
+
 struct HeapSnap {
-  uint32_t episode;       // HeapDip.episodes at the capture
+  uint8_t  kind;          // HeapSnapKind
+  uint32_t episode;       // HeapDip.episodes at the capture (HSK_MIN: its serial)
   uint8_t  index;         // 1 = the edge, 2.. = deeper
   uint32_t ms;
   uint32_t freeInt, largestInt, minInt, freePsram;
@@ -169,6 +196,18 @@ struct HeapSnap {
   uint8_t  socketsMax;
   uint16_t taskCount;     // tasks that existed
   uint16_t taskShown;     // tasks listed below (0: more than fit)
+  uint8_t  walked;        // the task list was walked (only the first capture)
+  // Review round 1, H2 and M2.
+  uint32_t samplerLow;    // the lowest free the sampler has seen since boot
+  uint32_t captureUs;     // this capture took, all of it
+  uint32_t walkUs;        // of which the task walk (kernel lock held)
+  uint32_t tlsAgeMs;      // how long the holder has held the TLS slot
+  uint32_t allocBlocks, freeBlocks, allocBytes;   // heap_caps_get_info, internal
+  uint8_t  fineN, coarseN;
+  uint32_t fine[AR_HEAPTRAP_HIST_SHOW];     // lowest per 8 ms, oldest first
+  uint32_t coarse[AR_HEAPTRAP_HIST_SHOW];   // lowest per 128 ms, oldest first
+  uint8_t  evN;
+  HeapEvRec ev[AR_HEAPTRAP_SNAP_EVENTS];    // oldest first
   HeapTaskRec tasks[AR_HEAPTRAP_MAX_TASKS];
 };
 
@@ -185,13 +224,24 @@ size_t heapTrapPathCopy(char* dst, size_t cap, const char* path);
 // buf (always NUL-terminated, truncated to fit) and returns the length.
 size_t heapTrapFormatFail(char* buf, size_t cap, const HeapFailRec* r);
 size_t heapTrapFormatLost(char* buf, size_t cap, uint32_t lost);
-// Line i of a snapshot: 0 the heap, 1 what was in flight, 2 the task count,
-// 3.. one task each. Returns 0 past the last line.
+// Line i of a snapshot: 0 the heap, 1 its blocks, 2 what was in flight,
+// 3 and 4 the free history, then one per event, the task count, and one per
+// task. Returns 0 past the last line.
 size_t heapTrapFormatSnapLine(char* buf, size_t cap, const HeapSnap* s, unsigned i);
 size_t heapTrapFormatRecover(char* buf, size_t cap, uint32_t episode, uint32_t durMs,
                              uint32_t samples, uint32_t low, uint32_t minNow);
-// webPath: the route loop() was serving when the minimum fell, or null.
-size_t heapTrapFormatNewMin(char* buf, size_t cap, uint32_t minNow, uint32_t freeNow,
-                            uint32_t largestNow, uint16_t busy, const char* tlsHolder,
-                            const char* webPath);
+struct HeapMinLine {
+  uint32_t minNow, freeNow, largestNow;
+  uint16_t busy;
+  const char* tlsHolder;  // null: the slot is free
+  uint32_t tlsAgeMs;
+  const char* webPath;    // the route loop() was serving when it fell, or null
+  uint32_t samplerLow;    // the sampler's own lowest sample since boot
+  bool unseen;            // under the dip threshold, and the sampler saw no dip
+  bool captured;          // a capture was asked for: "[heap] min #K" follows
+  uint32_t serial;        // K
+};
+size_t heapTrapFormatNewMin(char* buf, size_t cap, const HeapMinLine* m);
+// "[heap] tls session #N name: lowest free L in D ms" for the session that ended.
+size_t heapTrapFormatTlsSession(char* buf, size_t cap, const HeapTlsWatch* w);
 size_t heapTrapFormatArmed(char* buf, size_t cap, bool snapshotBuffers);

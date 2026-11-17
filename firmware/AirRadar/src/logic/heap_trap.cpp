@@ -86,9 +86,15 @@ HEAP_TRAP_IRAM void heapTrapCopyName(char* dst, size_t cap, const char* src) {
   dst[i] = '\0';
 }
 
+HEAP_TRAP_IRAM bool heapFailRingFull(const HeapFailRing*) { return false; }   // STUB
+bool heapFailPeek(const HeapFailRing*, HeapFailRec*) { return false; }           // STUB
+void heapFailDrop(HeapFailRing*) {}                                                // STUB
+
 HEAP_TRAP_IRAM bool heapFailPush(HeapFailRing* r, uint32_t ms, uint32_t size, uint32_t caps,
-                                 uint32_t freeInt, uint32_t largestInt, const char* func,
-                                 const char* task, bool isr) {
+                                 uint32_t freeInt, uint8_t how, const char* func,
+                                 const char* task, const uint32_t* pcs, unsigned npcs) {
+  (void)pcs; (void)npcs;
+  const bool isr = how == HFH_ISR;
   r->total++;
   r->lastSize = size;
   if (r->head - r->tail >= AR_HEAPTRAP_RING) {   // full: keep the first, count the rest
@@ -99,9 +105,8 @@ HEAP_TRAP_IRAM bool heapFailPush(HeapFailRing* r, uint32_t ms, uint32_t size, ui
   e->ms = ms;
   e->size = size;
   e->caps = caps;
-  e->isr = isr ? 1 : 0;
+  e->how = how;
   e->freeInt = isr ? 0 : freeInt;
-  e->largestInt = isr ? 0 : largestInt;
   e->func = func;
   if (isr) putPlaceholder(e->task, sizeof e->task, 'i', 's', 'r');
   else heapTrapCopyName(e->task, sizeof e->task, task);
@@ -257,10 +262,10 @@ size_t heapTrapFormatFail(char* buf, size_t cap, const HeapFailRec* r) {
   o.add("[heap] alloc failed: %lu B caps 0x%lx in ", (unsigned long)r->size, (unsigned long)r->caps);
   o.name(r->task, sizeof r->task - 1);
   o.add(" at %lu ms, ", (unsigned long)r->ms);
-  if (r->isr) {
+  if (r->how == HFH_ISR) {
     o.add("free not read in an ISR");
   } else {
-    o.add("free %lu largest %lu", (unsigned long)r->freeInt, (unsigned long)r->largestInt);
+    o.add("free %lu", (unsigned long)r->freeInt);
   }
   if (r->func) {
     o.add(" (");
@@ -335,23 +340,8 @@ size_t heapTrapFormatRecover(char* buf, size_t cap, uint32_t episode, uint32_t d
   return o.done();
 }
 
-size_t heapTrapFormatNewMin(char* buf, size_t cap, uint32_t minNow, uint32_t freeNow,
-                            uint32_t largestNow, uint16_t busy, const char* tlsHolder,
-                            const char* webPath) {
-  Out o = start(buf, cap);
-  o.add("[heap] new min %lu (free %lu, largest %lu); ", (unsigned long)minNow,
-        (unsigned long)freeNow, (unsigned long)largestNow);
-  addBusy(o, busy);
-  o.add("; tls ");
-  if (tlsHolder) o.name(tlsHolder, AR_HEAPTRAP_NAME_LEN - 1);
-  else o.add("free");
-  if (webPath) {
-    o.add("; set in web ");
-    o.path(webPath);
-  }
-  o.add("\n");
-  return o.done();
-}
+size_t heapTrapFormatNewMin(char*, size_t, const HeapMinLine*) { return 0; }   // STUB
+size_t heapTrapFormatTlsSession(char*, size_t, const HeapTlsWatch*) { return 0; }  // STUB
 
 size_t heapTrapFormatArmed(char* buf, size_t cap, bool snapshotBuffers) {
   Out o = start(buf, cap);
