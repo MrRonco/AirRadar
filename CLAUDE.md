@@ -655,7 +655,12 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      heap lock once per failure, inside the failing task**. A record it
      could not read says so (`free not read in an ISR / with the cache off
      / (ring full)`), never a fabricated 0. It keeps five caller PCs from
-     `esp_backtrace_get_next_frame` (IRAM; resolve with addr2line). The
+     `esp_backtrace_get_next_frame` (IRAM; resolve with addr2line) --
+     unless the stack pointer is within 512 B of the task's stack start
+     (`pxTaskGetStackStart`, IRAM), because the unwind runs on the failing
+     task's own stack; then it says `callers not read: stack low`. Only a
+     `loopTask` unwind is proven on the bench; one from Wi-Fi or mbedTLS is
+     proven in the field or not at all (HIL 32 b). The
      function-name pointer is kept only if `esp_ptr_in_drom()`.
      `tests/release/heaptrap-iram.sh` proves all of this on the linked ELF
      -- the registered address, the callees three levels down, every
@@ -666,26 +671,35 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      snapshot needs to *attribute* the RAM, not just list who was alive
      (review round 1, H2): the last 128 ms and 2 s of free, an event log of
      every network task start/end, TLS grant/release and web handler it
-     saw, and each TLS session's lowest free (printed when under 20 KB).
+     saw, a fixed table of each kind's **last start and end** (the ring
+     fills with feeder polls and web watchers in seconds, which would
+     scroll away the ISS start before a route handshake -- the one overlap
+     the trap exists to name), and each TLS session's lowest free (printed
+     when under 20 KB).
      It is the log's only writer, so no lock and no change to the network
      tasks; anything shorter than 1 ms is missed. Below 16 KB it captures
      `heap_caps_get_info` (blocks used and free, bytes allocated, largest),
      the TLS holder **and how long it has held** (copied at the grant in
      `state.cpp`, so a handle is never dereferenced after its task is
      gone), loop's stage, the web route **by id** (a fixed literal path,
-     never the URI) and the history; only an episode's first capture walks
-     the task list (`uxTaskGetSystemState` scans every stack under the
-     kernel lock), and every capture prints its own cost in us. Re-arm at
+     never the URI), the history and the table; only an episode's first
+     capture (and a new-minimum capture) takes the two walks under a lock,
+     the task list (`uxTaskGetSystemState`, kernel lock) and
+     `heap_caps_get_info` (heap lock), and every capture prints its own
+     cost in us. The history is counted in samples and printed with the
+     time they actually spanned, because a late tick stretches it. Re-arm at
      threshold + 4 KB. PSRAM is safe here because **no ordinary task runs
      while the cache is off** (the flash op suspends its own core's
-     scheduler and parks the other in IRAM) -- which also means the sampler
-     is **blind for every flash write** (rule 22); the allocator's minimum
-     and the hook cover that gap. The hook is not ordinary and must never
-     touch PSRAM.
+     scheduler and parks the other in IRAM). The sampler is therefore
+     paused for every flash write (rule 22), but so is every task that
+     could allocate: only an ISR can move the heap meanwhile, and a dip
+     that outlasts the write is seen at the first sample after it. The
+     hook is not ordinary and must never touch PSRAM.
    - **loop() is the only printer, and it never blocks.** Every line goes
      through a host-tested gate: at most 2 a pass and 40 a second, each
      written only when `Serial.availableForWrite()` can take it whole (or
-     no host is connected, where the CDC write discards); a line refused
+     no host is connected, where the CDC write discards) -- asked at most
+     once a pass, and only for a line the budgets would let out; a line refused
      for 2 s is dropped and counted. A snapshot goes out a line or two a
      pass and its slot is handed back after its last line. **Never
      `Serial.printf()` near the floor: it mallocs for any line over 64
@@ -694,9 +708,12 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      `[heap] new min` below 20 KB carries the sampler's own lowest sample
      (if that never went under 16 KB, the dip was shorter than 1 ms:
      `airradar_heap_unseen_lows_total`) and asks for one capture, so a
-     short dip still gets a task list.
+     short dip still gets a task list. A lower minimum arriving while that
+     line waits replaces its values but not its largest block (a heap walk)
+     nor the capture it announced. The `dip over` record carries the
+     history too, so the bottom and the rise are on the console.
    The thresholds are derived in `config.h` from the trap's own measured
-   cost (about 4.7 KB internal: it moves RC7's normal 26-27 KB lows to
+   cost (about 4.8 KB internal: it moves RC7's normal 26-27 KB lows to
    about 22 KB).
    Rejected: `heap_caps_monitor_local_minimum_free_size_start()` (it
    repurposes the very minimum `airradar_heap_min` reads) and `lwip_fcntl`

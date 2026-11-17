@@ -281,7 +281,7 @@ New in v7.3.0, `/metrics` also says **why** something is missing:
 | `airradar_heap_dip_low_bytes` | The lowest free internal RAM the 1 ms sampler saw in the current or last dip; `0` before the first |
 | `airradar_alloc_failed_total` | Internal or external allocations that failed since boot, each also printed as `[heap] alloc failed: <size> B caps 0x.. in <task>` |
 | `airradar_alloc_failed_last_size` | The size of the last failed allocation, in bytes |
-| `airradar_heaptrap_overflow_total` | Failed-allocation records, dip snapshots or console lines the trap never printed (a queue was full, or the console refused a line for 2 s). Should stay 0 |
+| `airradar_heaptrap_overflow_total` | Everything the trap lost: failed-allocation records that found the queue full, dip snapshots, episode ends and TLS-session records whose slot was still busy, and **print drops** (console lines discarded after the console refused them for 2 s, for example a terminal attached but paused). Should stay 0 |
 | `airradar_heap_sampler_min_bytes` | The lowest free internal RAM the trap's 1 ms sampler has seen since boot. Beside `airradar_heap_min` (the allocator's own minimum): when that is far lower, the dip was too short for the sampler |
 | `airradar_heap_unseen_lows_total` | New lows of `airradar_heap_min` under 16 KB that the sampler never saw as a dip: dips shorter than 1 ms |
 | `airradar_tls_session_low_bytes` | The lowest free internal RAM seen during any one TLS session since boot |
