@@ -70,7 +70,8 @@ class Fixture:
         self.rodata = bytearray(0x100)
         self.rodata_name = b".rodata"
         self.syms = []                # (name, addr, size)
-        self.dsyms = []               # data symbols in .rodata: (name, addr, size)
+        self.dsyms = [("__eh_frame", RODATA, 4)]   # data symbols in .rodata: (name, addr, size)
+        # Every real image has __eh_frame; here it is just the zero terminator.
         self.blocks = []              # (name, addr, [(addr, nbytes, mnemonic, operands)])
         self.function("bare", BARE, ENTRY + RETW_N,
                       [(3, "entry", "a1, 32"), (2, "retw.n", "")])
@@ -103,6 +104,7 @@ class Fixture:
         first = 0xFFFFFFFF if record64 else len(cie)
         frame = struct.pack("<I", first) + cie + struct.pack("<I", len(fde)) + fde + bytes(4)
         self.rodata[0:len(frame)] = frame
+        self.dsyms = [d for d in self.dsyms if d[0] != "__eh_frame"]
         if symbol:
             self.dsyms.append(("__eh_frame", RODATA, len(frame)))
         start = bytes([0xFF]) if base is None else bytes([0x00]) + struct.pack("<I", base)
@@ -539,16 +541,28 @@ class IndirectEntries(unittest.TestCase):
         fx.landing_pad(BASE, len(code), BASE + 5, version=3)
         self.assertEqual(fx.scan(), ([], 1))
 
-    def test_eh_frame_section_without_the_symbol_classifies_nothing(self):
-        # Real images keep .eh_frame inside .flash.rodata behind __eh_frame;
-        # a section of its own with no symbol must not mean "no landing pads".
-        fx = Fixture()
-        hit = coincidence(fx)
-        fx.landing_pad(BASE, 11, BASE + 3, symbol=False)
-        fx.rodata_name = b".eh_frame"
+    def assert_no_eh_symbol_classifies_nothing(self, fx):
+        hit = BASE + 4
         fails, ignored = fx.scan()
         self.assertEqual((len(fails), ignored), (1, 0))
-        self.assertTrue(fails[0].startswith(boundary(hit) + " (not classified: the image has an .eh_frame"), fails[0])
+        self.assertTrue(fails[0].startswith(boundary(hit) + " (not classified: the image has no "
+                                            "__eh_frame symbol"), fails[0])
+
+    def test_no_eh_frame_symbol_classifies_nothing(self):
+        # Review round 3, R3-1: real images keep the tables inside
+        # .flash.rodata, so without the symbol nothing says where they are,
+        # and no section name gives them away either.
+        fx = Fixture()
+        coincidence(fx)
+        fx.dsyms = [d for d in fx.dsyms if d[0] != "__eh_frame"]
+        self.assert_no_eh_symbol_classifies_nothing(fx)
+
+    def test_eh_frame_section_without_the_symbol_classifies_nothing(self):
+        fx = Fixture()
+        coincidence(fx)
+        fx.landing_pad(BASE, 11, BASE + 3, symbol=False)
+        fx.rodata_name = b".eh_frame"
+        self.assert_no_eh_symbol_classifies_nothing(fx)
 
     def test_unreferenced_code_after_a_noreturn_call_is_the_documented_assumption(self):
         # With no stored address and no landing pad, nothing in the image
@@ -575,12 +589,15 @@ class IndirectEntries(unittest.TestCase):
         self.assertEqual(fx.scan(), ([], 1))
 
     def test_an_unaligned_stored_word_vetoes(self):
-        fx = Fixture()
-        real = noreturn_then_pad(fx)
-        fx.table(RODATA + 0x41, real)
-        fails, ignored = fx.scan()
-        self.assertEqual((len(fails), ignored), (1, 0))
-        self.assertIn("the word at 0x3c000041 holds 0x42000007", fails[0])
+        # Review rounds 2 and 3 (R2-3, R3-2): every byte offset, not just one.
+        for shift in (1, 2, 3):
+            with self.subTest(shift=shift):
+                fx = Fixture()
+                real = noreturn_then_pad(fx)
+                fx.table(RODATA + 0x40 + shift, real)
+                fails, ignored = fx.scan()
+                self.assertEqual((len(fails), ignored), (1, 0))
+                self.assertIn(f"the word at {RODATA + 0x40 + shift:#x} holds 0x42000007", fails[0])
 
     def test_a_stored_word_into_a_later_run_vetoes_that_run(self):
         # f: entry; beqz.n L; or; retw.n; L: the coincidence. L's run is not
