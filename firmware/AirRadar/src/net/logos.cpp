@@ -21,6 +21,7 @@
 #include <ctype.h>
 #include <string.h>
 #include "logos.h"
+#include "net_busy.h"
 #include "../core/tracks.h"
 #include "../logic/png_check.h"
 #include "../logic/logo_policy.h"
@@ -55,6 +56,7 @@ static LogoPix   s_pix[kSlots];
 static bool      s_entInit = false;
 
 static volatile bool s_fetching = false;
+bool logosFetching() { return s_fetching; }
 static char s_reqKey[4] = "";               // loop-context queue (single slot)
 static char s_jobKey[4] = "";               // task-owned copy
 static int  s_jobSlot   = -1;

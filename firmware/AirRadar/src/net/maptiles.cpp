@@ -26,6 +26,7 @@
 #include <math.h>
 #include <string.h>
 #include "maptiles.h"
+#include "net_busy.h"
 // Pixel arithmetic only -- no LVGL, no globals -- so it is safe on core 0.
 #include "../ui/bezel.h"
 #include "fscache.h"
@@ -122,6 +123,7 @@ static lv_img_dsc_t s_imgDsc;                  // describes s_front for the UI
 static MapJob s_job;
 
 static volatile bool s_fetchInFlight = false;  // task alive
+bool mapFetchBusy() { return s_fetchInFlight; }
 static volatile bool s_stitchedReady = false;  // back buffer complete (set LAST)
 static volatile bool s_fetchFailed   = false;  // task reported failure
 // Why the last fetch ended, for mapStatusReason(). Written by the task before

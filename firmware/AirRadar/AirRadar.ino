@@ -31,6 +31,8 @@
 #include "src/svc/mqtt.h"
 #include "src/svc/ota.h"
 #include "src/svc/net_services.h"
+#include "src/svc/heaptrap.h"
+#include "src/logic/heap_trap.h"
 
 static uint32_t s_lastUiTick   = 0;
 static uint32_t s_lastPosTick  = 0;
@@ -58,6 +60,7 @@ void setup() {
   Serial.begin(115200);
   delay(50);
   Serial.printf("\nAirRadar %s booting\n", AR_VERSION);
+  heapTrapBegin();                            // rule 44: failed-alloc hook + dip sampler, first
   otaBootCheck();                             // new OTA image? rollback stays armed
   if (!psramFound())
     Serial.println("[boot] WARNING: no PSRAM - set Tools>PSRAM to OPI PSRAM");
@@ -105,7 +108,10 @@ void loop() {
   // something was slow. STAGE() is free when nothing exceeds AR_STALL_MS.
   uint8_t busy = (g_fetchInProgress ? BUSY_FEEDER : 0) |
                  (g_routeFetching   ? BUSY_ROUTE  : 0);
-  #define STAGE(id, call) do { uint32_t _t0 = millis(); call; \
+  // heapTrapStage() tells the heap trap's sampler which stage loop() is in
+  // (rule 44): one byte store each side of the call.
+  #define STAGE(id, call) do { uint32_t _t0 = millis(); heapTrapStage(id); call; \
+                               heapTrapStage(HT_STAGE_NONE); \
                                stallNote((id), millis() - _t0, busy); } while (0)
 
   // Reset the flush counter around LVGL only, so a recorded stall says how much
@@ -114,7 +120,9 @@ void loop() {
   extern volatile int16_t  g_flushX1, g_flushY1, g_flushX2, g_flushY2;
   g_flushPx = 0; g_flushN = 0;
   uint32_t _lv0 = millis();
+  heapTrapStage(ST_LVGL);
   lv_timer_handler();                         // LVGL render + input
+  heapTrapStage(HT_STAGE_NONE);
   stallNote(ST_LVGL, millis() - _lv0, busy, g_flushPx, g_flushN,
             g_flushX1, g_flushY1, g_flushX2, g_flushY2);
 
@@ -249,5 +257,6 @@ void loop() {
   }
 
   otaLoop(now);                               // confirm a new image once it has proved itself
+  heapTrapLoop(now);                          // rule 44: print what the heap trap caught
   delay(2);                                   // yield; LVGL cadence is timer-driven
 }

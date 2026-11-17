@@ -127,6 +127,11 @@ bool tlsYieldRequested();
 // Spawning a 12 KB-stack task only for it to discover the gate is shut burns
 // the very internal RAM the gate is protecting — check this BEFORE spawning.
 bool tlsGateOpen();
+// The task holding the TLS slot (a TaskHandle_t), or null. For diagnostics
+// only: read without the lock, so it can be a moment stale (rule 44).
+void* tlsHolderTask();
+// Its name as copied at the grant; false (and "") when the slot is free.
+bool tlsHolderName(char* out, size_t cap);
 // How many optional TLS fetches have been refused for want of internal RAM.
 // Without this, "this airline has no route" and "we are out of heap" look
 // identical from the outside. Exported by /metrics.

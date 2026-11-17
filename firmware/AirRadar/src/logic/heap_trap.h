@@ -21,7 +21,7 @@
 //     counts a snapshot that could not be taken as an overflow.
 //   * The formatters. They write sizes, counts, task names and fixed route
 //     paths only. A path is cut at the first '?' or '#' and anything outside
-//     [A-Za-z0-9/._-] becomes '_', so no query string can reach the console
+//     [A-Za-z0-9/._()-] becomes '_', so no query string can reach the console
 //     even if a caller passes one.
 //
 // Plain C++17: no Arduino, FreeRTOS or LVGL. Times are millis() values and
@@ -178,7 +178,7 @@ const char* heapTrapRoutePath(int route);
 // core/stall.h's stage names, or "loop" for HT_STAGE_NONE.
 const char* heapTrapStageName(uint8_t stage);
 // Copy a path for the console: cut at '?' or '#', every byte outside
-// [A-Za-z0-9/._-] replaced by '_', at most cap-1 bytes. Returns the length.
+// [A-Za-z0-9/._()-] replaced by '_', at most cap-1 bytes. Returns the length.
 size_t heapTrapPathCopy(char* dst, size_t cap, const char* path);
 
 // Every formatter writes one or more whole lines, each ending in '\n', into

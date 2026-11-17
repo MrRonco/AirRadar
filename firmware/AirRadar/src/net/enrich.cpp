@@ -15,6 +15,7 @@
 #include <ctype.h>
 #include <esp_heap_caps.h>
 #include "enrich.h"
+#include "net_busy.h"
 #include "../core/tracks.h"
 #include "logos.h"                             // logosIcaoFromFlight: airline test
 #include "deadline_stream.h"
@@ -78,6 +79,9 @@ static volatile bool s_issBusy    = false;     // iss task alive
 static bool          s_issFirst   = true;      // loop-ctx only
 static uint32_t      s_issLastKick = 0;
 static int           s_issFails   = 0;         // task-ctx only (tasks serialized)
+
+bool enrichWxBusy()  { return s_wxBusy; }
+bool enrichIssBusy() { return s_issBusy; }
 
 // ---------- route job (in-progress flag is g_routeFetching, state.h) ----------
 struct RouteJob { char hex[8]; char flight[12]; char key[sizeof(RouteRec::cs)]; };

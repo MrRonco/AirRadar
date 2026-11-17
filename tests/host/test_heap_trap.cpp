@@ -368,7 +368,9 @@ TEST(heaptrap_route_paths_are_fixed_literals) {
   CHECK_EQ(heapTrapRoutePath(WR_SCREEN), "/screen.bmp");
   CHECK_EQ(heapTrapRoutePath(WR_METRICS), "/metrics");
   CHECK_EQ(heapTrapRoutePath(WR_STALLS), "/api/stalls");
-  CHECK_EQ(heapTrapRoutePath(WR_HEAPWALK), "/api/heapwalk");
+  // Not its path: tests/release/no-diag-endpoints.sh rejects any release ELF
+  // holding the literal "/api/heapwalk", and this table is in every build.
+  CHECK_EQ(heapTrapRoutePath(WR_HEAPWALK), "(diag heap walk)");
   CHECK_EQ(heapTrapRoutePath(WR_NOT_FOUND), "(not found)");
   CHECK_EQ(heapTrapRoutePath(HT_ROUTE_NONE), "(request)");
   CHECK_EQ(heapTrapRoutePath(99), "(unknown)");

@@ -24,6 +24,7 @@
 #include "../core/timezones.h"
 #include "../ui/spark.h"
 #include "heapwalk.h"
+#include "heaptrap.h"
 #include "../core/stall.h"
 #include "mqtt.h"
 #include "ota.h"
@@ -216,6 +217,7 @@ static const char kTrafficHiddenMsg[] =
     "Network > Web password).";
 
 static bool guard(WebRoute r) {
+  heapTrapWebRoute(r);                // rule 44: which route, by its id only
   sendSecurityHeaders();
   if (!authed()) return false;
   if (webRoutePolicy(r, passwordSet()) == WEB_ALLOW) return true;
@@ -1509,6 +1511,23 @@ static void handleMetrics() {
   s += F("# TYPE airradar_heap_largest gauge\n");
   snprintf(l, sizeof(l), "airradar_heap_largest %u\n",
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)); s += l;
+  // Rule 44 / HIL 32: the heap trap. Each value is written at one site in
+  // logic/heap_trap (heapDipStep, heapFailPush, heapTrapSlotOffer).
+  s += F("# TYPE airradar_heap_dips_total counter\n");
+  snprintf(l, sizeof(l), "airradar_heap_dips_total %lu\n",
+           (unsigned long)heapTrapDips()); s += l;
+  s += F("# TYPE airradar_heap_dip_low_bytes gauge\n");
+  snprintf(l, sizeof(l), "airradar_heap_dip_low_bytes %lu\n",
+           (unsigned long)heapTrapDipLow()); s += l;
+  s += F("# TYPE airradar_alloc_failed_total counter\n");
+  snprintf(l, sizeof(l), "airradar_alloc_failed_total %lu\n",
+           (unsigned long)heapTrapAllocFailed()); s += l;
+  s += F("# TYPE airradar_alloc_failed_last_size gauge\n");
+  snprintf(l, sizeof(l), "airradar_alloc_failed_last_size %lu\n",
+           (unsigned long)heapTrapAllocFailedLastSize()); s += l;
+  s += F("# TYPE airradar_heaptrap_overflow_total counter\n");
+  snprintf(l, sizeof(l), "airradar_heaptrap_overflow_total %lu\n",
+           (unsigned long)heapTrapOverflow()); s += l;
   // Block-level accounting for the heap-drain hunt. heap_free tells us bytes
   // are going missing; allocated_blocks tells us HOW MANY allocations are
   // outstanding. Dividing the per-poll byte loss by the per-poll block growth
@@ -1576,6 +1595,7 @@ static const char* s_upRefusal = "";   // why uploadPartStart said no
 // Decided on the peeked head of POST /update, before a byte of the body is
 // read: the same head checks as authed(), then the password, then probation.
 static int uploadPreAuth(uint32_t ip, const char* head, const ReqGateResult& r) {
+  heapTrapWebRoute(WR_UPDATE);        // rule 44: served by the gate, not guard()
   auto span = [head](ReqSpan sp) { return String(head + sp.off, sp.len); };
   if (headRefusal(span(r.host), span(r.origin), span(r.fetchSite), span(r.fetchMode),
                   span(r.fetchDest), false))
@@ -1754,5 +1774,8 @@ void webBegin() {
 }
 
 void webLoop() {
-  if (s_serverUp) server.handleClient();
+  if (!s_serverUp) return;
+  heapTrapWebEnter();                 // rule 44: a new minimum set in here names the route
+  server.handleClient();
+  heapTrapWebExit();
 }
