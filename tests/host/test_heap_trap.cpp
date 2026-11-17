@@ -333,6 +333,20 @@ TEST(heaptrap_stack_low_record_reads_nothing) {
                            "free not read: stack low\n");
 }
 
+// Review round 4, code R4-L2: the baseline is the first IDLE moment after
+// AR_HEAPTRAP_BASELINE_AT_MS -- no network task, no TLS holder -- so it is
+// not a TLS handshake's low; past the give-up time it is taken anyway.
+TEST(heaptrap_baseline_waits_for_an_idle_moment) {
+  const uint32_t at = 600000, giveUp = 300000;
+  CHECK_EQ((int)heapBaselineDue(599999, at, giveUp, 0, false), (int)HBD_NOT_YET);
+  CHECK_EQ((int)heapBaselineDue(600000, at, giveUp, 0, false), (int)HBD_IDLE);
+  CHECK_EQ((int)heapBaselineDue(600000, at, giveUp, HT_BUSY_FEEDER, false), (int)HBD_NOT_YET);
+  CHECK_EQ((int)heapBaselineDue(700000, at, giveUp, 0, true), (int)HBD_NOT_YET);   // TLS held
+  CHECK_EQ((int)heapBaselineDue(899999, at, giveUp, HT_BUSY_MAP, true), (int)HBD_NOT_YET);
+  CHECK_EQ((int)heapBaselineDue(900000, at, giveUp, HT_BUSY_MAP, true), (int)HBD_GAVE_UP);
+  CHECK_EQ((int)heapBaselineDue(900000, at, giveUp, 0, false), (int)HBD_IDLE);      // idle wins
+}
+
 TEST(heaptrap_ring_full_precheck_matches_the_push) {
   HeapFailRing r;
   heapFailRingInit(&r);
@@ -641,9 +655,20 @@ TEST(heaptrap_new_min_without_web_and_other_lines) {
   CHECK_EQ(heapTrapFormatNewMin(b, sizeof b, nullptr), (size_t)0);
   // Review round 3, code R3-L3: HIL 32 (b) compares a dip's block counts
   // with a steady-state baseline, which the console now prints once.
-  heapTrapFormatBaseline(b, sizeof b, 600012, 148000, 45044, 1012, 151234, 41);
+  // Review round 4, code R4-L2: it says what was running, idle or not.
+  HeapBaseline bl{};
+  bl.ms = 600012; bl.freeInt = 148000; bl.largest = 45044;
+  bl.allocBlocks = 1012; bl.allocBytes = 151234; bl.freeBlocks = 41;
+  heapTrapFormatBaseline(b, sizeof b, &bl);
   CHECK_EQ((const char*)b, "[heap] baseline at 600012 ms: free 148000 largest 45044; "
-                           "blocks 1012 used (151234 B), 41 free\n");
+                           "blocks 1012 used (151234 B), 41 free; busy none; tls free\n");
+  bl.busy = HT_BUSY_ROUTE | HT_BUSY_MAP; bl.tlsHolder = "route"; bl.tlsAgeMs = 850;
+  bl.notIdle = true; bl.ms = 900000;
+  heapTrapFormatBaseline(b, sizeof b, &bl);
+  CHECK_EQ((const char*)b, "[heap] baseline at 900000 ms: free 148000 largest 45044; "
+                           "blocks 1012 used (151234 B), 41 free; busy route map; "
+                           "tls route held 850 ms; not idle by the give-up time\n");
+  CHECK_EQ(heapTrapFormatBaseline(b, sizeof b, nullptr), (size_t)0);
   HeapTlsWatch w;
   heapTlsWatchInit(&w, 20480);
   w.sessions = 12; w.endLow = 19000; w.endDurMs = 512;

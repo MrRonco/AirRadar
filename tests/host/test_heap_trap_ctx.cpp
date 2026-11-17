@@ -21,10 +21,19 @@ const int kA = 1, kB = 2;               // two distinct "task handles"
 // ------------------------------------------------------------ print gate
 
 // The console, as the gate sees it: a room probe that counts its calls.
-struct Probe { int32_t room; int calls; };
-static int32_t probeRoom(void* ctx) {
+struct Probe {
+  int32_t room;
+  int calls;
+  uint32_t* clock = nullptr;   // when set, each probe costs `cost` ms of it
+  uint32_t cost = 0;
+};
+static int32_t probeRoom(void* ctx, uint32_t* doneMs) {
   Probe* p = static_cast<Probe*>(ctx);
   p->calls++;
+  if (p->clock) {
+    *p->clock += p->cost;
+    *doneMs = *p->clock;
+  }
   return p->room;
 }
 static HeapPrintVerdict ask(HeapPrintGate* g, uint32_t now, size_t len, Probe* p) {
@@ -148,6 +157,50 @@ TEST(heapprint_backs_off_the_probe_after_no_room) {
   heapPrintPassBegin(&k, 10);
   CHECK_EQ((int)ask(&k, 10, 20, &r), (int)HPV_WAIT);                 // a shorter line waits too
   CHECK_EQ(r.calls, 1);
+}
+
+// Review round 4, R4-L1 (both reviews): the probe the back-off exists for is
+// the SLOW one -- availableForWrite() sitting up to 100 ms on the CDC lock.
+// Stamped with the pass's start time, that rest was over before the next
+// pass began. It runs from when the probe returned, and for at least twice
+// as long as the probe took.
+TEST(heapprint_backoff_runs_from_when_the_probe_returned) {
+  HeapPrintGate g = gateFresh();
+  uint32_t clock = 1000;
+  Probe p{0, 0};
+  p.clock = &clock;
+  p.cost = 100;                                                      // a 100 ms probe
+  heapPrintPassBegin(&g, clock);
+  CHECK_EQ((int)ask(&g, 1000, 40, &p), (int)HPV_WAIT);
+  CHECK_EQ(clock, 1100u);
+  CHECK_EQ(p.calls, 1);
+  p.room = 4096;
+  for (clock = 1102; clock < 1300; clock += 2) {                     // 2 x 100 ms from 1100
+    heapPrintPassBegin(&g, clock);
+    CHECK_EQ((int)ask(&g, clock, 40, &p), (int)HPV_WAIT);
+  }
+  CHECK_EQ(p.calls, 1);                                              // not asked again
+  p.cost = 0;
+  heapPrintPassBegin(&g, clock);
+  CHECK_EQ((int)ask(&g, clock, 40, &p), (int)HPV_WRITE);
+  CHECK_EQ(p.calls, 2);
+  // The stale clock is the line's own: still 2 s from its first refusal.
+  HeapPrintGate h = gateFresh();
+  clock = 5000;
+  Probe q{0, 0};
+  q.clock = &clock;
+  q.cost = 100;
+  HeapPrintVerdict v = HPV_WAIT;
+  uint32_t start = 0;
+  while (v == HPV_WAIT && clock < 9000) {
+    start = clock;
+    heapPrintPassBegin(&h, start);
+    v = ask(&h, start, 40, &q);
+    if (clock == start) clock += 2;                                  // a pass with no probe
+  }
+  CHECK_EQ((int)v, (int)HPV_DROP);
+  CHECK(start >= 7000 && start < 7100);
+  CHECK(q.calls <= 8);                                               // ~one per 300 ms, not one a pass
 }
 
 TEST(heapprint_drops_a_line_refused_for_stale_ms_and_counts_it) {
