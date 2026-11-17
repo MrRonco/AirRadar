@@ -690,9 +690,11 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      `heap_caps_get_info` (heap lock), and every capture prints its own
      cost in us. So the captures nearest the bottom carry **no block
      counts**: the block structure is the edge's (about 16 KB), and the
-     bottom is read from the history. Ten minutes after boot loop() prints
-     one `[heap] baseline` (free, largest, blocks used and free) for the
-     edge's counts to be read against. The history is counted in samples and printed with the
+     bottom is read from the history. Once, at the first idle moment (no
+     network task, no TLS holder) from ten minutes after boot -- or at
+     fifteen regardless, marked `not idle` -- loop() prints a `[heap]
+     baseline` (free, largest, blocks used and free, busy, TLS holder) for
+     the edge's counts to be read against. The history is counted in samples and printed with the
      time they actually spanned, because a late tick stretches it. Re-arm at
      threshold + 4 KB. PSRAM is safe here because **no ordinary task runs
      while the cache is off** (the flash op suspends its own core's
@@ -706,7 +708,9 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      written only when `Serial.availableForWrite()` can take it whole (or
      no host is connected, where the CDC write discards) -- asked at most
      once a pass, only for a line the budgets would let out, and not again
-     for 50 ms after a "no room"; each line written is charged its 8-byte
+     after a "no room" for 50 ms (or twice the probe's own time, if longer)
+     from when the probe *returned*, since the slow probe is the one being
+     rested; each line written is charged its 8-byte
      ring header and alignment as well as its bytes; a line refused
      for 2 s is dropped and counted. A snapshot goes out a line or two a
      pass and its slot is handed back after its last line. **Never
