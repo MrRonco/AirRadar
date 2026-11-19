@@ -76,30 +76,6 @@ HeapPrintVerdict heapPrintAsk(HeapPrintGate* g, uint32_t nowMs, size_t len, Heap
   return HPV_WRITE;
 }
 
-// ================================================ episode event -> plan
-
-HeapEvPlan heapTrapOnEvent(uint8_t ev, bool haveBuffers, bool snapSlotFree, bool endSlotFree,
-                           uint8_t snapsThisEpisode, uint32_t* overflow) {
-  HeapEvPlan p{false, false};
-  switch (ev) {
-    case HDE_ENTER:
-    case HDE_DEEPER:
-      // Busy slot: not a loss yet, the dip machine keeps asking (heapDipStep
-      // returns DEEPER while no capture has been taken).
-      p.capture = haveBuffers && heapTrapSlotOffer(snapSlotFree, false, overflow);
-      break;
-    case HDE_RECOVER:
-      // An episode that ended with no capture lost it -- unless there were no
-      // buffers, which the boot line already reported.
-      heapTrapSlotOffer(!haveBuffers || snapsThisEpisode > 0, true, overflow);
-      p.endRecord = heapTrapSlotOffer(endSlotFree, true, overflow);
-      break;
-    default:
-      break;
-  }
-  return p;
-}
-
 // ========================================================= free history
 
 static constexpr unsigned kFineGroup = AR_HEAPTRAP_HIST_FINE / AR_HEAPTRAP_HIST_SHOW;      // 8

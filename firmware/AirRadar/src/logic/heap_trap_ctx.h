@@ -8,8 +8,8 @@
 //     before every line; a line is written only within the pass and
 //     per-second budgets and only when the console can take it whole, and a
 //     line the console keeps refusing is dropped and counted, never waited on.
-//   * heapTrapOnEvent (M5): what an episode event means for the hand-over
-//     slots -- capture now, write the end record, or count a loss.
+//   * (heapTrapOnEvent, review M5, is in heap_trap_q.h with the hand-over
+//     rings it decides about.)
 //   * HeapHist, HeapEvLog, HeapTlsWatch (H2): the sampler's free-heap
 //     history, its log of task / TLS / web transitions, and the lowest free
 //     of each TLS session. Each has exactly one writer, the sampler task, so
@@ -68,17 +68,6 @@ void heapPrintPassBegin(HeapPrintGate* g, uint32_t nowMs);
 // May a len-byte line go out now? probe null means a write cannot block.
 HeapPrintVerdict heapPrintAsk(HeapPrintGate* g, uint32_t nowMs, size_t len, HeapRoomFn probe,
                               void* probeCtx);
-
-// --------------------------------------------------- episode event -> plan
-struct HeapEvPlan {
-  bool capture;     // take a snapshot into the slot now
-  bool endRecord;   // write the episode's end record now
-};
-// ev is a HeapDipEvent. A capture that finds the slot busy is retried (the
-// dip machine asks again); an episode that ends with no capture at all, and
-// an end record that finds its slot busy, are losses counted in *overflow.
-HeapEvPlan heapTrapOnEvent(uint8_t ev, bool haveBuffers, bool snapSlotFree, bool endSlotFree,
-                           uint8_t snapsThisEpisode, uint32_t* overflow);
 
 // --------------------------------------------------------- free history
 struct HeapHist {

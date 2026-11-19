@@ -614,6 +614,20 @@
 // addresses (resolve with addr2line against the release ELF).
 #define AR_HEAPTRAP_RING               8
 #define AR_HEAPTRAP_PCS                5
+// The sampler hands its records to loop() through small rings (logic/
+// heap_trap_q). RC8 had one slot of each, and its soak lost the third of
+// three dips 330 ms apart in one TLS session while loop() was still
+// printing the second's capture (HIL 32 b). Four captures can wait at once,
+// in PSRAM (about 1.6 KB each); end records get twice as many slots, so an
+// episode that lost its capture still gets its end line; a deeper capture
+// never takes the last EDGE_RESERVE free capture slots, which are kept for
+// the next episode's edge. Q_MAX bounds every ring (each slot costs 4 B of
+// internal RAM for its sequence number).
+#define AR_HEAPTRAP_SNAP_SLOTS         4
+#define AR_HEAPTRAP_END_SLOTS          8
+#define AR_HEAPTRAP_SESS_SLOTS         4
+#define AR_HEAPTRAP_EDGE_RESERVE       1
+#define AR_HEAPTRAP_Q_MAX              8
 // The hook runs on the failing task's own stack. With less than BT_MARGIN
 // left below the stack pointer it records the free value and no callers
 // (the unwinder's two frames need about 150 B past the hook's own 112 B);
