@@ -10,9 +10,10 @@
 // gate (about 40 lines over ~2 s). Dips cluster, so the hand-over is a set of
 // small rings instead of single slots:
 //
-//   * HOK_SNAP: AR_HEAPTRAP_SNAP_SLOTS captures (the snapshots, in PSRAM);
-//   * HOK_END:  AR_HEAPTRAP_END_SLOTS episode end records, twice as many, so
-//     an episode that lost its capture still gets its end record;
+//   * HOK_SNAP: AR_HEAPTRAP_SNAP_SLOTS captures (the snapshots, in PSRAM),
+//     of which the edges of AR_HEAPTRAP_EDGE_GUARANTEE episodes in a row
+//     are never crowded out by deeper captures (review round 1, M-1);
+//   * HOK_END:  AR_HEAPTRAP_END_SLOTS episode end records;
 //   * HOK_SESS: AR_HEAPTRAP_SESS_SLOTS low TLS-session records.
 //
 // One producer, the sampler task, writes an entry and then publishes it with
@@ -108,12 +109,16 @@ struct HeapEvPlan {
   uint8_t snapSlot, endSlot;
   uint32_t deeperMissed;   // RECOVER: deeper captures this episode did not get
 };
-// ev is a HeapDipEvent; snapsThisEpisode is HeapDip.snaps. An edge capture
-// (ENTER, or a DEEPER while the episode has none yet) that finds no slot is
-// retried on the next sample, not lost; a deeper capture is optional and
-// never takes the last AR_HEAPTRAP_EDGE_RESERVE free slots, which are kept
-// for the next episode's edge; an episode that ends with no capture at all
-// (when there are buffers to capture into) and an end record that finds its
-// ring full are losses, counted in h->overflow. The caller writes the slots
-// and then calls heapHoPublish() for each.
+// ev is a HeapDipEvent and d the dip machine that produced it (its snaps,
+// and at RECOVER the depth its fall reached). An edge capture (ENTER, or a
+// DEEPER while the episode has none yet) may take any free slot; one that
+// finds none is retried on the next sample, not lost. A deeper capture is
+// optional and takes only a spare slot (heapHoSpare), so the edges of
+// AR_HEAPTRAP_EDGE_GUARANTEE episodes in a row always fit however deep the
+// earlier ones went; the deeper captures an episode earned and did not get
+// are counted in h->deeperSkipped and returned in deeperMissed, apart from
+// the losses. An episode that ends with no capture at all (when there are
+// buffers to capture into) and an end record that finds its ring full are
+// losses, counted in h->overflow. The caller writes the slots and then
+// calls heapHoPublish() for each.
 HeapEvPlan heapTrapOnEvent(HeapHandover* h, uint8_t ev, bool haveBuffers, const HeapDip* d);

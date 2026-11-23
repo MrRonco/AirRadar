@@ -165,8 +165,9 @@ struct HeapMinCap {
 };
 void heapMinCapInit(HeapMinCap* c, uint32_t step);
 // A new "[heap] new min" fired at minNow: ask the sampler for a capture? Not
-// while a dip episode is open (it captures itself), not while every capture
-// slot is busy (`slotFree`: one is free), and only step under the last
+// while a dip episode is open (it captures itself), not while no capture
+// slot is spare (`slotFree`: heapHoSpare() > 0 -- a slot held for a dip's
+// edge does not count), and only step under the last
 // minimum captured.
 // `dipSeen`: heapDipSeenPass()'s answer for this pass.
 bool heapMinCaptureWanted(HeapMinCap* c, uint32_t minNow, bool dipSeen, bool slotFree);

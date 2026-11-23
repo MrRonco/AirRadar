@@ -1529,6 +1529,9 @@ static void handleMetrics() {
   s += F("# TYPE airradar_heaptrap_overflow_total counter\n");
   snprintf(l, sizeof(l), "airradar_heaptrap_overflow_total %lu\n",
            (unsigned long)heapTrapOverflow()); s += l;
+  s += F("# TYPE airradar_heaptrap_deeper_skipped_total counter\n");
+  snprintf(l, sizeof(l), "airradar_heaptrap_deeper_skipped_total %lu\n",
+           (unsigned long)heapTrapDeeperSkipped()); s += l;
   s += F("# TYPE airradar_heap_sampler_min_bytes gauge\n");
   snprintf(l, sizeof(l), "airradar_heap_sampler_min_bytes %lu\n",
            (unsigned long)heapTrapSamplerMin()); s += l;

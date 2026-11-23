@@ -23,8 +23,10 @@ static_assert((AR_HEAPTRAP_SNAP_SLOTS & (AR_HEAPTRAP_SNAP_SLOTS - 1)) == 0 &&
                   (AR_HEAPTRAP_SESS_SLOTS & (AR_HEAPTRAP_SESS_SLOTS - 1)) == 0,
               "a ring's capacity is a power of two, or the slot index jumps at the "
               "counter's wrap and reuses a slot still waiting to be printed");
-static_assert(AR_HEAPTRAP_EDGE_RESERVE < AR_HEAPTRAP_SNAP_SLOTS,
-              "a deeper capture must be able to take some slot");
+static_assert(AR_HEAPTRAP_EDGE_GUARANTEE >= 1 &&
+                  AR_HEAPTRAP_SNAP_SLOTS >= AR_HEAPTRAP_EDGE_GUARANTEE + AR_HEAPTRAP_SNAPS_PER_DIP - 1,
+              "the edges of EDGE_GUARANTEE episodes fit, and a lone dip still gets all its "
+              "captures beside them");
 
 static inline uint32_t loadAcq(const uint32_t* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 static inline void storeRel(uint32_t* p, uint32_t v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
@@ -60,18 +62,40 @@ int heapHoReserve(HeapHandover* h, uint8_t kind, bool mustKeep) {
   return (int)(h->q[kind].head % h->q[kind].cap);   // head: only this side writes it
 }
 
-unsigned heapHoSpare(const HeapHandover* h) {           // RED stub: round 0's reserve
-  const unsigned f = heapHoFree(h, HOK_SNAP);
-  return f > AR_HEAPTRAP_EDGE_RESERVE ? f - AR_HEAPTRAP_EDGE_RESERVE : 0;
+// Edges waiting in the capture ring (marked at publish; only the slots
+// between tail and head are read, and those were marked before the head).
+static unsigned pendingEdges(const HeapHandover* h) {
+  const HeapQ* q = &h->q[HOK_SNAP];
+  const uint32_t head = loadAcq(&q->head);
+  unsigned n = 0;
+  for (uint32_t i = loadAcq(&q->tail); i != head; ++i) n += h->snapFirst[i % q->cap] ? 1u : 0u;
+  return n;
 }
 
-int heapHoReserveMin(HeapHandover* h) { return heapHoReserve(h, HOK_SNAP, true); }   // RED stub
+// The slots that must stay free for the edges of the next episodes: the
+// guarantee covers EDGE_GUARANTEE edges in a row, and every edge already
+// waiting is one of them. Conservative: an edge already printed no longer
+// counts, so its episode's next one is held a slot again.
+unsigned heapHoSpare(const HeapHandover* h) {
+  const unsigned free = heapHoFree(h, HOK_SNAP);
+  const unsigned edges = pendingEdges(h);
+  const unsigned held = edges < AR_HEAPTRAP_EDGE_GUARANTEE ? AR_HEAPTRAP_EDGE_GUARANTEE - edges : 0;
+  return free > held ? free - held : 0;
+}
 
-void heapHoPublish(HeapHandover* h, uint8_t kind, bool) {
+int heapHoReserveMin(HeapHandover* h) {
+  if (!heapTrapSlotOffer(heapHoSpare(h) > 0, true, &h->overflow)) return -1;   // L-2
+  return (int)(h->q[HOK_SNAP].head % h->q[HOK_SNAP].cap);
+}
+
+void heapHoPublish(HeapHandover* h, uint8_t kind, bool firstCapture) {
   if (kind >= HOK_N) return;
   HeapQ* q = &h->q[kind];
-  q->seq[q->head % q->cap] = h->seq++;
-  storeRel(&q->head, q->head + 1);                  // published last
+  const unsigned slot = q->head % q->cap;
+  q->seq[slot] = h->seq++;
+  if (kind == HOK_SNAP) h->snapFirst[slot] = firstCapture ? 1 : 0;
+  storeRel(&q->head, q->head + 1);                  // the record, then its ring's head,
+  storeRel(&h->published, h->seq);                  //  then the count loop() scans under
 }
 
 void heapHoReaderInit(HeapHoReader* r) {
@@ -86,12 +110,19 @@ uint8_t heapHoReadNext(const HeapHandover* h, HeapHoReader* r, unsigned* slot) {
     *slot = r->slot;
     return r->kind;
   }
+  // Only records numbered below `published`, read BEFORE the scan: each of
+  // those had its ring's head stored before `published` was, so all of them
+  // are visible to the scan, and the oldest of them is the oldest pending.
+  // A record published while the rings are being read waits for the next
+  // call (review round 1, L-1: its capture may be in a ring already read).
+  const uint32_t published = loadAcq(&h->published);
   uint8_t best = HOK_NONE;
   uint32_t bestSeq = 0;
   for (uint8_t k = 0; k < HOK_N; ++k) {
     const HeapQ* q = &h->q[k];
     if (!used(q)) continue;
     const uint32_t s = q->seq[q->tail % q->cap];
+    if ((int32_t)(s - published) >= 0) continue;   // wrap-safe: published after the read
     if (best == HOK_NONE || (int32_t)(s - bestSeq) < 0) {   // wrap-safe: oldest first
       best = k;
       bestSeq = s;
@@ -121,26 +152,31 @@ void heapHoReadDone(HeapHandover* h, HeapHoReader* r) {
 // ================================================ episode event -> plan
 
 HeapEvPlan heapTrapOnEvent(HeapHandover* h, uint8_t ev, bool haveBuffers, const HeapDip* d) {
-  const uint8_t snapsThisEpisode = d ? d->snaps : 1;
+  const uint8_t snapsThisEpisode = d ? d->snaps : 0;
   HeapEvPlan p{false, false, 0, 0, 0};
   int slot = -1;
   switch (ev) {
     case HDE_ENTER:
     case HDE_DEEPER:
-      if (!haveBuffers) break;
-      // An edge (the episode has no capture yet) may take the last slot; if
+      if (!haveBuffers || !d) break;
+      // An edge (the episode has no capture yet) may take any free slot; if
       // there is none it is not lost yet -- heapDipStep asks again on the next
-      // sample. A deeper capture is optional, and leaves the reserve for the
-      // next episode's edge: the end record's history covers the bottom.
-      if (snapsThisEpisode > 0 && heapHoFree(h, HOK_SNAP) <= AR_HEAPTRAP_EDGE_RESERVE) break;
+      // sample. A deeper capture is optional and takes only a spare slot, one
+      // beyond those held for the next episodes' edges; one it cannot get is
+      // counted at the episode's end (heapDipDeeperMissed).
+      if (snapsThisEpisode > 0 && heapHoSpare(h) == 0) break;
       slot = heapHoReserve(h, HOK_SNAP, false);
       p.capture = slot >= 0;
       if (p.capture) p.snapSlot = (uint8_t)slot;
       break;
     case HDE_RECOVER:
       // An episode that ended with no capture lost it -- unless there were no
-      // buffers, which the boot line already reported.
-      heapTrapSlotOffer(!haveBuffers || snapsThisEpisode > 0, true, &h->overflow);
+      // buffers, which the boot line already reported (or no machine to ask).
+      heapTrapSlotOffer(!haveBuffers || !d || snapsThisEpisode > 0, true, &h->overflow);
+      if (haveBuffers) {
+        p.deeperMissed = heapDipDeeperMissed(d);       // M-2: apart from the losses
+        h->deeperSkipped += p.deeperMissed;
+      }
       slot = heapHoReserve(h, HOK_END, true);
       p.endRecord = slot >= 0;
       if (p.endRecord) p.endSlot = (uint8_t)slot;

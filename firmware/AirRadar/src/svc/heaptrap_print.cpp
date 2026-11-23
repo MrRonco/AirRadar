@@ -181,7 +181,7 @@ static void watchNewMin() {
   // One capture, so a dip too short for the sampler (or a near-dip above its
   // threshold) still gets a task list; a dip it saw has its own capture.
   if (g_ht.snaps && !htLoadAcq(&g_ht.minCapWanted) &&
-      heapMinCaptureWanted(&s_minCap, mn, seen, heapHoFree(&g_ht.ho, HOK_SNAP) > 0)) {
+      heapMinCaptureWanted(&s_minCap, mn, seen, heapHoSpare(&g_ht.ho) > 0)) {
     g_ht.minSerial++;
     m.captured = true;
     m.serial = g_ht.minSerial;
@@ -200,11 +200,11 @@ static void* s_stBlocks[AR_HEAPTRAP_SELFTEST_MAX_BLOCKS];
 
 static void selfTestWrite(char* line) { Serial.write((const uint8_t*)line, strlen(line)); }
 
-// Internal RAM in CHUNK blocks until free is below TARGET; how many it holds.
-static size_t selfTestFill() {
-  size_t n = 0;
+// Internal RAM in CHUNK blocks, after the `n` already held, until free is
+// below `target`; how many it holds then.
+static size_t selfTestFill(uint32_t target = AR_HEAPTRAP_SELFTEST_TARGET, size_t n = 0) {
   while (n < AR_HEAPTRAP_SELFTEST_MAX_BLOCKS &&
-         heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= AR_HEAPTRAP_SELFTEST_TARGET) {
+         heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= target) {
     void* p = heap_caps_malloc(AR_HEAPTRAP_SELFTEST_CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!p) break;
     s_stBlocks[n++] = p;
@@ -258,48 +258,76 @@ template <typename F> static void selfTestWaitWhile(F still) {
   while (still() && millis() - t0 < AR_HEAPTRAP_SELFTEST_BURST_WAIT_MS) delay(1);
 }
 
-// HIL 32 (c): `dips` episodes back to back, closer together than loop() can
-// print them -- it prints nothing until the burst is over. Each dip is held
-// until the sampler has opened its episode and taken its capture (or, with
-// every capture slot full, for BURST_WAIT_MS), and released until it has
-// closed it, so each is exactly one episode however long a capture takes.
-static void selfTestBurst(char* line, size_t cap, unsigned dips) {
-  const uint32_t ep0 = stEpisodes(), ov0 = heapTrapOverflow();
+// HIL 32 (c): a burst of episodes back to back, closer together than loop()
+// can print them -- it prints nothing until the burst is over. `pattern`
+// has one letter per dip: 's' shallow (the fill stops at most a CHUNK under
+// TARGET, too shallow for a deeper capture), 'D' deep (after the edge
+// capture it fills on to DEEPER_BYTES under it, earning one deeper
+// capture). Each dip is held until the sampler has opened its episode and
+// taken its capture (and a deep one its deeper capture), or for
+// BURST_WAIT_MS when no slot can be had, and released until it has closed
+// it, so each is exactly one episode however long a capture takes.
+static uint32_t stSnapFree() { return __atomic_load_n(&g_ht.dip.snapFree, __ATOMIC_ACQUIRE); }
+static uint32_t stSkipped() { return __atomic_load_n(&g_ht.ho.deeperSkipped, __ATOMIC_ACQUIRE); }
+
+static void selfTestDip(uint32_t episode, bool deep) {
+  size_t n = selfTestFill();
+  selfTestWaitWhile([&] { return stEpisodes() < episode || (stBelow() && stSnaps() == 0); });
+  if (deep && stBelow() && stSnaps() > 0) {
+    const uint32_t edge = stSnapFree();
+    if (edge > AR_HEAPTRAP_DEEPER_BYTES) {
+      n = selfTestFill(edge - AR_HEAPTRAP_DEEPER_BYTES, n);
+      selfTestWaitWhile([] { return stSnaps() < 2; });   // its deeper capture, or a skip
+    }
+  }
+  selfTestFree(n);
+  selfTestWaitWhile([] { return stBelow(); });
+}
+
+static void selfTestBurst(char* line, size_t cap, const char* pattern) {
+  const uint32_t ep0 = stEpisodes(), ov0 = heapTrapOverflow(), sk0 = stSkipped();
   const uint32_t q0 = __atomic_load_n(&g_ht.ho.q[HOK_SNAP].head, __ATOMIC_ACQUIRE);
-  snprintf(line, cap, AR_HEAPTRAP_SELFTEST_TAG ": burst of %u dips: start\n", dips);
+  const unsigned dips = (unsigned)strlen(pattern);
+  snprintf(line, cap, AR_HEAPTRAP_SELFTEST_TAG ": burst %s (%u dips): start\n", pattern, dips);
   selfTestWrite(line);
   Serial.flush();
   const uint32_t t0 = millis();
-  for (unsigned i = 0; i < dips; ++i) {
-    const size_t n = selfTestFill();
-    selfTestWaitWhile([&] { return stEpisodes() == ep0 + i || (stBelow() && stSnaps() == 0); });
-    selfTestFree(n);
-    selfTestWaitWhile([] { return stBelow(); });
-  }
+  for (unsigned i = 0; i < dips; ++i) selfTestDip(ep0 + i + 1, pattern[i] == 'D');
   const uint32_t took = millis() - t0;
   const uint32_t q1 = __atomic_load_n(&g_ht.ho.q[HOK_SNAP].head, __ATOMIC_ACQUIRE);
   snprintf(line, cap,
-           AR_HEAPTRAP_SELFTEST_TAG ": burst of %u dips: done in %lu ms; episodes %lu, "
-           "captures queued %lu, overflow +%lu\n",
-           dips, (unsigned long)took, (unsigned long)(stEpisodes() - ep0),
-           (unsigned long)(q1 - q0), (unsigned long)(heapTrapOverflow() - ov0));
+           AR_HEAPTRAP_SELFTEST_TAG ": burst %s: done in %lu ms; episodes %lu, "
+           "captures queued %lu, overflow +%lu, deeper skipped +%lu\n",
+           pattern, (unsigned long)took, (unsigned long)(stEpisodes() - ep0),
+           (unsigned long)(q1 - q0), (unsigned long)(heapTrapOverflow() - ov0),
+           (unsigned long)(stSkipped() - sk0));
   selfTestWrite(line);
 }
 
-// Everything the trap had to say is out.
+// Everything the trap had to say is out. (s_minPending is loop()'s own;
+// the failure ring's head is written by the alloc-failed hook, from any
+// task, so it is read atomically -- review round 1, L-3.)
 static bool selfTestQuiet() {
-  return heapHoIdle(&g_ht.ho) && g_ht.ring.head == g_ht.ring.tail && !s_minPending;
+  return heapHoIdle(&g_ht.ho) &&
+         __atomic_load_n(&g_ht.ring.head, __ATOMIC_ACQUIRE) == g_ht.ring.tail && !s_minPending;
 }
 
+// The bursts of HIL 32 (c), in order: four shallow dips (the guarantee);
+// a deep one and three shallow (review round 1, M-1: with one slot held for
+// the next edge, the fourth lost its capture); seven shallow, a deep one
+// and one more (the capacity: the eighth's deeper capture is skipped and
+// counted apart, the ninth loses its capture and, the end ring holding
+// eight, its end record).
+static const char* const kBursts[] = {"ssss", "Dsss", "sssssssDs"};
+constexpr uint8_t kBurstN = sizeof kBursts / sizeof kBursts[0];
+
 // (a) once; then, each once the console has caught up and BURST_GAP_MS
-// later, a burst that exactly fills the capture slots and one that is a
-// capture too many; and after each, once it has all printed, the totals.
+// later, every burst; and after each, once it has all printed, the totals.
 static void selfTestLoop(uint32_t nowMs, char* line, size_t cap) {
-  static uint8_t phase = 0;            // 0 (a), 1 burst A, 2 burst B, 3 last totals, 4 done
+  static uint8_t phase = 0;            // 0 (a), 1..kBurstN a burst, kBurstN+1 last totals, +2 done
   static uint32_t quietAt = 0;         // 0: the console has not caught up since the last step
   static uint32_t idleWaitFrom = 0;
-  static const unsigned kDips[] = {AR_HEAPTRAP_SNAP_SLOTS, AR_HEAPTRAP_SNAP_SLOTS + 1};
-  if (phase >= 4) return;
+  if (phase > kBurstN + 1) return;
   if (phase == 0) {
     if (nowMs < AR_HEAPTRAP_SELFTEST_AT_MS) return;
     const bool idle = heapTrapBusyNow() == 0 && tlsHolderTask() == nullptr;
@@ -314,21 +342,22 @@ static void selfTestLoop(uint32_t nowMs, char* line, size_t cap) {
     idleWaitFrom = 0;
     if (phase >= 2) {
       snprintf(line, cap,
-               AR_HEAPTRAP_SELFTEST_TAG ": burst of %u dips printed; dips_total %lu, "
-               "overflow_total %lu (ring %lu, slots %lu, print drops %lu)\n",
-               kDips[phase - 2], (unsigned long)g_ht.dip.episodes,
+               AR_HEAPTRAP_SELFTEST_TAG ": burst %s printed; dips_total %lu, "
+               "overflow_total %lu (ring %lu, slots %lu, print drops %lu), deeper_skipped %lu\n",
+               kBursts[phase - 2], (unsigned long)stEpisodes(),
                (unsigned long)heapTrapOverflow(), (unsigned long)g_ht.ring.overflow,
-               (unsigned long)g_ht.ho.overflow, (unsigned long)heapTrapPrintDropped());
+               (unsigned long)g_ht.ho.overflow, (unsigned long)heapTrapPrintDropped(),
+               (unsigned long)stSkipped());
       selfTestWrite(line);
     }
-    if (phase == 3) phase = 4;
+    if (phase == kBurstN + 1) phase++;
     return;
   }
   if (nowMs - quietAt < AR_HEAPTRAP_SELFTEST_BURST_GAP_MS) return;
   const bool idle = heapTrapBusyNow() == 0 && tlsHolderTask() == nullptr;
   if (!idleWaitFrom) idleWaitFrom = nowMs;
   if (!idle && nowMs - idleWaitFrom < AR_HEAPTRAP_SELFTEST_WAIT_MS) return;
-  selfTestBurst(line, cap, kDips[phase - 1]);
+  selfTestBurst(line, cap, kBursts[phase - 1]);
   phase++;
   quietAt = 0;
 }

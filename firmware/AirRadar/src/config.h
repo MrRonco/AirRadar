@@ -565,15 +565,15 @@
 //
 // The thresholds, re-derived with the trap's own cost (review round 1, M3).
 // RC7's normal lows (the TLS handshake peak over a whole healthy day) were
-// 26-27 K. The trap takes about 5.0 K of internal RAM at boot, before
+// 26-27 K. The trap takes about 5.1 K of internal RAM at boot, before
 // anything else -- measured on the linked ELF: 3,072 B sampler stack, about
-// 350 B TCB, 1,063 B of statics (the failure ring and its lock, the dip
+// 350 B TCB, 1,123 B of statics (the failure ring and its lock, the dip
 // machine, the hand-over rings and their end records, the print gate; RC8's
 // one-slot hand-over was 815) and 631 B of IRAM hook, which on the S3 comes
 // out of the same SRAM -- so the same handshake peaks at about 21.5-22.5 K
 // (an estimate: HIL 32 b measures it at hour 1; RC8 measured 23,684 at hour
-// 1). Its history, event log and table, four snapshots and task scratch
-// (about 12 K) are PSRAM.
+// 1). Its history, event log and table, eight snapshots and task scratch
+// (about 18 K) are PSRAM.
 //   * DIP_BYTES 16 K: 5.5-6.5 K under the new normal low, so normal running
 //     never trips it, and far above the field lows (0.5-0.75 K), so a real
 //     dip is captured on the way down while whatever is taking the RAM is
@@ -619,16 +619,21 @@
 // The sampler hands its records to loop() through small rings (logic/
 // heap_trap_q). RC8 had one slot of each, and its soak lost the third of
 // three dips 330 ms apart in one TLS session while loop() was still
-// printing the second's capture (HIL 32 b). Four captures can wait at once,
-// in PSRAM (about 1.6 KB each); end records get twice as many slots, so an
-// episode that lost its capture still gets its end line; a deeper capture
-// never takes the last EDGE_RESERVE free capture slots, which are kept for
-// the next episode's edge. Q_MAX bounds every ring (each slot costs 4 B of
-// internal RAM for its sequence number).
-#define AR_HEAPTRAP_SNAP_SLOTS         4
+// printing the second's capture (HIL 32 b). Eight captures can wait at
+// once, in PSRAM (about 1.6 KB each), and eight end records. The first
+// capture of each of EDGE_GUARANTEE episodes in a row is never crowded out:
+// a deeper (or new-minimum) capture takes only a slot beyond those held for
+// the edges still to come (review round 1, M-1: with one slot held, a deep
+// first episode used three and left episodes 3 and 4 none). SNAP_SLOTS
+// leaves four slots beyond the guarantee, so a lone deep dip, and the first
+// two of four deep ones in a row, still get all SNAPS_PER_DIP captures; a
+// deeper capture that finds no spare slot is counted apart from the losses
+// (airradar_heaptrap_deeper_skipped_total, and on its end line). Q_MAX bounds
+// every ring (each slot costs 4 B of internal RAM for its sequence number).
+#define AR_HEAPTRAP_SNAP_SLOTS         8
 #define AR_HEAPTRAP_END_SLOTS          8
 #define AR_HEAPTRAP_SESS_SLOTS         4
-#define AR_HEAPTRAP_EDGE_RESERVE       1
+#define AR_HEAPTRAP_EDGE_GUARANTEE     4
 #define AR_HEAPTRAP_Q_MAX              8
 // The hook runs on the failing task's own stack. With less than BT_MARGIN
 // left below the stack pointer it records the free value and no callers
@@ -695,10 +700,11 @@
 #define AR_HEAPTRAP_SELFTEST_MAX_BLOCKS     192
 #define AR_HEAPTRAP_SELFTEST_TAG   "[heap] selftest"
 // HIL 32 (c): BURST_GAP_MS after (a)'s lines have all printed (time to read
-// (a)'s /metrics), a burst of SNAP_SLOTS dips, then the same gap and a burst
-// of SNAP_SLOTS + 1, each printed nothing until it is over. Each dip is held
-// until the sampler has its episode and capture, and released until the
-// episode has ended, waiting at most BURST_WAIT_MS for either.
+// (a)'s /metrics), the bursts in heaptrap_print.cpp's kBursts, each after
+// the previous has printed and the same gap; loop() prints nothing during
+// a burst. Each dip is held until the sampler has its episode and capture,
+// and released until the episode has ended, waiting at most BURST_WAIT_MS
+// for either.
 #define AR_HEAPTRAP_SELFTEST_BURST_GAP_MS  30000
 #define AR_HEAPTRAP_SELFTEST_BURST_WAIT_MS    20
 

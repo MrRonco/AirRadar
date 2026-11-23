@@ -224,20 +224,21 @@ static void sampleContext(uint32_t freeNow, uint32_t nowMs) {
 }
 
 // The plan says which ring slots to write (logic/heap_trap_q: an edge may
-// wait for a slot, a deeper capture leaves one for the next edge, a lost
-// capture or end record is counted); each is published after it is written.
+// wait for a slot, a deeper capture takes only a slot beyond those held for
+// the next edges, a lost capture or end record is counted, a skipped deeper
+// one is counted apart); each is published after it is written.
 static void onEvent(HeapDipEvent ev, uint32_t freeNow, uint32_t nowMs) {
-  const HeapEvPlan p = heapTrapOnEvent(&g_ht.ho, ev, g_ht.snaps != nullptr, g_ht.dip.snaps);
+  const HeapEvPlan p = heapTrapOnEvent(&g_ht.ho, ev, g_ht.snaps != nullptr, &g_ht.dip);
   if (p.capture) {
     const uint8_t index = (uint8_t)(g_ht.dip.snaps + 1);
     capture(&g_ht.snaps[p.snapSlot], HSK_DIP, g_ht.dip.episodes, index, freeNow, nowMs,
             index == 1);
     heapDipSnapTaken(&g_ht.dip, freeNow);
-    heapHoPublish(&g_ht.ho, HOK_SNAP);            // published last
+    heapHoPublish(&g_ht.ho, HOK_SNAP, index == 1);   // published last
   }
   if (p.endRecord) {
     g_ht.end[p.endSlot] = HeapEndRec{g_ht.dip.episodes, g_ht.dip.lastDurMs,
-                                     g_ht.dip.lastSamples, g_ht.dip.lastLow};
+                                     g_ht.dip.lastSamples, g_ht.dip.lastLow, p.deeperMissed};
     if (g_ht.ctx)                                 // the bottom and the rise
       heapHistView(&g_ht.ctx->hist, &g_ht.ctx->endHist[p.endSlot]);
     heapHoPublish(&g_ht.ho, HOK_END);
@@ -245,14 +246,15 @@ static void onEvent(HeapDipEvent ev, uint32_t freeNow, uint32_t nowMs) {
 }
 
 // loop() asked for one capture after a new allocator minimum (review M1).
-// It asks only with buffers and a free slot; a dip that took that slot
+// It asks only with buffers and a spare slot -- never one held for a dip's
+// edge (heap_trap_q review round 1, L-2); a dip that took the spare
 // meanwhile makes this a counted loss.
 static void onMinCapture(uint32_t freeNow, uint32_t nowMs) {
   if (g_ht.snaps) {
-    const int slot = heapHoReserve(&g_ht.ho, HOK_SNAP, true);
+    const int slot = heapHoReserveMin(&g_ht.ho);
     if (slot >= 0) {
       capture(&g_ht.snaps[slot], HSK_MIN, g_ht.minSerial, 1, freeNow, nowMs, true);
-      heapHoPublish(&g_ht.ho, HOK_SNAP);
+      heapHoPublish(&g_ht.ho, HOK_SNAP, false);
     }
   }
   htStoreRel(&g_ht.minCapWanted, false);
@@ -324,6 +326,7 @@ uint32_t heapTrapAllocFailedLastSize() { return g_ht.ring.lastSize; }
 uint32_t heapTrapOverflow() {
   return g_ht.ring.overflow + g_ht.ho.overflow + heapTrapPrintDropped();
 }
+uint32_t heapTrapDeeperSkipped() { return g_ht.ho.deeperSkipped; }
 uint32_t heapTrapSamplerMin() {
   return g_ht.dip.lowestEver == UINT32_MAX ? 0 : g_ht.dip.lowestEver;
 }

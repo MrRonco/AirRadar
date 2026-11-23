@@ -36,6 +36,7 @@ uint32_t heapTrapDipLow();               // airradar_heap_dip_low_bytes
 uint32_t heapTrapAllocFailed();          // airradar_alloc_failed_total
 uint32_t heapTrapAllocFailedLastSize();  // airradar_alloc_failed_last_size
 uint32_t heapTrapOverflow();             // airradar_heaptrap_overflow_total
+uint32_t heapTrapDeeperSkipped();        // airradar_heaptrap_deeper_skipped_total
 // Review round 1, H2.5 and H2.6.
 uint32_t heapTrapSamplerMin();           // airradar_heap_sampler_min_bytes
 uint32_t heapTrapUnseenLows();           // airradar_heap_unseen_lows_total
