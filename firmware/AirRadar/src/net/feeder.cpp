@@ -24,6 +24,7 @@
 #include <math.h>
 #include <string.h>
 #include "feeder.h"
+#include "net_tasks.h"
 #include "../logic/geo.h"
 #include "../logic/feed_sanitize.h"
 #include "../logic/feed_accept.h"
@@ -598,17 +599,19 @@ static void fetchAircraft(const FeederJob& job) {
   postPendingFail();
 }
 
-static void fetchTask(void* param) {
+// Rule 45: this task's stack is in PSRAM, so nothing it reaches may touch
+// flash. It parks rather than deleting itself; loop() reaps it.
+extern "C" void feederTaskEntry(void* param) {
   const FeederJob* job = (const FeederJob*)param;
-  // Sampled inside the task so our own 12 KB stack is present in both readings
+  // Sampled inside the task so our own stack is present in both readings
   // and cancels out; what's left is what the fetch itself failed to give back.
   uint32_t h0 = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   fetchAircraft(*job);
   g_heapDeltaFeeder += (int32_t)h0 -
                        (int32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   g_feederRuns++;
-  g_fetchInProgress = false;                // clear in-progress flag, then die
-  vTaskDelete(NULL);
+  g_fetchInProgress = false;                // clear in-progress flag, then park
+  netTaskPark(NK_FEEDER);
 }
 
 // ============================================================
@@ -620,6 +623,9 @@ void feederLoop(uint32_t nowMs) {
   if (g_fetchInProgress || !g_wifiUp) return;
   uint32_t cadence = g_feedIsLocal ? AR_POLL_LOCAL_MS : AR_POLL_CLOUD_MS;
   if (!s_kick && (nowMs - s_lastFetchStart) < cadence) return;
+  // Rule 45: the last feeder task may be parked and not yet reaped. Never
+  // deferred by the cap; the cadence is kept, so this poll runs next pass.
+  if (!netSpawnAllowed(NK_FEEDER, nowMs)) return;
   s_kick = false;
   s_lastFetchStart = nowMs;
 
@@ -634,8 +640,8 @@ void feederLoop(uint32_t nowMs) {
 
   // NET per-poll accounting, loop context. g_heapDeltaFeeder is sampled INSIDE
   // the task and therefore cannot see anything lost during task teardown --
-  // the TCB and the 12 KB stack are reclaimed via the idle task's deferred
-  // free list, after that measurement has already been taken. Sampling here,
+  // the TCB (and an internal stack, if the PSRAM one failed) are freed by
+  // netReapLoop(), after that measurement has already been taken. Sampling here,
   // immediately before each spawn, brackets a COMPLETE poll cycle including
   // teardown, so the difference between consecutive spawns is the true net
   // loss per poll. If this figure is materially larger than g_heapDeltaFeeder
@@ -650,9 +656,7 @@ void feederLoop(uint32_t nowMs) {
   }
 
   g_fetchInProgress = true;
-  BaseType_t ok = xTaskCreatePinnedToCore(fetchTask, "feeder", AR_NET_TASK_STACK,
-                                          &s_job, 1, NULL, 0);
-  if (ok != pdPASS) {
+  if (!netSpawn(NK_FEEDER, &s_job, nowMs)) {
     g_fetchInProgress = false;
     Serial.println("[feeder] task spawn failed");
   }

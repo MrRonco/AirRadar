@@ -13,7 +13,10 @@ void enrichLoop(uint32_t nowMs);
 // Request an adsbdb route lookup for the given hex/callsign (deduped: no-op
 // while a lookup is in flight). Result appears in g_routeRes* with
 // g_routeResReady=true; loop applies it via enrichApplyRoute().
-void enrichRequestRoute(const char* hex, const char* flight);
+// RREQ_DEFERRED: the two-task cap (rule 45) held the spawn. Nothing was
+// asked and nothing is marked tried; ask again in AR_NET_DEFER_RETRY_MS.
+enum RouteReq : uint8_t { RREQ_DONE, RREQ_DEFERRED };
+RouteReq enrichRequestRoute(const char* hex, const char* flight);
 
 // Background walk: one adsbdb lookup per AR_POLL_ROUTE_MS for a visible
 // aircraft that has not been tried yet, nearest first. Without it only the

@@ -24,6 +24,7 @@
 #include "src/net/logos.h"
 #include "src/net/dns_lock.h"
 #include "src/net/wifi_link.h"
+#include "src/net/net_tasks.h"
 #include "src/hal/hal_display.h"
 #include "src/ui/theme.h"
 #include "src/ui/ui.h"
@@ -153,6 +154,9 @@ void loop() {
   // one clears the DNS cache. None counted by then means a stale build.
   dnsRedirectWatch(g_wx.valid);
 
+  // Rule 45: delete the network tasks that have parked, before anything below
+  // asks whether it may spawn one. Loop context, as the reaper must be.
+  netReapLoop(now);
   STAGE(ST_WEB,    webLoop());
   STAGE(ST_FEEDER, feederLoop(now));
   STAGE(ST_ENRICH, enrichLoop(now));

@@ -22,6 +22,7 @@
 #include <string.h>
 #include "logos.h"
 #include "net_busy.h"
+#include "net_tasks.h"
 #include "../core/tracks.h"
 #include "../logic/png_check.h"
 #include "../logic/logo_policy.h"
@@ -136,7 +137,9 @@ static int fetchPngCode(const char* key, size_t* outLen, int* outClen) {
   return 200;
 }
 
-static void logoTask(void*) {
+// Rule 45: the stack is in PSRAM, so nothing here may touch flash (v7.3.0
+// keeps logos in RAM only). Both exits park; loop() reaps the task.
+extern "C" void logoTaskEntry(void*) {
   // TLS gate: never contend with the aircraft feed / map / route fetches —
   // that contention starved mbedTLS and stalled the whole data pipeline.
   if (!tlsTryAcquire()) {
@@ -145,8 +148,7 @@ static void logoTask(void*) {
     s_retryAfterMs = millis() + 3000;
     s_resReady = true;
     s_fetching = false;
-    vTaskDelete(NULL);
-    return;
+    netTaskPark(NK_LOGO);
   }
   LogoState result = LOGO_MISS;
   int code = -1, clen = -1;
@@ -204,7 +206,7 @@ static void logoTask(void*) {
   s_resState = result;
   s_resReady = true;                        // consumed by logosLoop
   s_fetching = false;
-  vTaskDelete(NULL);
+  netTaskPark(NK_LOGO);
 }
 
 // ---------- public API (loop context) ----------
@@ -234,7 +236,7 @@ LogoState logosGet(const char* icao3, const lv_img_dsc_t** out) {
 // through s_resReady, which this same loop pass cannot consume until later.
 class LogoTilePort : public LogoLaunchPort {
  public:
-  // Check the gate HERE, not in the task: logoTask used to spawn a 12 KB
+  // Check the gate HERE, not in the task: the logo task used to spawn a 12 KB
   // internal stack, find the gate shut and die, several times a minute,
   // burning the very heap the gate protects (rule 11).
   bool gateOpen() override { return ::tlsGateOpen(); }
@@ -247,8 +249,7 @@ class LogoTilePort : public LogoLaunchPort {
     strlcpy(s_jobKey, s_reqKey, sizeof(s_jobKey));
     s_jobSlot  = slot;
     s_fetching = true;
-    if (xTaskCreatePinnedToCore(logoTask, "logo", AR_NET_TASK_STACK, NULL, 1, NULL, 0) == pdPASS)
-      return true;
+    if (netSpawn(NK_LOGO, NULL, millis())) return true;
     s_fetching = false;
     s_jobSlot  = -1;
     return false;
@@ -300,7 +301,10 @@ void logosLoop(uint32_t nowMs) {
   // the slot. Every refusal leaves every slot as it was (SEC-M1: the gate
   // used to be asked after the LRU victim had been overwritten) and sets a
   // cooldown (SEC-L1). An UNKNOWN retry reuses its own slot.
-  if (s_reqKey[0] && !s_fetching && g_wifiUp) {
+  // Rule 45: the two-task cap is asked first. Deferred, the whole block is
+  // skipped: s_reqKey stays queued, no slot or cooldown changes, and the
+  // next pass asks again.
+  if (s_reqKey[0] && !s_fetching && g_wifiUp && netSpawnAllowed(NK_LOGO, nowMs)) {
     slotFind("");                                // the table is initialised
     LogoTilePort port;
     int slot = -1;

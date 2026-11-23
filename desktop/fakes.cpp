@@ -89,7 +89,7 @@ void feederKick() {}
 void feederUpdateSrcName() {}
 
 void enrichLoop(uint32_t) {}
-void enrichRequestRoute(const char*, const char*) {}
+RouteReq enrichRequestRoute(const char*, const char*) { return RREQ_DONE; }
 void enrichRouteWalk(uint32_t) {}
 void enrichRouteCacheBegin() {}
 bool enrichApplyRoute() { return false; }

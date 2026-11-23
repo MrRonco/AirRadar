@@ -59,6 +59,11 @@ class MapPort {
   virtual bool taskFailed() = 0;
   virtual void taskClear() = 0;              // clears stitched and failed
   virtual bool spawnFetch(const MapJob& job) = 0;   // false: spawn failed
+  // Rule 45, logic/net_cap: may a network task start now (at most the feeder
+  // plus one other)? false is a deferral, not a failure: no backoff, no retry
+  // timer, the want stays and the next pass asks again. Asked only when a
+  // spawn is genuinely next, so every false is a real deferred spawn.
+  virtual bool spawnAllowed() = 0;
   virtual bool tlsGateOpen() = 0;
   virtual bool cacheHas(int km) = 0;         // verified files only
   virtual MapLoad cacheLoadFront(int km) = 0;   // cached range -> FRONT buffer

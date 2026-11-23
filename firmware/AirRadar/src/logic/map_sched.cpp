@@ -97,6 +97,18 @@ static void noteCached(MapSched& s, int km) {
   if (i >= 0) s.knownCached |= (uint8_t)(1u << i);
 }
 
+// Is any range other than the shown one not yet known to be on flash? Only
+// then can the prefetch spawn, so only then is the two-task cap asked.
+static bool prefetchPending(const MapSched& s, const MapEnv& env) {
+  static const int steps[] = AR_RANGE_STEPS;
+  for (int km : steps) {
+    if (km == env.rangeKm) continue;
+    const int i = stepIndex(km);
+    if (i < 0 || !(s.knownCached & (1u << i))) return true;
+  }
+  return false;
+}
+
 static bool queueWrite(MapSched& s, MapPort& port, int km, MapBuf src) {
   if (!port.cacheQueueWrite(km, src)) return false;
   s.writeBusy = true;
@@ -212,11 +224,16 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
   // 2b) Prefetch the other ranges for the cache. C1: v7.2.6 had no notion of
   //     the previous prefetch having failed, so with the CDN down it spawned
   //     the next one on the very next loop pass (40 TLS tasks a minute).
+  //     Rule 45: the two-task cap is asked only while some range is not yet
+  //     known to be cached (a spawn may be next), and before the TLS gate. A
+  //     deferral changes nothing here: no backoff, no flash read, and the
+  //     next pass asks again.
   if (!s.refreshWanted && !s.retryArmed && !s.prefetchOff &&
       backoffReady(s.autoBackoff, nowMs) &&
       !port.taskInFlight() && !port.taskStitched() && !s.writeBusy &&
       env.fsOk && env.mapEn && env.wifiUp && s.haveImage &&
-      s.appliedRange == env.rangeKm && port.tlsGateOpen()) {
+      s.appliedRange == env.rangeKm && prefetchPending(s, env) &&
+      port.spawnAllowed() && port.tlsGateOpen()) {
     static const int steps[] = AR_RANGE_STEPS;
     for (int km : steps) {
       if (km == env.rangeKm) continue;
@@ -260,6 +277,10 @@ void mapSchedStep(MapSched& s, const MapEnv& env, uint32_t nowMs, MapPort& port)
   //    write reads BACK over many passes, and the task resamples into BACK.
   if (s.refreshWanted && !port.taskInFlight() && !port.taskStitched() && !s.writeBusy &&
       env.mapEn && env.wifiUp) {
+    // Rule 45: the two-task cap. Deferred is not failed: the want stays, and
+    //  the next pass re-checks the cache from RAM (the miss is known, so no
+    //  flash) and asks again.
+    if (!port.spawnAllowed()) return;
     // Gate in loop context (rule 11): clearing the want flag and arming a
     // quiet retry is what stops the heap being re-tested every pass.
     if (!port.tlsGateOpen()) {

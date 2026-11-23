@@ -27,6 +27,7 @@
 #include <string.h>
 #include "maptiles.h"
 #include "net_busy.h"
+#include "net_tasks.h"
 // Pixel arithmetic only -- no LVGL, no globals -- so it is safe on core 0.
 #include "../ui/bezel.h"
 #include "fscache.h"
@@ -633,11 +634,14 @@ static bool mapFetchBody() {
 // Core-0 task: mosaic -> back buffer -> ready flag. Flag order matters:
 // stitchedReady is set only after s_back is fully written; the in-flight
 // flag is cleared last so mapLoop never swaps under a live task.
-static void mapFetchTask(void*) {
+// Rule 45: the stack is in PSRAM. Every FFat call in this file is a TilePort
+// method or mapBegin(), loop context; the fetch path never reaches one, and
+// tests/release/test_net_task_flash.sh checks that in the release ELF.
+extern "C" void mapFetchTaskEntry(void*) {
   if (mapFetchBody()) s_stitchedReady = true;
   else s_fetchFailed = true;
   s_fetchInFlight = false;
-  vTaskDelete(NULL);
+  netTaskPark(NK_MAP);
 }
 
 // ============================================================
@@ -705,8 +709,7 @@ class TilePort : public MapPort {
   bool spawnFetch(const MapJob& job) override {
     s_job = job;                               // snapshot BEFORE the task exists
     s_fetchInFlight = true;
-    if (xTaskCreatePinnedToCore(mapFetchTask, "mapfetch", AR_NET_TASK_STACK,
-                                NULL, 1, NULL, 0) != pdPASS) {
+    if (!netSpawn(NK_MAP, NULL, millis())) {
       s_fetchInFlight = false;
       Serial.println("[map] task spawn failed");
       return false;
@@ -714,6 +717,7 @@ class TilePort : public MapPort {
     if (job.cacheOnly) Serial.printf("[map] prefetching r%d for cache\n", job.rangeKm);
     return true;
   }
+  bool spawnAllowed() override { return netSpawnAllowed(NK_MAP, millis()); }
   bool tlsGateOpen() override { return ::tlsGateOpen(); }
   bool cacheHas(int km) override { return ::cacheHas(km); }
   MapLoad cacheLoadFront(int km) override { return cacheLoad(km, s_front); }

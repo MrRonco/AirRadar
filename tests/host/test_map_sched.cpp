@@ -69,6 +69,10 @@ struct FakePort : MapPort {
     return true;
   }
   bool tlsGateOpen() override { return gateOpen && !inFlight; }
+  // Rule 45: the two-task cap, scripted. capAsks counts every question.
+  bool capOpen = true;
+  int  capAsks = 0;
+  bool spawnAllowed() override { capAsks++; return capOpen; }
   bool cacheHas(int km) override { cacheHasCalls++; return files.count(km) != 0; }
   MapLoad cacheLoadFront(int km) override {
     loadCalls++;
@@ -829,4 +833,84 @@ TEST(map_configured_boot_never_reopens) {
   run(s, p, e, 3600000u, 50);
   CHECK_EQ(p.opens, 0);
   CHECK_EQ((int)p.files.size(), 4);
+}
+
+// ---- Rule 45: the two-task cap (logic/net_cap) ----
+// A deferral is not a failure: the map neither backs off nor arms a retry,
+// keeps its want, reads nothing more from flash while it waits, and spawns
+// on the first pass the cap allows.
+
+TEST(map_cap_defers_the_display_fetch_without_failing_it) {
+  MapSched s;
+  FakePort p;
+  p.cdnUp = true;
+  p.capOpen = false;
+  const MapEnv e = env(100);
+  mapSchedInit(s);
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 30000);
+  CHECK_EQ(p.spawns, 0);
+  CHECK(p.capAsks > 1000);                  // it kept asking, every pass
+  CHECK_EQ((int)s.autoBackoff.fails, 0);
+  CHECK(!s.retryArmed);
+  CHECK(s.refreshWanted);
+  CHECK(p.loadCalls <= 1);                  // the miss is known: no flash per pass
+  p.capOpen = true;
+  run(s, p, e, p.now + 20);
+  CHECK_EQ(p.spawns, 1);
+  CHECK(!p.jobs.back().cacheOnly);
+  CHECK_EQ(p.jobs.back().rangeKm, 100);
+}
+
+TEST(map_cap_defers_a_prefetch_without_backoff_or_flash) {
+  MapSched s;
+  FakePort p;
+  p.cdnUp = true;
+  p.capOpen = false;
+  const MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  run(s, p, e, 60000);
+  CHECK_EQ(p.spawns, 0);
+  CHECK(p.capAsks > 1000);
+  CHECK_EQ(p.cacheHasCalls, 0);             // no FFat.open per pass while deferred
+  CHECK_EQ((int)s.autoBackoff.fails, 0);
+  p.capOpen = true;
+  run(s, p, e, p.now + 20);
+  CHECK_EQ(p.spawns, 1);
+  CHECK(p.jobs.back().cacheOnly);
+}
+
+// Asked only when a spawn is genuinely next: with every range known to be
+// cached, an idle scheduler never asks, so airradar_net_spawn_deferred_total
+// counts real deferred spawns and the map holds no phantom place in the queue.
+TEST(map_cap_not_asked_with_nothing_to_fetch) {
+  MapSched s;
+  FakePort p;
+  const MapEnv e = env(100);
+  bootWithCurrentCached(s, p, e);
+  static const int steps[] = AR_RANGE_STEPS;
+  for (int km : steps) p.files.insert(km);
+  run(s, p, e, 5000);                       // the prefetch learns they are all there
+  const int asks = p.capAsks;
+  run(s, p, e, p.now + 10u * 60u * 1000u);
+  CHECK_EQ(p.capAsks, asks);
+  CHECK_EQ(p.spawns, 0);
+}
+
+// The cap is asked before the TLS gate (the cheaper question first), and a
+// shut gate still behaves as before once the cap allows.
+TEST(map_cap_asked_before_the_tls_gate) {
+  MapSched s;
+  FakePort p;
+  p.gateOpen = false;
+  p.capOpen = false;
+  const MapEnv e = env(100);
+  mapSchedInit(s);
+  mapSchedRequestRefresh(s);
+  run(s, p, e, 1000);
+  CHECK(!s.retryArmed);                     // deferred: the gate was never asked
+  p.capOpen = true;
+  run(s, p, e, p.now + 20);
+  CHECK(s.retryArmed);                      // gate shut: the old quiet retry
+  CHECK_EQ(p.spawns, 0);
 }
