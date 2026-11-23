@@ -823,16 +823,30 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      is resolved: a table's targets become stream roots until nothing new
      appears, and a `jx` it cannot resolve fails the check (review round 1,
      H1; on RC9 all 16 are newlib and unwind tables). ROM functions are
-     sizeless symbols and are judged by name (M1). Raw `fopen`, `open` and
-     `esp_vfs_open`-style calls are forbidden by exact name, because the VFS
-     table behind them is filled at run time (M2). The one allowed name is
-     the ROM's `Cache_Suspend_DCache_Autoload`, which every TLS closure
-     reaches through the AES DMA's cache write-back: it pauses only the
-     preload, and the cache stays on. `test_net_task_flash.sh` shows the
-     check failing on twelve planted faults and a skewed name list.
+     sizeless symbols and are judged by name (M1), by every name nm gives
+     their address, and also by a pattern (`spi|flash|cache|mmu|efuse|opi`):
+     a ROM name that matches must be reviewed by name, because no prefix
+     list caught `rom_Cache_Suspend_DCache` (round 2, R2-2). A ROM address
+     stored in a callback table counts as an edge. Raw path-based file calls
+     (`fopen`, `open`, `access`, `utime`, `stat`, `opendir`, ...) and the
+     whole `esp_vfs_` family are forbidden, because the VFS table behind
+     them is filled at run time (M2, R2-1). The allowed names, each with a
+     reason the run prints: `esp_vfs_select` and `esp_vfs_safe_fd_isset`
+     (sockets); the fd-based `esp_vfs_write`/`read`/`close`/`lseek`/
+     `fstat`/`fcntl_r`, which are newlib's `_write_r` and friends under
+     their IDF names and which stdio and lwIP reach (a FATFS fd needs a path
+     call first, which is forbidden); and the ROM's
+     `Cache_Suspend_DCache_Autoload` and its line-level neighbours, which
+     the AES DMA's cache write-back reaches and which leave the cache on.
+     `test_net_task_flash.sh` shows the check failing on eighteen planted
+     faults and a skewed name list.
    - **What the check cannot see.** A virtual call on an object built
-     outside the closure (`Serial`, the `WiFi` singleton), a function
-     pointer two data levels down, or a computed address. A task that must
+     outside the closure (`Serial`, the `WiFi` singleton), any callback
+     registered by loop() and called from a task (a log sink, a hook), a
+     function pointer two data levels down, or a computed address. Each
+     entry's run prints how many `callx` sites in its closure call a
+     register no `l32r` loaded with a function, so a change in that number
+     shows in review (round 2, R2-4). A task that must
      write flash keeps an internal stack and is never created through
      `netSpawn()`.
    - **A task never deletes itself.** `vTaskDeleteWithCaps(NULL)` would
@@ -855,7 +869,12 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      kinds run beside it and it blocks only its own kind, as before the
      cap. At most one stuck task is relieved at a time. The worst case is
      the feeder, one live optional task and one stuck one: one extra
-     12,800 B PSRAM stack block and one 368 B TCB. Every fetch but the local
+     12,800 B PSRAM stack block and one 368 B TCB. Relief frees a cap slot,
+     never the TLS slot: a stuck TLS task still holds the single session,
+     so only the plain-HTTP ISS task gets anywhere beside it, and taking
+     the slot from a task that may still be inside its session would be
+     concurrent TLS. With two stuck kinds the lowest is relieved, so relief
+     can move to a lower kind that sticks later (round 2, R2-3). Every fetch but the local
      feeder's is bounded so that this stays rare: a 10 s TLS handshake
      (`AR_TLS_HANDSHAKE_S`, not the core's 120 s) and a header deadline
      (`DeadlineClient<>`, `AR_FETCH_HEAD_MS`).
@@ -871,7 +890,11 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      counts once in `airradar_net_spawn_deferred_total`.
      `netSpawnAllowed()` reads `millis()` itself: when callers passed their
      own times, a want stamped after the asker read as 49 days old and lost
-     its place (code review round 1, M1). A kind that stops asking holds a
+     its place (code review round 1, M1). `netReapLoop()` does too: given
+     loop()'s `now`, a route spawned by a tap handler later in the same pass
+     read as 49 days old, was reported stuck and relieved at once, and a
+     third task could start beside it (round 2, N1). Every age in
+     `logic/net_*` is a signed difference, and a negative one is not old. A kind that stops asking holds a
      free slot for up to `AR_NET_WANT_TTL_MS`, 3 s, then gives up its place.
    - **Policy.** `tools/policy-check.sh` `net-task-owner` forbids
      `xTaskCreate*` and `vTaskDelete*` under `net/` outside `net_tasks.cpp`.
