@@ -734,7 +734,22 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      rested; each line written is charged its 8-byte
      ring header and alignment as well as its bytes; a line refused
      for 2 s is dropped and counted. A snapshot goes out a line or two a
-     pass and its slot is handed back after its last line. **Never
+     pass and its slot is handed back after its last line. **The hand-over
+     is rings, not single slots** (`logic/heap_trap_q`): RC8's soak lost the
+     third of three dips 330 ms apart in one TLS session because the one
+     snapshot slot still held the second's capture while loop() printed it
+     (HIL 32 b, `heaptrap_overflow_total` 2). Four captures (PSRAM), eight
+     end records and four TLS-session records can now wait at once. Every
+     record is numbered from one counter as it is published, and loop()
+     prints the oldest first and one whole record at a time, so captures
+     come out in the order taken and an end record never before its own
+     captures. A deeper capture never takes the last free capture slot --
+     that is kept for the next episode's edge, and the end record's history
+     covers the bottom anyway -- and a record that must be kept (an edge, an
+     end, a min capture, a session) and finds its ring full is counted in
+     `heaptrap_overflow_total`, never dropped silently. Four waiting
+     captures are about 170 lines: about 4.5 s at 40 a second, still two a
+     pass, so the gate's no-stall property is unchanged. **Never
      `Serial.printf()` near the floor: it mallocs for any line over 64
      bytes.** Residual: `availableForWrite()` takes the CDC TX lock (100 ms
      timeout), so it can wait behind *another* task's blocked print.
@@ -747,8 +762,8 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      rather than a value from another moment. The `dip over` record carries the
      history too, so the bottom and the rise are on the console.
    The thresholds are derived in `config.h` from the trap's own measured
-   cost (about 4.8 KB internal: it moves RC7's normal 26-27 KB lows to
-   about 22 KB).
+   cost (about 5.0 KB internal, 4.8 KB before the hand-over rings: it moves
+   RC7's normal 26-27 KB lows to about 22 KB).
    Rejected: `heap_caps_monitor_local_minimum_free_size_start()` (it
    repurposes the very minimum `airradar_heap_min` reads) and `lwip_fcntl`
    for socket counts (it takes the core lock). The socket count reads
