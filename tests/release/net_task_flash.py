@@ -26,12 +26,30 @@ demangled one per line, and the ELF.
    No reached function may be named like a flash, filesystem or NVS
    operation (FORBIDDEN). The first path to each one found is printed.
 
+   A ROM function (an absolute, sizeless symbol from esp32s3.rom.ld, such as
+   Cache_Disable_ICache or esp_rom_spiflash_write) has no code in the image,
+   so it is judged by its name alone (review round 1, M1). Raw POSIX and VFS
+   file entry points (fopen, open, esp_vfs_open, ...) are forbidden by exact
+   name: they end in a table filled at run time, so the walk can never reach
+   FATFS behind them (M2).
+4. Every indirect jump (jx) in the closure is resolved, or the check fails
+   (review round 1, H1): the stream walks only what direct branches reach,
+   and a switch's case bodies are reached through a jump table. A jx whose
+   register was loaded by l32r with a code address is a long tail call (that
+   l32r is already an edge). One whose register was loaded by l32i is a
+   jump-table dispatch: the tables are the words, at each data literal the
+   function loads, that point back into the function; they become roots of
+   the stream, which is rebuilt until nothing new is reached. Anything else
+   fails, unless JX_ALLOW names the function with a reviewed reason.
+
 Not walked, on purpose: the abort and panic paths (TERMINAL), which end the
 program on any stack. Not seen: a virtual call on an object constructed
 outside the closure (Serial, the WiFi singleton: their vtables are loaded by
 global constructors), a function pointer reached through two levels of data,
-or an address computed at run time. docs/TESTING.md lists the manual proof
-for those.
+an indirect CALL (callx) whose target is neither loaded in the closure nor in
+a loaded vtable or table, or a task created by another API with a PSRAM
+buffer (xTaskCreateStatic*: today only the scheduler, the timer task and mDNS
+call it, all with internal stacks). docs/TESTING.md lists the manual proof.
 """
 import bisect
 import os
@@ -40,6 +58,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dns_clear_locked import Elf, functions  # noqa: E402
+from xtensa_stream import Stream  # noqa: E402
 
 ENTRIES = ("feederTaskEntry", "routeTaskEntry", "wxTaskEntry", "issTaskEntry",
            "logoTaskEntry", "mapFetchTaskEntry")
@@ -55,8 +74,29 @@ FORBIDDEN = (
     "esp_littlefs", "Cache_Suspend", "Cache_Disable", "cache_hal_suspend", "cache_hal_disable",
     "spi_flash_disable_interrupts_caches", "esp_mmu_map", "mmu_hal_",
 )
-# Exact names under a forbidden prefix that are not flash operations.
-NOT_FORBIDDEN = set()
+# Exact names: file entry points that end in the VFS table (review round 1,
+# M2). Not the prefix esp_vfs_, which would also match esp_vfs_select, which
+# sockets use legitimately.
+FORBIDDEN_EXACT = {
+    "esp_vfs_open", "esp_vfs_write", "esp_vfs_read", "esp_vfs_close", "esp_vfs_stat",
+    "esp_vfs_unlink", "esp_vfs_rename", "esp_vfs_mkdir", "esp_vfs_opendir", "esp_vfs_link",
+    "_open_r", "open", "fopen", "_fopen_r", "freopen", "opendir", "unlink", "_unlink_r",
+    "rename", "_rename_r", "mkdir", "rmdir", "stat", "_stat_r", "truncate", "remove",
+}
+# Exact names under a forbidden prefix that are not flash operations, each
+# with its reason. Printed when a closure reaches one.
+NOT_FORBIDDEN = {
+    # ROM (esp32s3/rom/cache.h): suspends only the D-cache's automatic
+    # PRELOAD around a write-back; the CPU keeps reading external memory
+    # through the cache, unlike Cache_Suspend_DCache. Reached from
+    # Cache_WriteBack_Addr <- esp_cache_msync, which the AES DMA uses to sync
+    # a PSRAM buffer, so every TLS closure reaches it.
+    "Cache_Suspend_DCache_Autoload": "suspends the D-cache preload only; the cache stays on",
+    "Cache_Suspend_ICache_Autoload": "suspends the I-cache preload only; the cache stays on",
+}
+# Functions whose indirect jump (jx) the check cannot resolve, each with the
+# reviewed reason it cannot reach flash. Printed on every run that uses one.
+JX_ALLOW = {}
 TERMINAL = ("abort", "__assert_func", "esp_system_abort", "panic_abort", "esp_panic_handler",
             "_esp_error_check_failed", "__cxa_throw", "__cxa_rethrow", "std::terminate()",
             "__cxa_pure_virtual", "__stack_chk_fail")
@@ -87,12 +127,21 @@ def parse_dis(lines):
 
 
 def parse_nm(nm_lines, dem_lines):
-    """(functions {start: (size, name)}, objects [(start, size, name)] sorted)."""
-    funcs, objs = {}, []
+    """(functions {start: (size, name)}, objects [(start, size, name)] sorted,
+    sizeless {address: name}: ROM functions and other symbols nm gives no size)."""
+    if len(nm_lines) != len(dem_lines):
+        # Review round 1, L2: zip() would pair every later name with the wrong
+        # address and the check would judge names it never read.
+        raise ValueError(f"nm gave {len(nm_lines)} lines but the demangler {len(dem_lines)}")
+    funcs, objs, sizeless = {}, [], {}
     for raw, dem in zip(nm_lines, dem_lines):
         f = raw.split()
+        if len(f) == 3:
+            name = dem.strip() or f[2]
+            sizeless.setdefault(int(f[0], 16), name)
+            continue
         if len(f) != 4:
-            continue                      # no size: not something we can bound
+            continue
         addr, size, typ = int(f[0], 16), int(f[1], 16), f[2]
         name = dem.strip() or f[3]
         if typ in "TtWw" and size:
@@ -101,7 +150,7 @@ def parse_nm(nm_lines, dem_lines):
         elif typ in "DdRrBbVv" and size:
             objs.append((addr, size, name))
     objs.sort()
-    return funcs, objs
+    return funcs, objs, sizeless
 
 
 class Image:
@@ -112,15 +161,25 @@ class Image:
     literal pools and alignment padding, which yields calls that do not exist
     (a first run of this check "found" netCapAsk() jumping to handleRoot())."""
 
-    def __init__(self, dis, funcs, objs, elf, reach=None):
+    def __init__(self, dis, funcs, objs, elf, reach=None, sizeless=None):
         self.dis, self.funcs, self.objs, self.elf = dis, funcs, objs, elf
+        self.sizeless = sizeless or {}
+        self.allowed_names = set()          # NOT_FORBIDDEN names a closure reached
         if reach is not None:
             self.dis = {f: [i for i in insns if i[0] in reach] for f, insns in dis.items()}
         self.starts = sorted(set(funcs) | set(dis))
         self.ostarts = [o[0] for o in objs]
 
     def name(self, a):
-        return self.funcs[a][1] if a in self.funcs else f"0x{a:08x}"
+        if a in self.funcs:
+            return self.funcs[a][1]
+        return self.sizeless.get(a, f"0x{a:08x}")
+
+    def end(self, f):
+        if f in self.funcs:
+            return f + self.funcs[f][0]
+        insns = self.dis.get(f)
+        return insns[-1][0] + 1 if insns else f
 
     def owner(self, a):
         """Start of the function containing a, or None."""
@@ -162,7 +221,11 @@ class Image:
                     continue
                 t = int(m.group(1), 16)
                 o = self.owner(t)
-                if o is None or (mn == "j" and o == f):
+                if o is None:
+                    if t in self.sizeless:         # a ROM function (review M1)
+                        out.append((t, mn))
+                    continue
+                if mn == "j" and o == f:
                     continue
                 out.append((o, mn))
             elif mn == "l32r":
@@ -175,6 +238,8 @@ class Image:
                     continue
                 obj = self.obj_at(v)
                 if obj is None:
+                    if v in self.sizeless and self.owner(v) is None:
+                        out.append((v, "address"))  # a ROM function's address
                     continue
                 how = "vtable" if obj[2].startswith("vtable for ") else f"table {obj[2]}"
                 for w in self.fn_words(obj):
@@ -192,10 +257,84 @@ class Image:
         return out
 
 
+    def jumps(self, f):
+        """[(jx address, kind, detail)] for every reached jx in f. kind is
+        "tail" (detail: the code address), "table" (detail: the targets) or
+        "unresolved" (detail: why)."""
+        insns = self.dis.get(f, [])
+        out = []
+        for i, (addr, mn, ops) in enumerate(insns):
+            if mn != "jx":
+                continue
+            reg = ops.split(",")[0].strip()
+            out.append((addr,) + self._resolve(f, insns, i, reg))
+        return out
+
+    def _resolve(self, f, insns, i, reg):
+        for addr, mn, ops in reversed(insns[max(0, i - JX_WINDOW):i]):
+            args = [a.strip() for a in ops.split(",")] if ops else []
+            if not args or args[0] != reg or not writes_first(mn):
+                continue
+            if mn == "l32r":
+                m = LIT.search(ops)
+                v = int(m.group(1), 16) if m else None
+                if v is not None and (self.owner(v) is not None or v in self.sizeless):
+                    return "tail", v
+                return "unresolved", f"{reg} loaded with a literal that is not code"
+            if mn == "l32i":
+                targets = self.tables(f)
+                if targets:
+                    return "table", targets
+                return "unresolved", "a table load, but no table pointing into the function"
+            return "unresolved", f"{reg} computed by {mn} {ops}"
+        return "unresolved", f"no write to {reg} in the {JX_WINDOW} instructions before it"
+
+    def tables(self, f):
+        """Every code address inside f held by a run of words at a data
+        literal f loads: its jump tables' targets."""
+        lo, hi, out = f, self.end(f), set()
+        for _, mn, ops in self.dis.get(f, []):
+            if mn != "l32r":
+                continue
+            m = LIT.search(ops)
+            if not m:
+                continue
+            v = int(m.group(1), 16)
+            if self.owner(v) is not None:
+                continue                    # code, not a table
+            for k in range(TABLE_MAX):
+                try:
+                    w = self.elf.words(v + 4 * k, 1)
+                except Exception:
+                    w = []
+                if not w or not lo <= w[0] < hi:
+                    break
+                out.add(w[0])
+        return out
+
+
+JX_WINDOW = 16          # instructions searched back from a jx for its register
+TABLE_MAX = 1024        # words read from one jump table at most
+
+
+STORES = ("s8i", "s16i", "s32i", "s32c1i", "s32e", "s32nb", "ssi", "ssip", "ssx", "ssxu")
+NO_WRITE = ("j", "call", "ret", "memw", "nop", "wsr", "wur", "isync", "dsync", "esync",
+            "rsync", "extw", "loop", "ill", "wer")
+
+
+def writes_first(mn):
+    """Does this instruction write its first operand? Erring towards yes: a
+    write the search stops at fails closed as "computed", while a write it
+    stepped over could pair the jx with an older, unrelated load."""
+    if mn.startswith(STORES) or mn.startswith("b"):    # stores; branches and break
+        return False
+    return not mn.startswith(NO_WRITE)
+
+
 def forbidden(name):
     if name in NOT_FORBIDDEN:
         return False
-    return any(name.startswith(p) for p in FORBIDDEN)
+    return name in FORBIDDEN_EXACT or any(name.startswith(p) for p in FORBIDDEN)
 
 
 def terminal(name):
@@ -204,6 +343,12 @@ def terminal(name):
 
 def walk(img, entry):
     """(reached count, [(forbidden name, path)])."""
+    parent, hits = closure(img, entry)
+    return len(parent), hits
+
+
+def closure(img, entry):
+    """({reached function: (parent, how) or None}, [(forbidden name, path)])."""
     parent, todo, hits = {entry: None}, [entry], []
     while todo:
         f = todo.pop()
@@ -212,6 +357,8 @@ def walk(img, entry):
                 continue
             parent[c] = (f, how)
             n = img.name(c)
+            if n in NOT_FORBIDDEN:
+                img.allowed_names.add(n)
             if forbidden(n):
                 path, x = [], c
                 while parent[x] is not None:
@@ -224,7 +371,48 @@ def walk(img, entry):
             if terminal(n):
                 continue
             todo.append(c)
-    return len(parent), hits
+    return parent, hits
+
+
+def build_stream(elf, listing_fn, roots):
+    """The reachable stream with every landing pad and every extra root."""
+    listing = {i[0]: i[1:] for insns in listing_fn.values() for i in insns if i}
+    pads, broken = elf.landing_pads()
+    data = [(addr, elf.data[off:off + size]) for _, _, _, addr, off, size in elf.loaded()]
+    return Stream(elf.code(), elf.function_ranges(), listing, roots=set(pads) | set(roots),
+                  data=data, broken=broken)
+
+
+def resolve_jumps(elf, lines, dis, funcs, objs, sizeless, entries):
+    """(img, unresolved [(function, jx address, why)], allowed [(function, reason)])
+    after rebuilding the stream with every jump-table target found in the
+    entries' closures until nothing new appears; or (None, why) when the
+    stream cannot be built."""
+    listing_fn = functions(lines)
+    roots = set()
+    for _ in range(16):
+        stream = build_stream(elf, listing_fn, roots)
+        if stream.broken:
+            return None, stream.broken
+        img = Image(dis, funcs, objs, elf, reach=set(stream.insns), sizeless=sizeless)
+        reached = set()
+        for a in entries:
+            reached |= set(closure(img, a)[0])
+        new, unresolved, allowed = set(), [], []
+        for f in sorted(reached):
+            for at, kind, detail in img.jumps(f):
+                if kind == "table":
+                    new |= detail
+                elif kind == "unresolved":
+                    n = img.name(f)
+                    if n in JX_ALLOW:
+                        allowed.append((n, JX_ALLOW[n]))
+                    else:
+                        unresolved.append((n, at, detail))
+        if new <= roots:
+            return img, (unresolved, sorted(set(allowed)))
+        roots |= new
+    return None, "the jump-table roots did not converge in 16 rebuilds"
 
 
 def find(img, name, prefix=False):
@@ -239,16 +427,27 @@ def main(dis_path, nm_path, dem_path, elf_path):
         nm_lines = f.read().splitlines()
     with open(dem_path) as f:
         dem_lines = f.read().splitlines()
-    funcs, objs = parse_nm(nm_lines, dem_lines)
+    try:
+        funcs, objs, sizeless = parse_nm(nm_lines, dem_lines)
+    except ValueError as e:
+        print(f"FAIL {e}")
+        return 1
     elf = Elf(elf_path)
-    stream = elf.stream(functions(lines))
-    if stream.broken:
+    pre = Image(dis, funcs, objs, elf, sizeless=sizeless)
+    entry_addrs = [a[0] for a in (find(pre, e) for e in ENTRIES) if len(a) == 1]
+    img, res = resolve_jumps(elf, lines, dis, funcs, objs, sizeless, entry_addrs)
+    if img is None:
         # Fail closed: without a proven stream every garbage decode would
         # count, and a clean result could not be told from a blind one.
-        print(f"FAIL the instruction stream could not be rebuilt: {stream.broken}")
+        print(f"FAIL the instruction stream could not be rebuilt: {res}")
         return 1
-    img = Image(dis, funcs, objs, elf, reach=set(stream.insns))
+    unresolved, allowed = res
     fails = []
+    for n, at, why in unresolved:
+        fails.append(f"unresolved indirect jump in {n} at 0x{at:08x} ({why}): "
+                     "its targets are not walked")
+    for n, reason in allowed:
+        print(f"note {n}: indirect jump not resolved, allowed: {reason}")
 
     # 1. who creates a task with caps
     create = find(img, CREATE)
@@ -297,6 +496,8 @@ def main(dis_path, nm_path, dem_path, elf_path):
         if not hits:
             print(f"ok   {e}: {n} function(s) reachable, none touches flash, a filesystem or NVS")
 
+    for n in sorted(img.allowed_names):
+        print(f"note {n} is reached and allowed: {NOT_FORBIDDEN[n]}")
     for f in fails:
         print(f"FAIL {f}")
     return 1 if fails else 0

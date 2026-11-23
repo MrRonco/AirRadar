@@ -17,6 +17,39 @@ extern "C" NOINLINE void esp_partition_read(unsigned a) { sink = a + 2; }
 extern "C" NOINLINE void f_write(unsigned a) { sink = a + 3; }
 extern "C" NOINLINE void abort(void) { spi_flash_write(0); for (;;) {} }   // a panic path
 extern "C" NOINLINE void lwip_send(unsigned a) { sink = a + 4; }
+#ifdef MUT_FOPEN
+extern "C" NOINLINE void* fopen(const char* p, const char*) { sink = (unsigned)p; return nullptr; }
+#endif
+#ifdef MUT_VFS
+extern "C" NOINLINE int esp_vfs_open(void*, const char* p, int, int) { sink = (unsigned)p; return -1; }
+#endif
+#ifdef MUT_ROM
+// A ROM function: the real image gets it from esp32s3.rom.ld as an absolute,
+// sizeless symbol; the fixture build passes the same --defsym.
+extern "C" void Cache_Disable_ICache(void);
+#endif
+
+// A dense switch compiles to a jump table (l32r, addx4, l32i, jx): its case
+// bodies are reached only through the table.
+NOINLINE unsigned dispatch(unsigned k) {
+  switch (k) {
+    case 0: sink = 10; break;
+    case 1: sink = 11; break;
+    case 2: sink = 12; lwip_send(2); break;
+    case 3: sink = 13; break;
+    case 4: sink = 14; lwip_send(4); break;
+#ifdef MUT_SWITCH
+    case 5: nvs_set_u8(5); break;
+#else
+    case 5: lwip_send(5); break;
+#endif
+    case 6: sink = 16; break;
+    case 7: sink = 17; lwip_send(7); break;
+    case 8: sink = 18; break;
+    default: sink = 0; break;
+  }
+  return sink;
+}
 extern "C" NOINLINE int xTaskCreatePinnedToCoreWithCaps(TaskFunction_t f, const char*, unsigned,
                                                          void*, unsigned, void**, int, unsigned) {
   sink = (unsigned)f;
@@ -71,7 +104,29 @@ NOINLINE void logoTaskEntry(void*) {
 #endif
   helper(9);
 }
-NOINLINE void mapFetchTaskEntry(void*) { helper(4); }
+#ifdef MUT_COMPUTED_JX
+// A jump to an address computed at run time: the check cannot know where it
+// lands, so it must fail rather than pass what it did not read. Never run.
+NOINLINE void computedJump(unsigned k) {
+  asm volatile("movi a8, 0x100\n\tadd a8, a8, %0\n\tjx a8" :: "r"(k) : "a8");
+}
+#endif
+NOINLINE void mapFetchTaskEntry(void*) {
+#ifdef MUT_COMPUTED_JX
+  if (sink == 77) computedJump(sink);
+#endif
+  helper(4);
+  dispatch(sink);
+#ifdef MUT_FOPEN
+  fopen("/ffat/x", "w");
+#endif
+#ifdef MUT_VFS
+  esp_vfs_open(nullptr, "/ffat/x", 0, 0);
+#endif
+#ifdef MUT_ROM
+  Cache_Disable_ICache();
+#endif
+}
 #ifdef MUT_TABLE_ORDER
 extern const TaskFunction_t ar_net_task_entries[6] = {
   feederTaskEntry, wxTaskEntry, routeTaskEntry, issTaskEntry, logoTaskEntry, mapFetchTaskEntry,

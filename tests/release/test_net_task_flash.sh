@@ -41,6 +41,11 @@ expect() {   # <name> <0|1 expected rc> <grep pattern for the reason, or "">
 }
 
 build good
+# Non-vacuity for the switch fault: dispatch() must really compile to a jump
+# table here, or MUT_SWITCH would prove nothing.
+"$xbin/xtensa-esp32s3-elf-objdump" -d "$tmp/good.elf" |
+  awk '/<_Z8dispatchj>:/{f=1;next} /^$/{f=0} f' | grep -q $'\tjx' ||
+  { echo "FAIL good: dispatch() has no jx, so the switch fault is not a jump table"; exit 1; }
 # The good image also proves the panic path is not walked: feederTaskEntry
 # can reach abort(), which calls spi_flash_write().
 expect good 0 "mapFetchTaskEntry: .* none touches flash"
@@ -51,5 +56,23 @@ build tablefn -DMUT_TABLE_FN;           expect tablefn 1 "wxTaskEntry reaches es
 build virtual -DMUT_VIRTUAL;            expect virtual 1 "issTaskEntry reaches nvs_set_u8:.*vtable"
 build creator -DMUT_SECOND_CREATOR;     expect creator 1 "also named by: sneaky"
 build order -DMUT_TABLE_ORDER;          expect order 1 "ar_net_task_entries holds"
+build switch -DMUT_SWITCH;              expect switch 1 "mapFetchTaskEntry reaches nvs_set_u8:.*dispatch"
+build rom -DMUT_ROM -Wl,--defsym=Cache_Disable_ICache=0x4000186c
+expect rom 1 "mapFetchTaskEntry reaches Cache_Disable_ICache"
+build fopen -DMUT_FOPEN;                expect fopen 1 "mapFetchTaskEntry reaches fopen"
+build vfs -DMUT_VFS;                    expect vfs 1 "mapFetchTaskEntry reaches esp_vfs_open"
+build jx -DMUT_COMPUTED_JX;             expect jx 1 "unresolved indirect jump in computedJump"
+
+# nm and the demangler must agree line for line (review round 1, L2): drop
+# one demangled line and the check must refuse rather than shift every name.
+"$xbin/xtensa-esp32s3-elf-objcopy" --remove-section=.xt.prop --remove-section=.xt.lit \
+  "$tmp/good.elf" "$tmp/skew.elf"
+"$xbin/xtensa-esp32s3-elf-objdump" -d "$tmp/skew.elf" > "$tmp/skew.dis"
+"$xbin/xtensa-esp32s3-elf-nm" -S "$tmp/good.elf" > "$tmp/skew.nm"
+awk '{print $NF}' "$tmp/skew.nm" | "$xbin/xtensa-esp32s3-elf-c++filt" | sed '1d' > "$tmp/skew.dem"
+rc=0; out=$(python3 -I "$here/net_task_flash.py" "$tmp/skew.dis" "$tmp/skew.nm" "$tmp/skew.dem" \
+  "$tmp/good.elf" 2>&1) || rc=$?
+if [ "$rc" -eq 1 ] && grep -q "but the demangler" <<<"$out"; then echo "ok   skew"; pass=$((pass + 1))
+else echo "FAIL skew: rc $rc"; printf '%s\n' "$out" | sed 's/^/     /'; fail=$((fail + 1)); fi
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

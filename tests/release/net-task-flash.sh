@@ -8,7 +8,10 @@
 # what it cannot see):
 #   - only netSpawn() names xTaskCreatePinnedToCoreWithCaps;
 #   - ar_net_task_entries holds the six task entries, and netSpawn() loads it;
-#   - nothing reachable from any entry is a flash, filesystem or NVS call.
+#   - nothing reachable from any entry is a flash, filesystem or NVS call,
+#     ROM functions and raw POSIX/VFS file calls included;
+#   - every indirect jump in those closures is resolved (a switch's jump
+#     table is walked), or the check fails.
 # Tested by tests/release/test_net_task_flash.sh.
 # Usage: tests/release/net-task-flash.sh <AirRadar.ino.elf> [toolchain bin dir]
 set -euo pipefail
