@@ -818,8 +818,18 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      about 1,800 functions per entry. It reads only the instructions that
      the recursive-descent stream proves reachable. objdump's linear sweep
      also decodes literal pools, and its first run "found" `netCapAsk()`
-     jumping into `handleRoot()`. `test_net_task_flash.sh` shows the check
-     failing on seven planted faults.
+     jumping into `handleRoot()`. The stream does not reach a `switch`'s
+     case bodies, which only a jump table names, so every `jx` in a closure
+     is resolved: a table's targets become stream roots until nothing new
+     appears, and a `jx` it cannot resolve fails the check (review round 1,
+     H1; on RC9 all 16 are newlib and unwind tables). ROM functions are
+     sizeless symbols and are judged by name (M1). Raw `fopen`, `open` and
+     `esp_vfs_open`-style calls are forbidden by exact name, because the VFS
+     table behind them is filled at run time (M2). The one allowed name is
+     the ROM's `Cache_Suspend_DCache_Autoload`, which every TLS closure
+     reaches through the AES DMA's cache write-back: it pauses only the
+     preload, and the cache stays on. `test_net_task_flash.sh` shows the
+     check failing on twelve planted faults and a skewed name list.
    - **What the check cannot see.** A virtual call on an object built
      outside the closure (`Serial`, the `WiFi` singleton), a function
      pointer two data levels down, or a computed address. A task that must
@@ -836,17 +846,37 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      `eTaskGetState` takes the kernel lock and first compares the handle
      with both cores' current task, so `eSuspended` means the task is not
      running anywhere. Nothing ever resumes a parked task, so that cannot
-     change before the delete. A task still unparked after 5 minutes is
-     reported (`airradar_net_task_stuck_total`) and never deleted.
+     change before the delete. A task still unparked after 5 minutes (the
+     map: `AR_NET_MAP_STUCK_MS`, above its 4-minute whole-mosaic deadline)
+     is reported (`airradar_net_task_stuck_total`, and the gauge
+     `airradar_net_tasks_stuck` while it lasts) and never deleted.
+   - **A stuck task releases the slot** (review round 1, security M3). Once
+     reported it no longer counts against the cap, so the other optional
+     kinds run beside it and it blocks only its own kind, as before the
+     cap. At most one stuck task is relieved at a time. The worst case is
+     the feeder, one live optional task and one stuck one: one extra
+     12,800 B PSRAM stack block and one 368 B TCB. Every fetch but the local
+     feeder's is bounded so that this stays rare: a 10 s TLS handshake
+     (`AR_TLS_HANDSHAKE_S`, not the core's 120 s) and a header deadline
+     (`DeadlineClient<>`, `AR_FETCH_HEAD_MS`).
    - **The cap.** At most the feeder plus one other network task are alive
      (`logic/net_cap`). The cap is asked in loop context, before
-     `tlsGateOpen()`. A parked task holds its kind's slot until it is
-     reaped. The feeder is never deferred. A deferred fetch marks nothing
+     `tlsGateOpen()`, and `netSpawn()` checks it again itself. A parked
+     task holds its kind's slot until it is reaped. The feeder is never
+     deferred. A deferred fetch marks nothing
      tried and asks again: wx, ISS and logos on the next pass, routes and
      the map after `AR_NET_DEFER_RETRY_MS`.
    - **Fairness.** The free slot goes to the oldest live want, whoever asks
      first, so ISS every 15 s cannot starve routes. Each deferred spawn
-     counts once in `airradar_net_spawn_deferred_total`. HIL 33.
+     counts once in `airradar_net_spawn_deferred_total`.
+     `netSpawnAllowed()` reads `millis()` itself: when callers passed their
+     own times, a want stamped after the asker read as 49 days old and lost
+     its place (code review round 1, M1). A kind that stops asking holds a
+     free slot for up to `AR_NET_WANT_TTL_MS`, 3 s, then gives up its place.
+   - **Policy.** `tools/policy-check.sh` `net-task-owner` forbids
+     `xTaskCreate*` and `vTaskDelete*` under `net/` outside `net_tasks.cpp`.
+     `net-tls-bounds` requires every TLS client there to be a
+     `DeadlineClient<>` that sets its handshake timeout. HIL 33.
 
 ## Threading contract
 
@@ -872,7 +902,9 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
 - Tasks take a **12 KB PSRAM stack** and are created only through
   `netSpawn()`, so **nothing a task runs may touch flash** (rule 45). In loop
   context, *before* spawning, ask `netSpawnAllowed()` (the two-task cap) and
-  then `tlsGateOpen()` — see rules 11 and 45. A deferral is not an answer.
+  then `tlsGateOpen()` — see rules 11 and 45. A deferral is not an answer. A
+  task that never finishes keeps its kind's slot but, once reported stuck,
+  no longer holds the cap's optional slot.
 - A task ends by clearing its flag and calling `netTaskPark()`, which
   **never returns** — see rule 17, which is the most expensive lesson in this
   file. loop() deletes it with `vTaskDeleteWithCaps()` once it is provably
