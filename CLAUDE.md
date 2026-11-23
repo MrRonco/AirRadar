@@ -734,7 +734,35 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      rested; each line written is charged its 8-byte
      ring header and alignment as well as its bytes; a line refused
      for 2 s is dropped and counted. A snapshot goes out a line or two a
-     pass and its slot is handed back after its last line. **Never
+     pass and its slot is handed back after its last line. **The hand-over
+     is rings, not single slots** (`logic/heap_trap_q`): RC8's soak lost the
+     third of three dips 330 ms apart in one TLS session because the one
+     snapshot slot still held the second's capture while loop() printed it
+     (HIL 32 b, `heaptrap_overflow_total` 2). Eight captures (PSRAM), eight
+     end records and four TLS-session records can now wait at once. Every
+     record is numbered from one counter as it is published, and loop()
+     considers only records numbered below the count it read *before*
+     scanning the rings (a record published mid-scan may have an older one
+     in a ring already passed), then prints the oldest first and one whole
+     record at a time, so captures come out in the order taken and an end
+     record never before its own captures. **The first capture of each of
+     four episodes in a row is guaranteed, however deep the earlier ones
+     went:** a deeper or a new-minimum capture takes only a *spare* slot,
+     one beyond those held for the edges still to come (four, less the
+     edges already waiting). Holding a single slot was not enough -- one
+     deep episode took three and the third and fourth episodes of the burst
+     had none (review round 1, M-1). A record that must be kept (an edge,
+     an end, a min capture, a session) and finds no slot is counted in
+     `heaptrap_overflow_total`, never dropped silently. A deeper capture is
+     optional, so one the spares cannot cover is **not** an overflow: it is
+     counted in `heaptrap_deeper_skipped_total` and on the episode's end
+     line (`; N deeper captures skipped`), and the end record's history
+     still covers the bottom. So **overflow 0 means every edge, end, min
+     capture, session record, failure record and console line was kept --
+     not that every deeper capture was**; read the skip counter beside it.
+     Eight waiting captures and their ends are about 340 lines: about 8.5 s
+     at 40 a second, still two a pass, so the gate's no-stall property is
+     unchanged. **Never
      `Serial.printf()` near the floor: it mallocs for any line over 64
      bytes.** Residual: `availableForWrite()` takes the CDC TX lock (100 ms
      timeout), so it can wait behind *another* task's blocked print.
@@ -747,8 +775,8 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      rather than a value from another moment. The `dip over` record carries the
      history too, so the bottom and the rise are on the console.
    The thresholds are derived in `config.h` from the trap's own measured
-   cost (about 4.8 KB internal: it moves RC7's normal 26-27 KB lows to
-   about 22 KB).
+   cost (about 5.1 KB internal, 4.8 KB before the hand-over rings: it moves
+   RC7's normal 26-27 KB lows to about 22 KB).
    Rejected: `heap_caps_monitor_local_minimum_free_size_start()` (it
    repurposes the very minimum `airradar_heap_min` reads) and `lwip_fcntl`
    for socket counts (it takes the core lock). The socket count reads

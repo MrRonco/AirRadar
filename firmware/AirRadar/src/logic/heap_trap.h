@@ -79,14 +79,20 @@ void heapDipInit(HeapDip* d, uint32_t threshold, uint32_t hysteresis,
 // One sample. Returns what the sampler must do about it.
 HeapDipEvent heapDipStep(HeapDip* d, uint32_t freeBytes, uint32_t nowMs);
 // The sampler took the snapshot an ENTER or DEEPER asked for, at freeBytes.
-// Not calling it (the slot was still being printed) leaves DEEPER asking.
+// Not calling it (no capture slot was free) leaves DEEPER asking.
 void heapDipSnapTaken(HeapDip* d, uint32_t freeBytes);
+// How many more captures the current (or just-ended) episode's fall earned
+// and did not get: levels of deeperStep between the last capture and the
+// lowest sample, within the maxSnaps budget. 0 for an episode with no
+// capture at all (that is a lost capture, counted as an overflow) and for a
+// null machine.
+uint32_t heapDipDeeperMissed(const HeapDip* d);
 
-// A one-deep hand-over slot (snapshot, or episode end). The producer may
-// write it only when loop() has drained it. A capture that MUST be kept (an
-// episode's first snapshot, its end) and finds the slot full is lost, and
-// counted in *overflow; a DEEPER retry is simply skipped. Returns whether to
-// write the slot now.
+// The loss rule for a hand-over slot (logic/heap_trap_q's rings). A record
+// that MUST be kept (an episode's first snapshot, its end, a min capture, a
+// session) and finds no free slot is lost, and counted in *overflow; an
+// optional one (a DEEPER capture) is simply skipped. Returns whether to
+// write the slot now. The only writer of the rings' overflow count (rule 18).
 bool heapTrapSlotOffer(bool slotFree, bool mustKeep, uint32_t* overflow);
 
 // ------------------------------------------------------- failed allocations
@@ -243,6 +249,7 @@ size_t heapTrapFormatSnapLine(char* buf, size_t cap, const HeapSnap* s, unsigned
 // the rise (review round 2, code R2-L2). Returns 0 past the last line.
 struct HeapEndRec {
   uint32_t episode, durMs, samples, low;
+  uint32_t deeperMissed;  // deeper captures its fall earned and did not get
 };
 size_t heapTrapFormatEndLine(char* buf, size_t cap, const HeapEndRec* e, const HeapHistView* hist,
                              uint32_t minNow, unsigned i);

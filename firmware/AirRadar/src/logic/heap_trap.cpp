@@ -52,6 +52,16 @@ void heapDipSnapTaken(HeapDip* d, uint32_t freeBytes) {
   d->snapFree = freeBytes;
 }
 
+uint32_t heapDipDeeperMissed(const HeapDip* d) {
+  // heapDipStep asks for a deeper capture while free <= snapFree - step, so
+  // each further step under the last capture is one it would have taken.
+  if (!d || d->snaps == 0 || d->snaps >= d->maxSnaps || d->deeperStep == 0) return 0;
+  if (d->lastLow > d->snapFree) return 0;
+  const uint32_t levels = (d->snapFree - d->lastLow) / d->deeperStep;
+  const uint32_t left = (uint32_t)(d->maxSnaps - d->snaps);
+  return levels < left ? levels : left;
+}
+
 bool heapTrapSlotOffer(bool slotFree, bool mustKeep, uint32_t* overflow) {
   if (slotFree) return true;
   if (mustKeep && overflow) (*overflow)++;
@@ -462,10 +472,14 @@ size_t heapTrapFormatEndLine(char* buf, size_t cap, const HeapEndRec* e, const H
   Out o = start(buf, cap);
   if (!e || i > (hist ? 2u : 0u)) return 0;
   o.add("[heap] dip #%lu over", (unsigned long)e->episode);
-  if (i == 0)
-    o.add(" after %lu ms, %lu samples: lowest %lu, heap_min %lu\n", (unsigned long)e->durMs,
+  if (i == 0) {
+    o.add(" after %lu ms, %lu samples: lowest %lu, heap_min %lu", (unsigned long)e->durMs,
           (unsigned long)e->samples, (unsigned long)e->low, (unsigned long)minNow);
-  else if (i == 1)
+    if (e->deeperMissed)
+      o.add("; %lu deeper capture%s skipped", (unsigned long)e->deeperMissed,
+            e->deeperMissed == 1 ? "" : "s");
+    o.add("\n");
+  } else if (i == 1)
     addFineHist(o, *hist);
   else
     addCoarseHist(o, *hist);

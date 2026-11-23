@@ -214,36 +214,48 @@ static void sampleContext(uint32_t freeNow, uint32_t nowMs) {
   }
   heapEvLogStep(&c->ev, nowMs, heapTrapBusyNow(), holder, nm, g_ht.route);
   if (heapTlsWatchStep(&c->tls, holder, nm, freeNow, nowMs) == HTE_RELEASE &&
-      c->tls.endLow < AR_HEAPTRAP_LOG_MIN_BYTES &&
-      heapTrapSlotOffer(!htLoadAcq(&g_ht.sessReady), true, &g_ht.slotOverflow)) {
-    c->sessOut = c->tls;
-    htStoreRel(&g_ht.sessReady, true);            // ready flag last
+      c->tls.endLow < AR_HEAPTRAP_LOG_MIN_BYTES) {
+    const int slot = heapHoReserve(&g_ht.ho, HOK_SESS, true);   // full: counted
+    if (slot >= 0) {
+      c->sessOut[slot] = c->tls;
+      heapHoPublish(&g_ht.ho, HOK_SESS);          // published last
+    }
   }
 }
 
+// The plan says which ring slots to write (logic/heap_trap_q: an edge may
+// wait for a slot, a deeper capture takes only a slot beyond those held for
+// the next edges, a lost capture or end record is counted, a skipped deeper
+// one is counted apart); each is published after it is written.
 static void onEvent(HeapDipEvent ev, uint32_t freeNow, uint32_t nowMs) {
-  const HeapEvPlan p = heapTrapOnEvent(ev, g_ht.snap != nullptr, !htLoadAcq(&g_ht.snapReady),
-                                       !htLoadAcq(&g_ht.endReady), g_ht.dip.snaps,
-                                       &g_ht.slotOverflow);
+  const HeapEvPlan p = heapTrapOnEvent(&g_ht.ho, ev, g_ht.snaps != nullptr, &g_ht.dip);
   if (p.capture) {
     const uint8_t index = (uint8_t)(g_ht.dip.snaps + 1);
-    capture(g_ht.snap, HSK_DIP, g_ht.dip.episodes, index, freeNow, nowMs, index == 1);
+    capture(&g_ht.snaps[p.snapSlot], HSK_DIP, g_ht.dip.episodes, index, freeNow, nowMs,
+            index == 1);
     heapDipSnapTaken(&g_ht.dip, freeNow);
-    htStoreRel(&g_ht.snapReady, true);            // ready flag last
+    heapHoPublish(&g_ht.ho, HOK_SNAP, index == 1);   // published last
   }
   if (p.endRecord) {
-    g_ht.end = HeapEndRec{g_ht.dip.episodes, g_ht.dip.lastDurMs, g_ht.dip.lastSamples,
-                          g_ht.dip.lastLow};
-    if (g_ht.ctx) heapHistView(&g_ht.ctx->hist, &g_ht.ctx->endHist);   // the bottom and the rise
-    htStoreRel(&g_ht.endReady, true);
+    g_ht.end[p.endSlot] = HeapEndRec{g_ht.dip.episodes, g_ht.dip.lastDurMs,
+                                     g_ht.dip.lastSamples, g_ht.dip.lastLow, p.deeperMissed};
+    if (g_ht.ctx)                                 // the bottom and the rise
+      heapHistView(&g_ht.ctx->hist, &g_ht.ctx->endHist[p.endSlot]);
+    heapHoPublish(&g_ht.ho, HOK_END);
   }
 }
 
 // loop() asked for one capture after a new allocator minimum (review M1).
+// It asks only with buffers and a spare slot -- never one held for a dip's
+// edge (heap_trap_q review round 1, L-2); a dip that took the spare
+// meanwhile makes this a counted loss.
 static void onMinCapture(uint32_t freeNow, uint32_t nowMs) {
-  if (heapTrapSlotOffer(g_ht.snap && !htLoadAcq(&g_ht.snapReady), true, &g_ht.slotOverflow)) {
-    capture(g_ht.snap, HSK_MIN, g_ht.minSerial, 1, freeNow, nowMs, true);
-    htStoreRel(&g_ht.snapReady, true);
+  if (g_ht.snaps) {
+    const int slot = heapHoReserveMin(&g_ht.ho);
+    if (slot >= 0) {
+      capture(&g_ht.snaps[slot], HSK_MIN, g_ht.minSerial, 1, freeNow, nowMs, true);
+      heapHoPublish(&g_ht.ho, HOK_SNAP, false);
+    }
   }
   htStoreRel(&g_ht.minCapWanted, false);
 }
@@ -279,18 +291,20 @@ void heapTrapBegin() {
   heapFailRingInit(&g_ht.ring);
   heapDipInit(&g_ht.dip, AR_HEAPTRAP_DIP_BYTES, AR_HEAPTRAP_HYST_BYTES, AR_HEAPTRAP_DEEPER_BYTES,
               AR_HEAPTRAP_SNAPS_PER_DIP);
+  heapHoInit(&g_ht.ho);
   g_ht.stage = HT_STAGE_NONE;
   g_ht.route = HT_ROUTE_NONE;
   heap_caps_register_failed_alloc_callback(onAllocFailed);
-  g_ht.snap = (HeapSnap*)heap_caps_calloc(1, sizeof(HeapSnap), MALLOC_CAP_SPIRAM);
+  g_ht.snaps = (HeapSnap*)heap_caps_calloc(AR_HEAPTRAP_SNAP_SLOTS, sizeof(HeapSnap),
+                                           MALLOC_CAP_SPIRAM);
   g_ht.ctx = (HeapTrapCtx*)heap_caps_calloc(1, sizeof(HeapTrapCtx), MALLOC_CAP_SPIRAM);
   s_status = (TaskStatus_t*)heap_caps_calloc(AR_HEAPTRAP_MAX_TASKS, sizeof(TaskStatus_t),
                                              MALLOC_CAP_SPIRAM);
-  if (!g_ht.snap || !g_ht.ctx || !s_status) {
-    heap_caps_free(g_ht.snap);
+  if (!g_ht.snaps || !g_ht.ctx || !s_status) {
+    heap_caps_free(g_ht.snaps);
     heap_caps_free(g_ht.ctx);
     heap_caps_free(s_status);
-    g_ht.snap = nullptr;
+    g_ht.snaps = nullptr;
     g_ht.ctx = nullptr;
     s_status = nullptr;
   } else {
@@ -298,7 +312,7 @@ void heapTrapBegin() {
     heapEvLogInit(&g_ht.ctx->ev);
     heapTlsWatchInit(&g_ht.ctx->tls, AR_HEAPTRAP_LOG_MIN_BYTES);
   }
-  heapTrapPrintBegin(g_ht.snap != nullptr);
+  heapTrapPrintBegin(g_ht.snaps != nullptr);
   if (xTaskCreatePinnedToCore(samplerTask, "heaptrap", AR_HEAPTRAP_STACK, nullptr,
                               AR_HEAPTRAP_PRIO, nullptr, AR_HEAPTRAP_CORE) != pdPASS)
     Serial.println("[heap] trap: sampler not started - only failed allocations are trapped");
@@ -310,8 +324,9 @@ uint32_t heapTrapDipLow() { return g_ht.dip.lastLow; }
 uint32_t heapTrapAllocFailed() { return g_ht.ring.total; }
 uint32_t heapTrapAllocFailedLastSize() { return g_ht.ring.lastSize; }
 uint32_t heapTrapOverflow() {
-  return g_ht.ring.overflow + g_ht.slotOverflow + heapTrapPrintDropped();
+  return g_ht.ring.overflow + g_ht.ho.overflow + heapTrapPrintDropped();
 }
+uint32_t heapTrapDeeperSkipped() { return g_ht.ho.deeperSkipped; }
 uint32_t heapTrapSamplerMin() {
   return g_ht.dip.lowestEver == UINT32_MAX ? 0 : g_ht.dip.lowestEver;
 }

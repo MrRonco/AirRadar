@@ -678,7 +678,7 @@ TEST(heaptrap_new_min_without_web_and_other_lines) {
   CHECK_EQ(heapTrapFormatTlsSession(b, sizeof b, nullptr), (size_t)0);
   // Review round 2, code R2-L2: the end record carries the history, so the
   // bottom and the rise are on the console, not just the lowest value.
-  HeapEndRec e{1, 412, 205, 744};
+  HeapEndRec e{1, 412, 205, 744, 0};
   HeapHistView hv{};
   hv.fineN = 2; hv.fine[0] = 900; hv.fine[1] = 744; hv.fineSpanMs = 15;
   hv.coarseN = 1; hv.coarse[0] = 744; hv.coarseSpanMs = 127;
@@ -715,4 +715,41 @@ TEST(heaptrap_text_is_truncated_safely) {
   CHECK_EQ(b[0], '\0');
   CHECK_EQ(heapTrapFormatFail(nullptr, 0, &r), (size_t)0);
   CHECK_EQ(heapTrapFormatSnapLine(b, sizeof b, nullptr, 0), (size_t)0);
+}
+
+// Review round 1 of the hand-over rings, M-2: how many deeper captures an
+// episode's fall earned and did not get, and the end line that says so.
+TEST(heaptrap_deeper_captures_an_episode_missed) {
+  HeapDip d;
+  heapDipInit(&d, 16384, 4096, 4096, 3);
+  CHECK_EQ(heapDipDeeperMissed(nullptr), 0u);
+  CHECK_EQ(heapDipDeeperMissed(&d), 0u);             // no episode yet
+  heapDipStep(&d, 15000, 1);                         // the edge, taken at 15,000
+  heapDipSnapTaken(&d, 15000);
+  heapDipStep(&d, 10905, 2);                         // under 4 K below it: none earned
+  CHECK_EQ(heapDipDeeperMissed(&d), 0u);
+  heapDipStep(&d, 10904, 3);                         // exactly 4 K: one earned, not taken
+  CHECK_EQ(heapDipDeeperMissed(&d), 1u);
+  heapDipStep(&d, 1000, 4);                          // three levels, but only two remain
+  CHECK_EQ(heapDipDeeperMissed(&d), 2u);
+  heapDipSnapTaken(&d, 1000);                        // a deeper one was taken at the bottom
+  CHECK_EQ(heapDipDeeperMissed(&d), 0u);
+  heapDipSnapTaken(&d, 1000);
+  CHECK_EQ(heapDipDeeperMissed(&d), 0u);             // the budget is spent
+  // An episode with no capture at all is an overflow, not a missed deeper one.
+  HeapDip e;
+  heapDipInit(&e, 16384, 4096, 4096, 3);
+  heapDipStep(&e, 15000, 1);
+  heapDipStep(&e, 1000, 2);
+  CHECK_EQ(heapDipDeeperMissed(&e), 0u);
+
+  char b[256];
+  HeapEndRec r{3, 20, 21, 1000, 2};
+  heapTrapFormatEndLine(b, sizeof b, &r, nullptr, 900, 0);
+  CHECK_EQ((const char*)b, "[heap] dip #3 over after 20 ms, 21 samples: lowest 1000, heap_min 900; "
+                           "2 deeper captures skipped\n");
+  r.deeperMissed = 1;
+  heapTrapFormatEndLine(b, sizeof b, &r, nullptr, 900, 0);
+  CHECK_EQ((const char*)b, "[heap] dip #3 over after 20 ms, 21 samples: lowest 1000, heap_min 900; "
+                           "1 deeper capture skipped\n");
 }

@@ -1,5 +1,5 @@
 // Host tests for logic/heap_trap_ctx (rule 44, review round 1): the print
-// gate (H1), the episode-event plan (M5), the sampler's history, event log
+// gate (H1), the sampler's history, event log
 // and per-TLS-session low (H2), and the new-minimum capture and unseen-dip
 // decisions (M1, H2.6). Expected values are written out (rule 27).
 #include "minitest.h"
@@ -257,73 +257,8 @@ TEST(heapprint_degenerate_budgets_still_progress) {
   CHECK_EQ((int)ask(&g, 1000, 10, &p), (int)HPV_DROP);
 }
 
-// ---------------------------------------------------- episode-event plan
-
-TEST(heaptrap_plan_enter_and_deeper_capture_when_the_slot_is_free) {
-  uint32_t ov = 0;
-  HeapEvPlan p = heapTrapOnEvent(HDE_NONE, true, true, true, 0, &ov);
-  CHECK(!p.capture && !p.endRecord);
-  p = heapTrapOnEvent(HDE_ENTER, true, true, true, 0, &ov);
-  CHECK(p.capture);
-  CHECK(!p.endRecord);
-  p = heapTrapOnEvent(HDE_DEEPER, true, true, true, 1, &ov);
-  CHECK(p.capture);
-  p = heapTrapOnEvent(HDE_ENTER, true, false, true, 0, &ov);         // slot still printing
-  CHECK(!p.capture);
-  CHECK_EQ(ov, 0u);                                                  // not lost yet: retried
-  p = heapTrapOnEvent(HDE_ENTER, false, true, true, 0, &ov);         // no PSRAM buffers
-  CHECK(!p.capture);
-  CHECK_EQ(ov, 0u);
-}
-
-TEST(heaptrap_plan_recover_writes_the_end_and_counts_losses) {
-  uint32_t ov = 0;
-  HeapEvPlan p = heapTrapOnEvent(HDE_RECOVER, true, true, true, 1, &ov);
-  CHECK(p.endRecord);
-  CHECK(!p.capture);
-  CHECK_EQ(ov, 0u);
-  p = heapTrapOnEvent(HDE_RECOVER, true, true, true, 0, &ov);        // never captured
-  CHECK(p.endRecord);
-  CHECK_EQ(ov, 1u);
-  p = heapTrapOnEvent(HDE_RECOVER, true, true, false, 2, &ov);       // end slot busy
-  CHECK(!p.endRecord);
-  CHECK_EQ(ov, 2u);
-  p = heapTrapOnEvent(HDE_RECOVER, false, true, true, 0, &ov);       // no buffers: not a loss
-  CHECK(p.endRecord);
-  CHECK_EQ(ov, 2u);
-  p = heapTrapOnEvent(HDE_RECOVER, true, true, true, 0, nullptr);    // no counter: no crash
-  CHECK(p.endRecord);
-  p = heapTrapOnEvent(77, true, true, true, 0, &ov);                 // garbage event: nothing
-  CHECK(!p.capture && !p.endRecord);
-}
-
-TEST(heaptrap_plan_with_the_dip_machine_busy_slot_then_free) {
-  // The composition the sampler runs: ENTER finds the slot busy, the next
-  // samples retry as DEEPER, and the capture lands once loop() frees it.
-  HeapDip d;
-  heapDipInit(&d, 16384, 4096, 4096, 3);
-  uint32_t ov = 0;
-  bool slotFree = false;
-  int captures = 0;
-  const uint32_t frees[] = {15000, 14800, 14700, 14600, 21000};
-  for (unsigned i = 0; i < 5; ++i) {
-    if (i == 3) slotFree = true;                                     // loop printed the last one
-    const HeapDipEvent ev = heapDipStep(&d, frees[i], 100 + i);
-    const HeapEvPlan p = heapTrapOnEvent(ev, true, slotFree, true, d.snaps, &ov);
-    if (p.capture) { heapDipSnapTaken(&d, frees[i]); ++captures; slotFree = false; }
-    if (i == 4) CHECK(p.endRecord);
-  }
-  CHECK_EQ(captures, 1);
-  CHECK_EQ(d.snapFree, 14600u);                                      // taken at the 4th sample
-  CHECK_EQ(ov, 0u);
-  // An episode that never got the slot is one loss.
-  slotFree = false;
-  for (uint32_t f : {15000u, 14000u, 21000u}) {
-    const HeapDipEvent ev = heapDipStep(&d, f, 200);
-    heapTrapOnEvent(ev, true, slotFree, true, d.snaps, &ov);
-  }
-  CHECK_EQ(ov, 1u);
-}
+// The episode-event plan (heapTrapOnEvent) moved to logic/heap_trap_q with
+// the hand-over rings; its tests are in test_heap_trap_q.cpp.
 
 TEST(heaptrap_sampler_low_tracks_every_sample) {
   HeapDip d;
