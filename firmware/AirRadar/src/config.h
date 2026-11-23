@@ -567,7 +567,7 @@
 // RC7's normal lows (the TLS handshake peak over a whole healthy day) were
 // 26-27 K. The trap takes about 5.1 K of internal RAM at boot, before
 // anything else -- measured on the linked ELF: 3,072 B sampler stack, about
-// 350 B TCB, 1,123 B of statics (the failure ring and its lock, the dip
+// 350 B TCB, 1,111 B of statics (the failure ring and its lock, the dip
 // machine, the hand-over rings and their end records, the print gate; RC8's
 // one-slot hand-over was 815) and 631 B of IRAM hook, which on the S3 comes
 // out of the same SRAM -- so the same handshake peaks at about 21.5-22.5 K
