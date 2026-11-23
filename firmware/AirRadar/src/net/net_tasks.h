@@ -54,7 +54,9 @@ bool netSpawn(NetKind k, void* arg);
 // Reap parked tasks; report one that has not parked within its kind's
 // threshold (logic/net_reap netReapStuckMs), which then no longer holds the
 // optional slot.
-void netReapLoop(uint32_t nowMs);
+// Reads millis() itself, like netSpawn() and netSpawnAllowed(): loop()'s
+// `now` is older than a spawn made in a tap handler (code review round 2, N1).
+void netReapLoop();
 
 uint32_t netTasksStuckNow();         // airradar_net_tasks_stuck (a gauge)
 uint32_t netStackInternalTotal();    // airradar_net_stack_internal_total

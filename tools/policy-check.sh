@@ -512,7 +512,7 @@ done < <(git ls-files -- 'firmware/AirRadar/*.ino' 'firmware/AirRadar/*.c' 'firm
 # (and IDF would spawn a helper task to free a WithCaps stack); a second
 # creator escapes the cap and the release-ELF closure check. So nothing else
 # under net/ names xTaskCreate* or vTaskDelete*, in code (the same lexer as
-# fatfs-owner: comments and string contents do not count). core/heaptrap.cpp
+# fatfs-owner: comments and string contents do not count). svc/heaptrap.cpp
 # creates its own task and is outside net/ on purpose.
 NT_RE="${FS_W}(xTaskCreate[A-Za-z]*|vTaskDelete[A-Za-z]*)[[:space:]]*\\("
 while IFS= read -r f; do

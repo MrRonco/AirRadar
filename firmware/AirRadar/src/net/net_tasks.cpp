@@ -80,8 +80,9 @@ void netTaskPark(NetKind k) {
   for (;;) vTaskSuspend(NULL);
 }
 
-void netReapLoop(uint32_t nowMs) {
+void netReapLoop() {
   ensureInit();
+  const uint32_t nowMs = millis();   // the spawn stamps' time base (review round 2, N1)
   for (int i = 0; i < NK_COUNT; i++) {
     const NetKind k = (NetKind)i;
     if (netReapKindFree(s_reap, k)) continue;

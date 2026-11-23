@@ -176,6 +176,29 @@ TEST(net_reap_may_spawn_enforces_the_cap) {
   CHECK(!netReapMaySpawn(r, (NetKind)99));
 }
 
+// Code review round 2, N1: a tap-selected route spawns inside
+// lv_timer_handler(), after loop() took `now`, so its spawn stamp is LATER
+// than the `now` the reaper is handed. That is a task 0 ms old, not one
+// 49 days old: not stuck, not relieved, not counted.
+TEST(net_reap_a_spawn_stamped_after_now_is_not_stuck) {
+  NetReap r = fresh();
+  netReapStarted(r, NK_ROUTE, false, 10000);
+  for (uint32_t back = 1; back <= 2000; back += 7)
+    CHECK_EQ((int)netReapStep(r, NK_ROUTE, false, false, 10000 - back), (int)NRA_NONE);
+  CHECK_EQ(r.stuckTotal, 0u);
+  CHECK_EQ((int)netReapStuckMask(r), 0);
+  CHECK_EQ((int)netReapReliefMask(r), 0);
+  CHECK(!netReapMaySpawn(r, NK_ISS));           // still holds the optional slot
+  // Across the wrap as well.
+  NetReap w = fresh();
+  netReapStarted(w, NK_LOGO, false, 0x00000010u);
+  CHECK_EQ((int)netReapStep(w, NK_LOGO, false, false, 0xFFFFFFF0u), (int)NRA_NONE);
+  CHECK_EQ(w.stuckTotal, 0u);
+  // It is still reported once it really is old.
+  CHECK_EQ((int)netReapStep(r, NK_ROUTE, false, false, 10000 + AR_NET_TASK_STUCK_MS),
+           (int)NRA_STUCK);
+}
+
 TEST(net_reap_counts_the_internal_stack_fallback) {
   NetReap r = fresh();
   netReapStarted(r, NK_WX, true, 0);

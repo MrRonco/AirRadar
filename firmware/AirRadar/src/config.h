@@ -36,6 +36,8 @@
 #define AR_POLL_CLOUD_MS     8000         // cloud API courtesy — keep it
 #define AR_POLL_STATS_MS    15000         // feeder stats.json (msg rate)
 #define AR_POLL_WEATHER_MS  (15UL*60UL*1000UL)   // Open-Meteo
+// After a weather poll that got no answer (logic/wx_retry), doubling.
+#define AR_WX_RETRY_MS      30000UL
 #define AR_POLL_ISS_MS      15000         // open-notify
 // Background route walk: one adsbdb lookup per interval for a visible aircraft
 // that hasn't been tried yet. Routes used to resolve for the SELECTED aircraft

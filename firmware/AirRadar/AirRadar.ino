@@ -156,7 +156,7 @@ void loop() {
 
   // Rule 45: delete the network tasks that have parked, before anything below
   // asks whether it may spawn one. Loop context, as the reaper must be.
-  netReapLoop(now);
+  netReapLoop();
   STAGE(ST_WEB,    webLoop());
   STAGE(ST_FEEDER, feederLoop(now));
   STAGE(ST_ENRICH, enrichLoop(now));

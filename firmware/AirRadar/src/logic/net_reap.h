@@ -33,6 +33,18 @@
 // relieved at once (the lowest kinds), so the memory worst case is bounded:
 // see config.h. It is still never deleted until it parks.
 //
+// Two limits of relief, both accepted for RC9 (security review round 2,
+// R2-3). (1) Relief frees a cap slot, not the TLS slot: a stuck TLS task
+// still holds tlsTryAcquire()'s single session, so only the plain-HTTP ISS
+// task gets anything done beside it; releasing the slot from outside would
+// hand a second task the gate while the stuck one may still be inside its
+// session, which is the concurrent-TLS starvation the slot exists to prevent.
+// With the header and handshake bounds a TLS task is stuck only if a bound
+// is missed. (2) With two stuck kinds, only the lowest is relieved, so when a
+// lower kind sticks after a higher one, relief moves to it and the higher
+// one counts against the cap again. Relieving both would add a second
+// 12,800 B stack to the proven worst case; both are on the gauge either way.
+//
 // The slot of a kind is occupied from the spawn until the reap, so "one task
 // of each kind at a time" (CLAUDE.md "Threading contract") now holds for a
 // parked task as well, and net_cap counts parked tasks as alive.
@@ -72,6 +84,7 @@ uint8_t netReapAliveMask(const NetReap& r);
 void netReapStarted(NetReap& r, NetKind k, bool internalStack, uint32_t nowMs);
 // One pass's decision for kind k. parked: the task's park flag. suspended:
 // eTaskGetState() == eSuspended. NRA_REAP frees the slot and counts the reap.
+// A spawn stamped after nowMs is not stuck (its age is negative, not huge).
 NetReapAct netReapStep(NetReap& r, NetKind k, bool parked, bool suspended, uint32_t nowMs);
 // How long a task of kind k may run before it is reported stuck.
 uint32_t netReapStuckMs(NetKind k);

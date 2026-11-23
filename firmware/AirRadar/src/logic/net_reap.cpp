@@ -48,7 +48,11 @@ NetReapAct netReapStep(NetReap& r, NetKind k, bool parked, bool suspended, uint3
     r.reapedTotal++;
     return NRA_REAP;
   }
-  if (!s.stuckReported && (uint32_t)(nowMs - s.spawnMs) >= netReapStuckMs(k)) {
+  // Signed (code review round 2, N1): a spawn stamped after the caller's
+  // `now` (a tap handler spawning after loop() read millis()) is 0 ms old,
+  // not 49 days old. Every threshold is far below INT32_MAX.
+  const int32_t age = (int32_t)(nowMs - s.spawnMs);
+  if (!s.stuckReported && age >= 0 && (uint32_t)age >= netReapStuckMs(k)) {
     s.stuckReported = true;
     r.stuckTotal++;
     return NRA_STUCK;

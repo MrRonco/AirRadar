@@ -23,6 +23,7 @@
 #include "deadline_client.h"
 #include "deadline_stream.h"
 #include "../logic/route_table.h"
+#include "../logic/wx_retry.h"
 
 // ---------- file-local constants ----------
 static const uint32_t kHttpTimeoutMs = 8000;   // internet convention (8..12 s)
@@ -72,10 +73,14 @@ static WxJob         s_wxJob;                  // written in loop ctx before spa
 static volatile bool s_wxBusy   = false;       // wx task alive
 static bool          s_wxForce  = true;        // loop-ctx only: fetch ASAP
 static uint32_t      s_wxLastKick = 0;
-// Set by wxTask when it loses the TLS gate after being spawned. Without it the
-// task silently consumed its 15-minute slot, so one lost race meant no weather
-// for the rest of the boot (field-observed: wx.valid stayed false all session).
-static volatile bool s_wxRetrySoon = false;
+// Set by the wx task as its last write before s_wxBusy: how it ended. loop()
+// then schedules the next poll from it (logic/wx_retry). A lost TLS race used
+// to be the only non-answer that retried soon; a transport error or a header
+// cut (code review round 2, N2) swallowed the 15-minute slot, and before that
+// one lost race meant no weather for the rest of the boot.
+static volatile bool      s_wxDone = false;
+static volatile WxOutcome s_wxOutcome = WXO_OK;
+static WxRetry            s_wxRetry = {AR_WX_RETRY_MS};   // loop-ctx only
 
 // ---------- ISS job/flags ----------
 static volatile bool s_issBusy    = false;     // iss task alive
@@ -177,6 +182,7 @@ extern "C" void wxTaskEntry(void*) {
   {
   DynamicJsonDocument doc(kWxDocBytes);
   bool deferred = false;
+  WxOutcome outcome = WXO_FAILED;
   if (httpsGetJson(url, doc, nullptr, "wx", nullptr, &deferred)) {
     JsonVariantConst cur = doc["current"];
     if (!cur.isNull() && cur["temperature_2m"].is<float>()) {
@@ -195,12 +201,15 @@ extern "C" void wxTaskEntry(void*) {
       portEXIT_CRITICAL(&g_dataMux);
       Serial.printf("[enrich] wx %.1fC wind %.0fkm/h @%d wmo %d\n",
                     tempC, windKmh, windDir, wmo);
+      outcome = WXO_OK;
     } else {
       Serial.println("[enrich] wx: payload missing 'current' block");
     }
   } else if (deferred) {
-    s_wxRetrySoon = true;   // don't swallow the 15-minute slot over a lost race
+    outcome = WXO_DEFERRED;                    // a lost race, not a bad provider
   }
+  s_wxOutcome = outcome;
+  s_wxDone = true;                             // before s_wxBusy: loop reads them in turn
   }                                            // <-- doc destructor runs HERE
   s_wxBusy = false;
   netTaskPark(NK_WX);
@@ -513,9 +522,9 @@ void enrichLoop(uint32_t nowMs) {
   if (!g_wifiUp) return;
 
   // Weather: cadence AR_POLL_WEATHER_MS, or forced by enrichKickWeather().
-  if (s_wxRetrySoon && !s_wxBusy) {            // task lost the gate: re-arm short
-    s_wxRetrySoon = false;
-    s_wxLastKick = nowMs - AR_POLL_WEATHER_MS + kTlsRetryMs;
+  if (s_wxDone && !s_wxBusy) {                 // a task ended: schedule from how
+    s_wxDone = false;
+    s_wxLastKick = nowMs - AR_POLL_WEATHER_MS + wxRetryAfterMs(s_wxRetry, s_wxOutcome);
   }
   if (g_set.wxEn && !s_wxBusy &&
       (s_wxForce || nowMs - s_wxLastKick >= AR_POLL_WEATHER_MS)) {
