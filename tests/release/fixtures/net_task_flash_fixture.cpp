@@ -49,6 +49,24 @@ static const VoidFn romtbl[2] = {romNop, Cache_Disable_ICache};
 #ifdef MUT_ROM_ALIAS
 extern "C" void A_spi_write_enable(void*);
 #endif
+// Review round 3 (R3-1): the ROM's USB DFU flash writer, which no prefix and
+// no pattern word named.
+#ifdef MUT_DFU
+extern "C" int dfu_updater_feed(const void*, unsigned);
+#endif
+// Review round 3 (R3-2): stdio's flush-all walks every open FILE, a FATFS one
+// that loop() holds included, and writes through the allowed esp_vfs_write.
+#ifdef MUT_FFLUSH
+extern "C" NOINLINE int fflush(void* f) { sink = (unsigned)f; return 0; }
+#endif
+#ifdef MUT_FWALK
+extern "C" NOINLINE int _fwalk_sglue(void* r, int (*fn)(void*, void*), void* g) {
+  sink = (unsigned)r + (unsigned)fn + (unsigned)g; return 0;
+}
+#endif
+#ifdef MUT_SYNC
+extern "C" NOINLINE void sync(void) { sink = 2; }
+#endif
 // A ROM name no prefix lists: the ROM's own entry for Cache_Suspend_DCache.
 #ifdef MUT_ROM_PATTERN
 extern "C" unsigned rom_Cache_Suspend_DCache(void);
@@ -168,6 +186,18 @@ NOINLINE void mapFetchTaskEntry(void*) {
 #endif
 #ifdef MUT_ROM_PATTERN
   sink = rom_Cache_Suspend_DCache();
+#endif
+#ifdef MUT_DFU
+  sink = dfu_updater_feed(nullptr, sink);
+#endif
+#ifdef MUT_FFLUSH
+  fflush(nullptr);
+#endif
+#ifdef MUT_FWALK
+  _fwalk_sglue(nullptr, nullptr, nullptr);
+#endif
+#ifdef MUT_SYNC
+  sync();
 #endif
 }
 #ifdef MUT_TABLE_ORDER

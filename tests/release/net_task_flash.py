@@ -90,6 +90,12 @@ FORBIDDEN_EXACT = {
     "rmdir", "_rmdir_r", "stat", "_stat_r", "lstat", "truncate", "ftruncate", "remove",
     "access", "_access_r", "utime", "_utime_r", "chmod", "_chmod_r", "chdir", "creat",
     "_creat_r", "fsync", "_fsync_r", "statvfs", "realpath",
+    # Review round 3, R3-2: stdio's flush-all and sync walk every open FILE,
+    # a FATFS one that loop() holds included, and write it through the
+    # allowed fd-based esp_vfs_write. No real closure reaches any of them
+    # (they reach only _fflush_r, on the stream being printed to). A task
+    # that wants its log out uses Serial.flush(), or nothing.
+    "fflush", "fcloseall", "_fcloseall_r", "sync", "_fwalk_sglue", "_fwalk_reent", "_fwalk",
 }
 # Exact names under a forbidden prefix that are not flash operations, each
 # with its reason. Printed when a closure reaches one.
@@ -137,7 +143,9 @@ ROM_CODE = (0x40000000, 0x40060000)
 # rom_Cache_Freeze_DCache_Enable matched none). So every name at a ROM code
 # address the closure reaches is judged by this pattern too, and one that
 # matches must be listed in ROM_REVIEWED with its reason.
-ROM_SUSPECT = re.compile(r"spi|flash|cache|mmu|efuse|opi", re.IGNORECASE)
+# Round 3, R3-1 added dfu (the ROM's USB DFU flash writer, dfu_updater_*) and
+# secure_boot (ets_secure_boot_*, which reads and revokes keys in eFuse).
+ROM_SUSPECT = re.compile(r"spi|flash|cache|mmu|efuse|opi|dfu|secure_boot", re.IGNORECASE)
 # ROM names the closures reach that match ROM_SUSPECT and keep the cache on,
 # each checked against esp32s3/rom/cache.h (core 3.3.10). Printed when reached.
 ROM_REVIEWED = {
@@ -153,7 +161,11 @@ ROM_REVIEWED = {
 JX_ALLOW = {}
 TERMINAL = ("abort", "__assert_func", "esp_system_abort", "panic_abort", "esp_panic_handler",
             "_esp_error_check_failed", "__cxa_throw", "__cxa_rethrow", "std::terminate()",
-            "__cxa_pure_virtual", "__stack_chk_fail")
+            "__cxa_pure_virtual", "__stack_chk_fail",
+            # newlib's atexit hook, stored by global_stdio_init: the exit path,
+            # which never runs in a task (review round 3, R3-2). Its body is
+            # _fwalk_sglue, which is forbidden everywhere else.
+            "stdio_exit_handler")
 
 HEAD = re.compile(r"^([0-9a-f]+) <(.+)>:$")
 INSN = re.compile(r"^\s*([0-9a-f]+):\t[0-9a-f ]+?\s*\t(\S+)\s*(.*)$")

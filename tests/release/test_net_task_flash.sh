@@ -75,6 +75,11 @@ build romalias -DMUT_ROM_ALIAS -Wl,--defsym=A_spi_write_enable=0x40000a44 \
 expect romalias 1 "mapFetchTaskEntry reaches esp_rom_spiflash_write_enable"
 build rompat -DMUT_ROM_PATTERN -Wl,--defsym=rom_Cache_Suspend_DCache=0x400018b4
 expect rompat 1 "mapFetchTaskEntry reaches rom_Cache_Suspend_DCache"
+build dfu -DMUT_DFU -Wl,--defsym=dfu_updater_feed=0x400027d8
+expect dfu 1 "mapFetchTaskEntry reaches dfu_updater_feed"
+build fflush -DMUT_FFLUSH;              expect fflush 1 "mapFetchTaskEntry reaches fflush"
+build fwalk -DMUT_FWALK;                expect fwalk 1 "mapFetchTaskEntry reaches _fwalk_sglue"
+build sync -DMUT_SYNC;                  expect sync 1 "mapFetchTaskEntry reaches sync"
 
 # nm and the demangler must agree line for line (review round 1, L2): drop
 # one demangled line and the check must refuse rather than shift every name.
