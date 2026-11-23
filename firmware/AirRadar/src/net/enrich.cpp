@@ -80,7 +80,7 @@ static uint32_t      s_wxLastKick = 0;
 // one lost race meant no weather for the rest of the boot.
 static volatile bool      s_wxDone = false;
 static volatile WxOutcome s_wxOutcome = WXO_OK;
-static WxRetry            s_wxRetry = {AR_WX_RETRY_MS};   // loop-ctx only
+static WxRetry            s_wxRetry = {AR_WX_FAIL_MS};    // loop-ctx only
 
 // ---------- ISS job/flags ----------
 static volatile bool s_issBusy    = false;     // iss task alive
@@ -546,6 +546,8 @@ void enrichLoop(uint32_t nowMs) {
       s_wxBusy = true;
       if (!netSpawn(NK_WX, NULL)) {
         s_wxBusy = false;
+        // Not the 15 min this pass just stamped (code review round 3, N5).
+        s_wxLastKick = nowMs - AR_POLL_WEATHER_MS + wxRetryAfterMs(s_wxRetry, WXO_NOT_STARTED);
         Serial.println("[enrich] wx: task spawn failed");
       }
     }
