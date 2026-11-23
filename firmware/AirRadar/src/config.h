@@ -58,6 +58,29 @@
 #define AR_MAX_FAVS           3
 #define AR_WATCHLIST_LEN     48           // comma-separated prefixes
 #define AR_NET_TASK_STACK  12288          // TLS needs headroom
+// Network tasks (rule 45, net/net_tasks.cpp). The heap-dip diagnostic
+// (v7.3.0 RC8) found 36% of the deepest internal drop was three of these
+// stacks at 12,800 B each, so the stack lives in PSRAM and only the ~350 B
+// TCB stays internal; a task whose PSRAM stack cannot be had gets an internal
+// one, counted (airradar_net_stack_internal_total). And at most the feeder
+// plus AR_NET_OPTIONAL_MAX others are alive at once (logic/net_cap): the
+// third task, with its connection blocks, was the rest of that drop.
+#define AR_NET_TASK_PRIO        1         // every network task, as before
+#define AR_NET_TASK_CORE        0         // threading contract: tasks on core 0
+#define AR_NET_OPTIONAL_MAX     1         // route, wx, iss, logo, mapfetch: one at a time
+// A deferred kind keeps its place in the queue (oldest first, logic/net_cap)
+// while it keeps asking; one that has not asked for this long has given up.
+// It must outlast the longest retry below plus a long loop pass (a 300 ms
+// flash write, rule 22).
+#define AR_NET_WANT_TTL_MS   3000
+// How soon a deferred route lookup or map fetch asks again. wx, iss and logo
+// simply stay due and ask on the next loop pass.
+#define AR_NET_DEFER_RETRY_MS 500
+// A task that has not parked this long after its spawn is reported once on
+// the console and on /metrics (airradar_net_task_stuck_total) and is never
+// deleted: only a parked task can be proven not to be running. Longer than
+// any legitimate fetch: a 15-tile map with handshakes and its deadlines.
+#define AR_NET_TASK_STUCK_MS (5UL * 60UL * 1000UL)
 
 // ============================================================
 //  Screen geometry (800x480) — matches the browser-verified mock 1:1
