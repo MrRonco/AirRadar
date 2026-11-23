@@ -60,7 +60,14 @@ int heapHoReserve(HeapHandover* h, uint8_t kind, bool mustKeep) {
   return (int)(h->q[kind].head % h->q[kind].cap);   // head: only this side writes it
 }
 
-void heapHoPublish(HeapHandover* h, uint8_t kind) {
+unsigned heapHoSpare(const HeapHandover* h) {           // RED stub: round 0's reserve
+  const unsigned f = heapHoFree(h, HOK_SNAP);
+  return f > AR_HEAPTRAP_EDGE_RESERVE ? f - AR_HEAPTRAP_EDGE_RESERVE : 0;
+}
+
+int heapHoReserveMin(HeapHandover* h) { return heapHoReserve(h, HOK_SNAP, true); }   // RED stub
+
+void heapHoPublish(HeapHandover* h, uint8_t kind, bool) {
   if (kind >= HOK_N) return;
   HeapQ* q = &h->q[kind];
   q->seq[q->head % q->cap] = h->seq++;
@@ -113,9 +120,9 @@ void heapHoReadDone(HeapHandover* h, HeapHoReader* r) {
 
 // ================================================ episode event -> plan
 
-HeapEvPlan heapTrapOnEvent(HeapHandover* h, uint8_t ev, bool haveBuffers,
-                           uint8_t snapsThisEpisode) {
-  HeapEvPlan p{false, false, 0, 0};
+HeapEvPlan heapTrapOnEvent(HeapHandover* h, uint8_t ev, bool haveBuffers, const HeapDip* d) {
+  const uint8_t snapsThisEpisode = d ? d->snaps : 1;
+  HeapEvPlan p{false, false, 0, 0, 0};
   int slot = -1;
   switch (ev) {
     case HDE_ENTER:

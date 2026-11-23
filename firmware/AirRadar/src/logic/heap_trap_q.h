@@ -52,10 +52,16 @@ struct HeapQ {
 struct HeapHandover {
   HeapQ    q[HOK_N];
   uint32_t seq;          // the next record's number (the sampler only)
+  uint32_t published;    // records published so far = seq, stored LAST with
+                         //  release semantics (review round 1, L-1)
+  uint8_t  snapFirst[AR_HEAPTRAP_Q_MAX];   // capture slot holds an episode's edge
   uint32_t overflow;     // records lost on a full ring: part of
                          //  airradar_heaptrap_overflow_total (rule 18:
                          //  written through heapTrapSlotOffer only)
+  uint32_t deeperSkipped;   // airradar_heaptrap_deeper_skipped_total (rule 18:
+                            //  written in heapTrapOnEvent only)
 };
+struct HeapDip;
 
 void heapHoInit(HeapHandover* h);
 // Slots of `kind` free for the sampler to write. 0 for an unknown kind.
@@ -70,7 +76,13 @@ bool heapHoIdle(const HeapHandover* h);
 int heapHoReserve(HeapHandover* h, uint8_t kind, bool mustKeep);
 // The sampler has written the slot heapHoReserve() gave: number it and hand
 // it to loop() (release store of the head, LAST).
-void heapHoPublish(HeapHandover* h, uint8_t kind);
+// firstCapture: a capture that is its episode's edge (index 1 of a dip).
+void heapHoPublish(HeapHandover* h, uint8_t kind, bool firstCapture = false);
+// Free capture slots beyond those held for the edges of the next
+// AR_HEAPTRAP_EDGE_GUARANTEE episodes: what a deeper or min capture may use.
+unsigned heapHoSpare(const HeapHandover* h);
+// A new-minimum capture: a spare capture slot, or -1 counted as a loss.
+int heapHoReserveMin(HeapHandover* h);
 
 // What loop() is printing: the entry (kind, slot, sequence number) and the
 // next line of it. One entry is printed at a time, start to end.
@@ -94,6 +106,7 @@ struct HeapEvPlan {
   bool capture;      // take a snapshot into snapSlot now
   bool endRecord;    // write the episode's end record into endSlot now
   uint8_t snapSlot, endSlot;
+  uint32_t deeperMissed;   // RECOVER: deeper captures this episode did not get
 };
 // ev is a HeapDipEvent; snapsThisEpisode is HeapDip.snaps. An edge capture
 // (ENTER, or a DEEPER while the episode has none yet) that finds no slot is
@@ -103,5 +116,4 @@ struct HeapEvPlan {
 // (when there are buffers to capture into) and an end record that finds its
 // ring full are losses, counted in h->overflow. The caller writes the slots
 // and then calls heapHoPublish() for each.
-HeapEvPlan heapTrapOnEvent(HeapHandover* h, uint8_t ev, bool haveBuffers,
-                           uint8_t snapsThisEpisode);
+HeapEvPlan heapTrapOnEvent(HeapHandover* h, uint8_t ev, bool haveBuffers, const HeapDip* d);

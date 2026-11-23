@@ -52,6 +52,8 @@ void heapDipSnapTaken(HeapDip* d, uint32_t freeBytes) {
   d->snapFree = freeBytes;
 }
 
+uint32_t heapDipDeeperMissed(const HeapDip*) { return 0; }   // RED stub
+
 bool heapTrapSlotOffer(bool slotFree, bool mustKeep, uint32_t* overflow) {
   if (slotFree) return true;
   if (mustKeep && overflow) (*overflow)++;
