@@ -523,6 +523,28 @@ while IFS= read -r f; do
   done < <(FS_RE=$NT_RE FS_INC='^[[:cntrl:]]$' awk "$FS_LEX" "$f")
 done < <(git ls-files -- 'firmware/AirRadar/src/net/*')
 
+# ---- stdio-redirect --------------------------------------------------------------------------
+# Rule 45 (security review round 3, R3-2): the release-ELF check allows a
+# network task's fd-based writes (esp_vfs_write and its siblings are newlib's
+# _write_r under a second name, reached by every log line), which is safe only
+# while no stream or log sink points at a file. One call anywhere would do it,
+# in setup() as easily as in a task, and the ELF check would still pass,
+# because the tasks only call esp_log. So no firmware source names a stream
+# redirection or a log-sink swap, in code. SR_ALLOW lists files reviewed to do
+# one (space-separated, each with its reason here); there are none.
+SR_ALLOW=" "
+SR_RE="${FS_W}(_?freopen(_r)?|esp_log_set_vprintf|dup2|_?fdopen(_r)?)[[:space:]]*\\("
+while IFS= read -r f; do
+  case "$SR_ALLOW" in *" $f "*) continue ;; esac
+  [ -f "$f" ] || continue
+  while IFS= read -r ln; do
+    [ -n "$ln" ] && fail stdio-redirect "$f:$ln"
+  done < <(FS_RE=$SR_RE FS_INC='^[[:cntrl:]]$' awk "$FS_LEX" "$f")
+done < <(git ls-files -- 'firmware/AirRadar/*.ino' 'firmware/AirRadar/*.c' 'firmware/AirRadar/*.cc' \
+           'firmware/AirRadar/*.cpp' 'firmware/AirRadar/*.cxx' 'firmware/AirRadar/*.h' \
+           'firmware/AirRadar/*.hh' 'firmware/AirRadar/*.hpp' 'firmware/AirRadar/*.hxx' \
+           'firmware/AirRadar/*.inc' 'firmware/AirRadar/*.ipp' 'firmware/AirRadar/*.tpp')
+
 # ---- net-tls-bounds --------------------------------------------------------------------------
 # Security review round 1, M3: one network task that never finishes used to
 # block only its kind; with the two-task cap it held the optional slot. So a

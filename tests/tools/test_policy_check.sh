@@ -361,6 +361,40 @@ for SH in $BASHES; do
   [ $rc -eq 0 ] && ok "$tag net-tls-bounds allows a bounded client, a reference and a comment" ||
     bad "$tag net-tls-bounds allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
 
+  # -- stdio-redirect (security round 3, R3-2): the release ELF check allows a
+  # task's fd-based console writes, which are safe only while no stream points
+  # at a file. Pointing one there is a single call anywhere in the firmware,
+  # in setup() as easily as in a task, so the rule is repo-wide.
+  for v in "AirRadar.ino|  freopen(\"/ffat/log\", \"w\", stdout);" \
+           "src/svc/web.cpp|  esp_log_set_vprintf(fileLog);" \
+           "src/core/state.cpp|  dup2(fd, 1);" \
+           "src/net/logos.h|  FILE* f = fdopen(fd, \"w\");" \
+           "src/ui/ui_main.cpp|  _freopen_r(r, p, \"a\", stderr);"; do
+    file=${v%%|*}; code=${v#*|}
+    fixdir "sr"; mkfixture "$F"
+    mkdir -p "$(dirname "$F/firmware/AirRadar/$file")"
+    # An include first, as for net-task-owner: a broken include test aborts the
+    # awk before the hit, and this case fails instead of passing quietly.
+    { echo '#include <Arduino.h>'; echo "$code"; } > "$F/firmware/AirRadar/$file"
+    commit_all "$F" "redirect $file"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    if [ $rc -ne 0 ] && grep -q "FAIL \[stdio-redirect\] firmware/AirRadar/$file:2" "$T/out" &&
+       [ "$(grep -c "FAIL \[stdio-redirect\]" "$T/out")" -eq 1 ]; then
+      ok "$tag stdio-redirect fails on $file: ${code:0:28}"
+    else
+      bad "$tag stdio-redirect on $file (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    fi
+  done
+  fixdir "sr-ok"; mkfixture "$F"
+  mkdir -p "$F/$SRC/svc"
+  printf '%s\n' '// never freopen(stdout) or esp_log_set_vprintf() here' \
+    'Serial.println("dup2 failed");' 'int myfdopenCount = 0;' 'void x() { Serial.flush(); }' \
+    > "$F/$SRC/svc/web.cpp"
+  commit_all "$F" "redirect ok"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -eq 0 ] && ok "$tag stdio-redirect allows comments, strings and longer names" ||
+    bad "$tag stdio-redirect allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
+
   # -- L10: an identifier inside a flasher binary must fail the gate ----------------
   fixdir "l10"; mkfixture "$F"
   mkbin "$F/flasher/fw.bin" "$ID1"
