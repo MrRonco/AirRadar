@@ -43,7 +43,10 @@ enum NetCapVerdict : uint8_t {
 };
 
 void netCapInit(NetCap& c);
-// aliveMask: netReapAliveMask(). A grant reserves nothing: the caller spawns
-// in the same loop pass, or not at all (its own TLS gate shut, say), and the
-// next ask sees whatever it did.
-NetCapVerdict netCapAsk(NetCap& c, NetKind k, uint8_t aliveMask, uint32_t nowMs);
+// aliveMask: netReapAliveMask(). reliefMask: netReapReliefMask(), the alive
+// kinds that no longer count against the cap (reported stuck); they stay
+// busy for their own kind. A grant reserves nothing: the caller spawns in the
+// same loop pass, or not at all (its own TLS gate shut, say), and the next
+// ask sees whatever it did.
+NetCapVerdict netCapAsk(NetCap& c, NetKind k, uint8_t aliveMask, uint32_t nowMs,
+                        uint8_t reliefMask = 0);

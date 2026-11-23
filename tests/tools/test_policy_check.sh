@@ -296,6 +296,71 @@ for SH in $BASHES; do
     ok "$tag fatfs-owner sees code after a block comment closes" ||
     bad "$tag fatfs-owner after a block comment (rc $rc): $(grep FAIL "$T/out" | head -2)"
 
+  # -- net-task-owner (code review round 1, M4): only net/net_tasks.cpp creates
+  # or deletes a task under net/, so every network task goes through
+  # netSpawn() and is reaped, never self-deleted (rule 45).
+  for v in "net/enrich.cpp|  vTaskDelete(NULL);" \
+           "net/logos.cpp|  xTaskCreatePinnedToCore(logoTask, \"logo\", 12288, NULL, 1, NULL, 0);" \
+           "net/tile_task.cpp|  xTaskCreatePinnedToCoreWithCaps(f, \"m\", 1, 0, 1, &h, 0, caps);" \
+           "net/feeder.cpp|  vTaskDeleteWithCaps(h);" \
+           "net/enrich.h|  inline void bye() { vTaskDelete (NULL); }"; do
+    file=${v%%|*}; code=${v#*|}
+    fixdir "nto"; mkfixture "$F"
+    mkdir -p "$(dirname "$F/$SRC/$file")"
+    # An include first: an awk that cannot compile the include test aborts
+    # there, before the hit, and this case fails instead of passing quietly.
+    { echo '#include <Arduino.h>'; echo "$code"; } > "$F/$SRC/$file"; commit_all "$F" "task $file"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    if [ $rc -ne 0 ] && grep -q "FAIL \[net-task-owner\] $SRC/$file:2" "$T/out" &&
+       [ "$(grep -c "FAIL \[net-task-owner\]" "$T/out")" -eq 1 ]; then
+      ok "$tag net-task-owner fails on $file: ${code:0:28}"
+    else
+      bad "$tag net-task-owner on $file (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    fi
+  done
+  fixdir "nto-ok"; mkfixture "$F"
+  printf '%s\n' '// fixture' 'void a() { xTaskCreatePinnedToCoreWithCaps(f, "n", 1, 0, 1, &h, 0, c); }' \
+    'void b() { vTaskDeleteWithCaps(h); }' > "$F/$SRC/net/net_tasks.cpp"
+  printf '%s\n' '// v7.2 ended with vTaskDelete(NULL); netTaskPark() now' \
+    'Serial.println("xTaskCreate failed");' 'int myxTaskCreateCount = 0;' \
+    > "$F/$SRC/net/enrich.cpp"
+  mkdir -p "$F/$SRC/core"
+  printf '%s\n' 'void t() { xTaskCreatePinnedToCore(trapTask, "trap", 4096, 0, 1, 0, 1); }' \
+    > "$F/$SRC/core/heaptrap.cpp"
+  commit_all "$F" "task owners"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -eq 0 ] && ok "$tag net-task-owner allows net_tasks.cpp, comments, strings and core/" ||
+    bad "$tag net-task-owner allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
+
+  # -- net-tls-bounds (security round 1, M3): a TLS client under net/ is a
+  # DeadlineClient (the header deadline) and sets its handshake timeout (the
+  # core's default is 120 s) within three lines of its declaration.
+  for v in "net/logos.cpp|  WiFiClientSecure client;|2" \
+           "net/enrich.cpp|  NetworkClientSecure c;|2" \
+           "net/tile_fetch.cpp|  DeadlineClient<WiFiClientSecure> client;|2"; do
+    file=${v%%|*}; rest=${v#*|}; code=${rest%|*}; line=${rest##*|}
+    fixdir "ntb"; mkfixture "$F"
+    mkdir -p "$(dirname "$F/$SRC/$file")"
+    { echo '#include <Arduino.h>'; echo "$code"; echo '  client.setInsecure();'; } > "$F/$SRC/$file"
+    commit_all "$F" "tls $file"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    if [ $rc -ne 0 ] && grep -q "FAIL \[net-tls-bounds\] $SRC/$file:$line" "$T/out" &&
+       [ "$(grep -c "FAIL \[net-tls-bounds\]" "$T/out")" -eq 1 ]; then
+      ok "$tag net-tls-bounds fails on $file: ${code:0:36}"
+    else
+      bad "$tag net-tls-bounds on $file (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    fi
+  done
+  fixdir "ntb-ok"; mkfixture "$F"
+  printf '%s\n' '// fixture' '  DeadlineClient<WiFiClientSecure> client;' '  client.setInsecure();' \
+    '  client.setHandshakeTimeout(AR_TLS_HANDSHAKE_S);' \
+    'static bool y(WiFiClientSecure& client, bool& held);   // a reference, not a client' \
+    '// WiFiClientSecure client; in a comment' > "$F/$SRC/net/logos.cpp"
+  commit_all "$F" "tls ok"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -eq 0 ] && ok "$tag net-tls-bounds allows a bounded client, a reference and a comment" ||
+    bad "$tag net-tls-bounds allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
+
   # -- L10: an identifier inside a flasher binary must fail the gate ----------------
   fixdir "l10"; mkfixture "$F"
   mkbin "$F/flasher/fw.bin" "$ID1"

@@ -7,7 +7,10 @@
 // counted, when PSRAM cannot supply one. A PSRAM-stack task must never run
 // code that disables the cache: no FATFS, NVS, esp_partition, OTA or
 // spi_flash call, directly or through anything it calls (rule 45;
-// tests/release/test_net_task_flash.sh checks the release ELF).
+// tests/release/net-task-flash.sh checks the release ELF).
+//
+// Nothing else in net/ creates or deletes a task (tools/policy-check.sh
+// forbids xTaskCreate* and vTaskDelete( there outside this file).
 //
 // A task never deletes itself. Its entry function finishes its scoped work
 // (rule 17), clears its busy flag, and calls netTaskPark(), which never
@@ -37,17 +40,23 @@ void mapFetchTaskEntry(void* arg);   // net/maptiles.cpp
 
 // May a task of kind k be created now? false: a task of the kind still exists
 // (running, or parked and not yet reaped), or the two-task cap (logic/net_cap)
-// deferred it. The feeder is never deferred by the cap.
-bool netSpawnAllowed(NetKind k, uint32_t nowMs);
-// Create the task of kind k with `arg`. false: no task (not even with an
-// internal stack, or the kind is occupied); the caller clears its busy flag.
-bool netSpawn(NetKind k, void* arg, uint32_t nowMs);
+// deferred it. The feeder is never deferred by the cap. Reads millis()
+// itself, so every ask in the want queue has one time base (code review
+// round 1, M1).
+bool netSpawnAllowed(NetKind k);
+// Create the task of kind k with `arg`. false: no task (the kind is occupied,
+// the cap is full -- logic/net_reap netReapMaySpawn, checked here as well as
+// by netSpawnAllowed() -- or not even an internal stack could be had); the
+// caller clears its busy flag.
+bool netSpawn(NetKind k, void* arg);
 // The task's last act: never returns.
 [[noreturn]] void netTaskPark(NetKind k);
-// Reap parked tasks; report one that has not parked in AR_NET_TASK_STUCK_MS.
+// Reap parked tasks; report one that has not parked within its kind's
+// threshold (logic/net_reap netReapStuckMs), which then no longer holds the
+// optional slot.
 void netReapLoop(uint32_t nowMs);
 
-uint8_t  netTasksAliveMask();        // bit k: a task of kind k exists
+uint32_t netTasksStuckNow();         // airradar_net_tasks_stuck (a gauge)
 uint32_t netStackInternalTotal();    // airradar_net_stack_internal_total
 uint32_t netSpawnDeferredTotal();    // airradar_net_spawn_deferred_total
 uint32_t netTaskStuckTotal();        // airradar_net_task_stuck_total

@@ -25,8 +25,13 @@
 //     vTaskSuspend(NULL)) is required as well, so a task that some library
 //     suspended mid-work is never taken for a finished one.
 // A task that is not both parked and suspended is never reaped. One that
-// stays that way for AR_NET_TASK_STUCK_MS after its spawn is reported, once,
-// and its kind stays occupied, as an unfinished task's busy flag did before.
+// stays that way for its kind's threshold (netReapStuckMs) after its spawn is
+// reported, once, and its kind stays occupied, as an unfinished task's busy
+// flag did before. A reported task is then RELIEVED (review round 1,
+// security M3): it stops counting against AR_NET_OPTIONAL_MAX, so the other
+// optional kinds run again beside it. At most AR_NET_STUCK_RELIEF_MAX are
+// relieved at once (the lowest kinds), so the memory worst case is bounded:
+// see config.h. It is still never deleted until it parks.
 //
 // The slot of a kind is occupied from the spawn until the reap, so "one task
 // of each kind at a time" (CLAUDE.md "Threading contract") now holds for a
@@ -68,3 +73,16 @@ void netReapStarted(NetReap& r, NetKind k, bool internalStack, uint32_t nowMs);
 // One pass's decision for kind k. parked: the task's park flag. suspended:
 // eTaskGetState() == eSuspended. NRA_REAP frees the slot and counts the reap.
 NetReapAct netReapStep(NetReap& r, NetKind k, bool parked, bool suspended, uint32_t nowMs);
+// How long a task of kind k may run before it is reported stuck.
+uint32_t netReapStuckMs(NetKind k);
+// Bit k set while a task of kind k exists and has been reported stuck
+// (the airradar_net_tasks_stuck gauge counts these).
+uint8_t netReapStuckMask(const NetReap& r);
+// The stuck optional tasks that no longer count against the cap: at most
+// AR_NET_STUCK_RELIEF_MAX of netReapStuckMask(), lowest kinds first.
+uint8_t netReapReliefMask(const NetReap& r);
+// May a task of kind k be created now? Its kind is free and, for an
+// optional kind, fewer than AR_NET_OPTIONAL_MAX optional tasks count
+// (relieved ones excluded). netSpawn()'s own check, behind the callers'
+// netSpawnAllowed() (code review round 1, M4).
+bool netReapMaySpawn(const NetReap& r, NetKind k);

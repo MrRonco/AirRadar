@@ -505,6 +505,55 @@ done < <(git ls-files -- 'firmware/AirRadar/*.ino' 'firmware/AirRadar/*.c' 'firm
            'firmware/AirRadar/*.hh' 'firmware/AirRadar/*.hpp' 'firmware/AirRadar/*.hxx' \
            'firmware/AirRadar/*.inc' 'firmware/AirRadar/*.ipp' 'firmware/AirRadar/*.tpp')
 
+# ---- net-task-owner --------------------------------------------------------------------------
+# Rule 45 (code review round 1, M4): every network task is created by
+# netSpawn() with a PSRAM stack and reaped by netReapLoop(), both in
+# net/net_tasks.cpp. A task that calls vTaskDelete(NULL) again skips the reap
+# (and IDF would spawn a helper task to free a WithCaps stack); a second
+# creator escapes the cap and the release-ELF closure check. So nothing else
+# under net/ names xTaskCreate* or vTaskDelete*, in code (the same lexer as
+# fatfs-owner: comments and string contents do not count). core/heaptrap.cpp
+# creates its own task and is outside net/ on purpose.
+NT_RE="${FS_W}(xTaskCreate[A-Za-z]*|vTaskDelete[A-Za-z]*)[[:space:]]*\\("
+while IFS= read -r f; do
+  [ "$f" = firmware/AirRadar/src/net/net_tasks.cpp ] && continue
+  [ -f "$f" ] || continue
+  while IFS= read -r ln; do
+    [ -n "$ln" ] && fail net-task-owner "$f:$ln"
+  done < <(FS_RE=$NT_RE FS_INC='^[[:cntrl:]]$' awk "$FS_LEX" "$f")
+done < <(git ls-files -- 'firmware/AirRadar/src/net/*')
+
+# ---- net-tls-bounds --------------------------------------------------------------------------
+# Security review round 1, M3: one network task that never finishes used to
+# block only its kind; with the two-task cap it held the optional slot. So a
+# TLS client under net/ is a DeadlineClient<> (its headers get a deadline,
+# net/deadline_client.h) and sets its handshake timeout -- the core's default
+# is 120 s -- within three lines of its declaration. A tripwire, as above: it
+# sees declarations, not every path a client could take.
+NB_BARE="${FS_W}(WiFiClientSecure|NetworkClientSecure)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*(;|\\(|\\{|=)"
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  while IFS= read -r ln; do
+    [ -n "$ln" ] && fail net-tls-bounds "$f:$ln a bare TLS client: use DeadlineClient<>"
+  done < <(FS_RE=$NB_BARE FS_INC='^[[:cntrl:]]$' awk "$FS_LEX" "$f")
+  while IFS= read -r ln; do
+    [ -n "$ln" ] && fail net-tls-bounds "$f:$ln no setHandshakeTimeout() within three lines"
+  done < <(awk '
+    { line[NR] = $0 }
+    match($0, /DeadlineClient<(WiFiClientSecure|NetworkClientSecure)>[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*;/) {
+      d = substr($0, RSTART, RLENGTH); sub(/^[^>]*>[ \t]+/, "", d); sub(/[ \t]*;$/, "", d)
+      pend[NR] = d
+    }
+    END {
+      for (n in pend) {
+        ok = 0
+        for (k = n + 1; k <= n + 3 && k <= NR; k++)
+          if (index(line[k], pend[n] ".setHandshakeTimeout(")) ok = 1
+        if (!ok) print n
+      }
+    }' "$f" | sort -n)
+done < <(git ls-files -- 'firmware/AirRadar/src/net/*.cpp' 'firmware/AirRadar/src/net/*.h')
+
 # ---- core-lock -------------------------------------------------------------------------------
 # Rule 42: the core's hostByName() clears lwIP's DNS cache without the TCPIP
 # core lock unless build_opt.h redirects it into src/net/dns_lock.cpp.

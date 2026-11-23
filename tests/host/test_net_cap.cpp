@@ -122,6 +122,45 @@ TEST(net_cap_queue_order_survives_the_millis_wrap) {
   CHECK_EQ((int)netCapAsk(c, NK_MAP, 0, t0 + 0x300u), (int)NCAP_GRANT);
 }
 
+// Code review round 1, M1: loop() and a tap handler stamp their asks from
+// different millis() reads, so a want can be stamped LATER than the ask that
+// checks it. That want is fresh, not 4 billion ms old: it must keep its place
+// and its single count.
+TEST(net_cap_a_want_stamped_after_the_asker_is_not_expired) {
+  NetCap c = freshCap();
+  CHECK_EQ((int)netCapAsk(c, NK_LOGO, bit(NK_ROUTE), 1000), (int)NCAP_DEFER);
+  CHECK_EQ((int)netCapAsk(c, NK_MAP, bit(NK_ROUTE), 1010), (int)NCAP_DEFER);
+  CHECK_EQ(c.deferredTotal, 2u);
+  // The slot frees. The map asks first with a fresh millis() (still behind
+  // the older logo want), then the logo with loop()'s earlier `now`.
+  CHECK_EQ((int)netCapAsk(c, NK_MAP, 0, 1120), (int)NCAP_DEFER);
+  CHECK_EQ((int)netCapAsk(c, NK_LOGO, 0, 1100), (int)NCAP_GRANT);
+  CHECK(c.wanting[NK_MAP]);                       // still queued
+  CHECK_EQ(c.wantSinceMs[NK_MAP], 1010u);         // in its old place
+  // The logo runs: the map waits on the same want, not a second one.
+  CHECK_EQ((int)netCapAsk(c, NK_MAP, bit(NK_LOGO), 1130), (int)NCAP_DEFER);
+  CHECK_EQ(c.deferredTotal, 2u);
+  // A newer kind still queues behind it.
+  CHECK_EQ((int)netCapAsk(c, NK_ROUTE, 0, 1140), (int)NCAP_DEFER);
+  CHECK_EQ((int)netCapAsk(c, NK_MAP, 0, 1150), (int)NCAP_GRANT);
+}
+
+// Security M3 / code M2: a task past its kind's stuck threshold (relief,
+// logic/net_reap) no longer holds the optional slot, but its own kind stays
+// busy: one stuck task blocks only its own kind again.
+TEST(net_cap_a_relieved_stuck_task_does_not_hold_the_slot) {
+  NetCap c = freshCap();
+  const uint8_t alive = bit(NK_ISS);
+  CHECK_EQ((int)netCapAsk(c, NK_ROUTE, alive, 100, 0), (int)NCAP_DEFER);
+  CHECK_EQ((int)netCapAsk(c, NK_ROUTE, alive, 200, bit(NK_ISS)), (int)NCAP_GRANT);
+  CHECK_EQ((int)netCapAsk(c, NK_ISS, alive, 300, bit(NK_ISS)), (int)NCAP_KIND_BUSY);
+  // Relief covers only the relieved kind: another live one still counts.
+  CHECK_EQ((int)netCapAsk(c, NK_WX, (uint8_t)(alive | bit(NK_LOGO)), 400, bit(NK_ISS)),
+           (int)NCAP_DEFER);
+  // A relief bit for a kind that is not alive changes nothing.
+  CHECK_EQ((int)netCapAsk(c, NK_LOGO, bit(NK_MAP), 500, bit(NK_ROUTE)), (int)NCAP_DEFER);
+}
+
 // ---- A loop() model: five optional kinds, asked in loop order ----
 // Each kind becomes due on its own cadence after its last spawn and then
 // asks every pass (wx, iss, logo stay due) or every AR_NET_DEFER_RETRY_MS

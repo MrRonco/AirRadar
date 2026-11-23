@@ -625,7 +625,7 @@ void feederLoop(uint32_t nowMs) {
   if (!s_kick && (nowMs - s_lastFetchStart) < cadence) return;
   // Rule 45: the last feeder task may be parked and not yet reaped. Never
   // deferred by the cap; the cadence is kept, so this poll runs next pass.
-  if (!netSpawnAllowed(NK_FEEDER, nowMs)) return;
+  if (!netSpawnAllowed(NK_FEEDER)) return;
   s_kick = false;
   s_lastFetchStart = nowMs;
 
@@ -656,7 +656,7 @@ void feederLoop(uint32_t nowMs) {
   }
 
   g_fetchInProgress = true;
-  if (!netSpawn(NK_FEEDER, &s_job, nowMs)) {
+  if (!netSpawn(NK_FEEDER, &s_job)) {
     g_fetchInProgress = false;
     Serial.println("[feeder] task spawn failed");
   }

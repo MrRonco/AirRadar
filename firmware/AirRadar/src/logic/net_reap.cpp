@@ -6,6 +6,16 @@
 
 static bool validKind(NetKind k) { return (unsigned)k < (unsigned)NK_COUNT; }
 
+static int popcount8(uint8_t m) {
+  int n = 0;
+  for (; m; m &= (uint8_t)(m - 1)) n++;
+  return n;
+}
+
+uint32_t netReapStuckMs(NetKind k) {
+  return k == NK_MAP ? (uint32_t)AR_NET_MAP_STUCK_MS : (uint32_t)AR_NET_TASK_STUCK_MS;
+}
+
 void netReapInit(NetReap& r) { memset(&r, 0, sizeof(r)); }
 
 bool netReapKindFree(const NetReap& r, NetKind k) {
@@ -38,10 +48,36 @@ NetReapAct netReapStep(NetReap& r, NetKind k, bool parked, bool suspended, uint3
     r.reapedTotal++;
     return NRA_REAP;
   }
-  if (!s.stuckReported && (uint32_t)(nowMs - s.spawnMs) >= (uint32_t)AR_NET_TASK_STUCK_MS) {
+  if (!s.stuckReported && (uint32_t)(nowMs - s.spawnMs) >= netReapStuckMs(k)) {
     s.stuckReported = true;
     r.stuckTotal++;
     return NRA_STUCK;
   }
   return NRA_NONE;
+}
+
+uint8_t netReapStuckMask(const NetReap& r) {
+  uint8_t m = 0;
+  for (int k = 0; k < NK_COUNT; k++)
+    if (r.slot[k].used && r.slot[k].stuckReported) m |= (uint8_t)(1u << k);
+  return m;
+}
+
+uint8_t netReapReliefMask(const NetReap& r) {
+  const uint8_t stuck = (uint8_t)(netReapStuckMask(r) & kNetOptionalMask);
+  uint8_t m = 0;
+  int n = 0;
+  for (int k = 0; k < NK_COUNT && n < AR_NET_STUCK_RELIEF_MAX; k++)
+    if ((stuck >> k) & 1u) {
+      m |= (uint8_t)(1u << k);
+      n++;
+    }
+  return m;
+}
+
+bool netReapMaySpawn(const NetReap& r, NetKind k) {
+  if (!netReapKindFree(r, k)) return false;
+  if (k == NK_FEEDER) return true;
+  const uint8_t counted = (uint8_t)(netReapAliveMask(r) & ~netReapReliefMask(r) & kNetOptionalMask);
+  return popcount8(counted) < AR_NET_OPTIONAL_MAX;
 }

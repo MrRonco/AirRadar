@@ -22,7 +22,7 @@ static_assert(BUSY_FEEDER == (1 << NK_FEEDER) && BUSY_ROUTE == (1 << NK_ROUTE) &
 
 // The only place a network task's entry is named for creation. The release
 // ELF check reads this table to find the functions whose call graph must not
-// reach flash (tests/release/net-task-flash-check.sh).
+// reach flash (tests/release/net-task-flash.sh).
 extern "C" const TaskFunction_t ar_net_task_entries[NK_COUNT] = {
   feederTaskEntry, routeTaskEntry, wxTaskEntry, issTaskEntry, logoTaskEntry, mapFetchTaskEntry,
 };
@@ -41,14 +41,15 @@ static void ensureInit() {
   s_init = true;
 }
 
-bool netSpawnAllowed(NetKind k, uint32_t nowMs) {
+bool netSpawnAllowed(NetKind k) {
   ensureInit();
-  return netCapAsk(s_cap, k, netReapAliveMask(s_reap), nowMs) == NCAP_GRANT;
+  return netCapAsk(s_cap, k, netReapAliveMask(s_reap), millis(), netReapReliefMask(s_reap)) ==
+         NCAP_GRANT;
 }
 
-bool netSpawn(NetKind k, void* arg, uint32_t nowMs) {
+bool netSpawn(NetKind k, void* arg) {
   ensureInit();
-  if (!netReapKindFree(s_reap, k)) return false;
+  if (!netReapMaySpawn(s_reap, k)) return false;
   s_parked[k] = false;
   TaskHandle_t h = nullptr;
   bool internal = false;
@@ -68,7 +69,7 @@ bool netSpawn(NetKind k, void* arg, uint32_t nowMs) {
   }
   if (ok != pdPASS || !h) return false;
   s_handle[k] = h;
-  netReapStarted(s_reap, k, internal, nowMs);
+  netReapStarted(s_reap, k, internal, millis());
   return true;
 }
 
@@ -98,8 +99,8 @@ void netReapLoop(uint32_t nowMs) {
         s_parked[k] = false;
         break;
       case NRA_STUCK:
-        Serial.printf("[net] %s task not finished after %lu s - not reaped\n", netKindName(k),
-                      (unsigned long)(AR_NET_TASK_STUCK_MS / 1000UL));
+        Serial.printf("[net] %s task not finished after %lu s - not reaped, slot released\n",
+                      netKindName(k), (unsigned long)(netReapStuckMs(k) / 1000UL));
         break;
       case NRA_NONE:
         break;
@@ -107,7 +108,12 @@ void netReapLoop(uint32_t nowMs) {
   }
 }
 
-uint8_t netTasksAliveMask() { ensureInit(); return netReapAliveMask(s_reap); }
+uint32_t netTasksStuckNow() {
+  ensureInit();
+  uint32_t n = 0;
+  for (uint8_t m = netReapStuckMask(s_reap); m; m &= (uint8_t)(m - 1)) n++;
+  return n;
+}
 uint32_t netStackInternalTotal() { return s_reap.internalTotal; }
 uint32_t netSpawnDeferredTotal() { return s_cap.deferredTotal; }
 uint32_t netTaskStuckTotal() { return s_reap.stuckTotal; }

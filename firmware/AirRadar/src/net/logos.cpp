@@ -28,6 +28,7 @@
 #include "../logic/logo_policy.h"
 #include "../logic/backoff.h"
 #include "../logic/fetch_budget.h"
+#include "deadline_client.h"
 #include "../logic/logo_slots.h"
 
 // Pinned to a commit (S9): "main" let whoever controls the repository change
@@ -97,14 +98,18 @@ static int fetchPngCode(const char* key, size_t* outLen, int* outClen) {
   }
   char url[128];
   snprintf(url, sizeof(url), "%s%s.png", kUrlBase, key);
-  WiFiClientSecure client;
+  DeadlineClient<WiFiClientSecure> client;   // review round 1, security M3
   client.setInsecure();
+  client.setHandshakeTimeout(AR_TLS_HANDSHAKE_S);   // the core's default is 120 s
   HTTPClient http;
   http.setTimeout(kHttpTimeoutMs);
   http.useHTTP10(true);                     // no chunked bodies: Content-Length or EOF
   if (!http.begin(client, url)) return -1;
   http.addHeader("User-Agent", AR_USER_AGENT);
+  client.armDeadlineOnConnect(AR_FETCH_HEAD_MS, AR_FETCH_HEAD_MAX_BYTES);
   int code = http.GET();
+  if (client.deadlinePassed()) Serial.printf("[logo] %s: headers cut off at the deadline\n", key);
+  client.disarmDeadline();                  // the body has its own budget below
   if (code != 200) {
     http.end();
     if (code != 404)                        // 404 = airline simply not in the pack
@@ -249,7 +254,7 @@ class LogoTilePort : public LogoLaunchPort {
     strlcpy(s_jobKey, s_reqKey, sizeof(s_jobKey));
     s_jobSlot  = slot;
     s_fetching = true;
-    if (netSpawn(NK_LOGO, NULL, millis())) return true;
+    if (netSpawn(NK_LOGO, NULL)) return true;
     s_fetching = false;
     s_jobSlot  = -1;
     return false;
@@ -304,7 +309,7 @@ void logosLoop(uint32_t nowMs) {
   // Rule 45: the two-task cap is asked first. Deferred, the whole block is
   // skipped: s_reqKey stays queued, no slot or cooldown changes, and the
   // next pass asks again.
-  if (s_reqKey[0] && !s_fetching && g_wifiUp && netSpawnAllowed(NK_LOGO, nowMs)) {
+  if (s_reqKey[0] && !s_fetching && g_wifiUp && netSpawnAllowed(NK_LOGO)) {
     slotFind("");                                // the table is initialised
     LogoTilePort port;
     int slot = -1;

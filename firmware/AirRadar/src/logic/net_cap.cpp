@@ -14,9 +14,12 @@ static int popcount8(uint8_t m) {
 
 // A want counts while its kind keeps asking. Expired wants are forgotten
 // here, so a kind that gave up cannot hold the queue.
+// Signed (code review round 1, M1): callers stamp from different millis()
+// reads, so a want can be seen LATER than the ask that checks it. A negative
+// age is a fresh want, never an expired one.
 static bool wantLive(NetCap& c, int k, uint32_t nowMs) {
   if (!c.wanting[k]) return false;
-  if ((uint32_t)(nowMs - c.wantSeenMs[k]) > (uint32_t)AR_NET_WANT_TTL_MS) {
+  if ((int32_t)(nowMs - c.wantSeenMs[k]) > (int32_t)AR_NET_WANT_TTL_MS) {
     c.wanting[k] = false;
     return false;
   }
@@ -31,7 +34,8 @@ static bool queuedBefore(int j, uint32_t jSince, int k, uint32_t kSince) {
 
 void netCapInit(NetCap& c) { memset(&c, 0, sizeof(c)); }
 
-NetCapVerdict netCapAsk(NetCap& c, NetKind k, uint8_t aliveMask, uint32_t nowMs) {
+NetCapVerdict netCapAsk(NetCap& c, NetKind k, uint8_t aliveMask, uint32_t nowMs,
+                        uint8_t reliefMask) {
   if (!validKind(k) || (aliveMask & (1u << k))) return NCAP_KIND_BUSY;
   if (k == NK_FEEDER) return NCAP_GRANT;       // never deferred
 
@@ -39,7 +43,8 @@ NetCapVerdict netCapAsk(NetCap& c, NetKind k, uint8_t aliveMask, uint32_t nowMs)
   const bool had = wantLive(c, k, nowMs);
   const uint32_t since = had ? c.wantSinceMs[k] : nowMs;
 
-  bool defer = popcount8((uint8_t)(aliveMask & kNetOptionalMask)) >= AR_NET_OPTIONAL_MAX;
+  const uint8_t counted = (uint8_t)(aliveMask & ~reliefMask & kNetOptionalMask);
+  bool defer = popcount8(counted) >= AR_NET_OPTIONAL_MAX;
   for (int j = 0; j < NK_COUNT && !defer; j++) {
     if (j == k || !((kNetOptionalMask >> j) & 1u)) continue;
     if (wantLive(c, j, nowMs) && queuedBefore(j, c.wantSinceMs[j], k, since)) defer = true;
@@ -53,6 +58,7 @@ NetCapVerdict netCapAsk(NetCap& c, NetKind k, uint8_t aliveMask, uint32_t nowMs)
     c.wantSinceMs[k] = nowMs;
     c.deferredTotal++;                         // the one site (rule 18)
   }
-  c.wantSeenMs[k] = nowMs;
+  // Never moved back by an ask stamped earlier than the last one.
+  if (!had || (int32_t)(nowMs - c.wantSeenMs[k]) > 0) c.wantSeenMs[k] = nowMs;
   return NCAP_DEFER;
 }

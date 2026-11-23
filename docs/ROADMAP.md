@@ -101,18 +101,19 @@ down; none blocks the release.
   ODbL 1.0. The position is still sent to 4 decimals (owner decision). The
   provider is the one constant `AR_CLOUD_API`, and adsb.lol offers keys on
   request, so a future key requirement means an NVS-stored key, like the map.
-- **A header-phase deadline for the other HTTPS fetches (v7.4).** Rule 41's
-  round-2 review found that HTTPClient reads a response's status line and
-  headers with no total deadline and no line bound
-  (`handleHeaderResponse`, HTTPClient.cpp:1181-1294): the idle clock restarts
-  on every line and `readStringUntil('\n')` grows one line until it sees a
-  newline. Under `setInsecure()` anyone on the path can drip header bytes and
-  hold the task and the single TLS slot. The cloud request now reads through
-  `net/deadline_client.h` (`AR_CLOUD_HEAD_MS`, `AR_CLOUD_HEAD_MAX_BYTES`, and a
-  10 s handshake bound instead of the core's 120 s). Routes, weather, logos,
-  the map tiles and the ISS have the same exposure and are deliberately not
-  changed in v7.3.0: each is one `DeadlineClient<>` and an arm/disarm around
-  its `GET()`, plus an HIL pass. Do it as one work package.
+- **Done in v7.3.0 RC9: a header-phase deadline for the other fetches.**
+  Rule 41's round-2 review found that HTTPClient reads a response's status
+  line and headers with no total deadline and no line bound
+  (`handleHeaderResponse`, HTTPClient.cpp:1181-1294). The cloud request got
+  `net/deadline_client.h` first. The heap-dip fix's two-task cap made one
+  never-finishing task block every optional kind (review round 1, security
+  M3), so routes, weather, logos, the map tiles and the plain-HTTP ISS now
+  read through a `DeadlineClient<>` too (`AR_FETCH_HEAD_MS`; a map tile arms
+  at its `GET()` because its connection is reused), and every TLS client sets
+  `AR_TLS_HANDSHAKE_S` instead of the core's 120 s (`tools/policy-check.sh`
+  net-tls-bounds). Its HIL pass is part of HIL 33. Still open: the local
+  feeder's plain-HTTP LAN fetch has no header deadline; a LAN host is
+  trusted the way the feeder URL is.
 - **A forged base map, once cached, stays.** Tiles come over TLS with no
   certificate check, like every fetch here. An attacker on the path of one
   successful fetch (an open network at first run, a hostile router) can serve

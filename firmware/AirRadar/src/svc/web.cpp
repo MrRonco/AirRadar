@@ -1560,6 +1560,10 @@ static void handleMetrics() {
   s += F("# TYPE airradar_net_tasks_reaped_total counter\n");
   snprintf(l, sizeof(l), "airradar_net_tasks_reaped_total %lu\n",
            (unsigned long)netTasksReapedTotal()); s += l;
+  // Review round 1, security L1: the counter above cannot say "stuck now".
+  s += F("# TYPE airradar_net_tasks_stuck gauge\n");
+  snprintf(l, sizeof(l), "airradar_net_tasks_stuck %lu\n",
+           (unsigned long)netTasksStuckNow()); s += l;
   // Block-level accounting for the heap-drain hunt. heap_free tells us bytes
   // are going missing; allocated_blocks tells us HOW MANY allocations are
   // outstanding. Dividing the per-poll byte loss by the per-poll block growth

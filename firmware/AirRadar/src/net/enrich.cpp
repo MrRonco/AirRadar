@@ -20,6 +20,7 @@
 #include "net_tasks.h"
 #include "../core/tracks.h"
 #include "logos.h"                             // logosIcaoFromFlight: airline test
+#include "deadline_client.h"
 #include "deadline_stream.h"
 #include "../logic/route_table.h"
 
@@ -119,8 +120,12 @@ static bool httpsGetJson(const char* url, JsonDocument& doc,
   }
   bool ok = false;
   {
-    WiFiClientSecure client;
+    // Review round 1 (security M3): the handshake and the headers bounded,
+    // as the cloud feed's are. A stuck task no longer holds the optional
+    // slot for ever (logic/net_reap relief), but it still holds the TLS one.
+    DeadlineClient<WiFiClientSecure> client;
     client.setInsecure();                      // keyless public APIs, no pinning
+    client.setHandshakeTimeout(AR_TLS_HANDSHAKE_S);   // the core's default is 120 s
     HTTPClient http;
     http.setTimeout(kHttpTimeoutMs);
     http.useHTTP10(true);                      // no chunked TE -> stream parse safe
@@ -130,7 +135,10 @@ static bool httpsGetJson(const char* url, JsonDocument& doc,
       return false;
     }
     http.addHeader("User-Agent", AR_USER_AGENT);
+    client.armDeadlineOnConnect(AR_FETCH_HEAD_MS, AR_FETCH_HEAD_MAX_BYTES);
     int code = http.GET();
+    if (client.deadlinePassed()) Serial.printf("[enrich] %s: headers cut off at the deadline\n", tag);
+    client.disarmDeadline();                   // the body has its own (DeadlineStream)
     if (outCode) *outCode = code;
     if (code != HTTP_CODE_OK) {
       Serial.printf("[enrich] %s: http %d\n", tag, code);
@@ -226,14 +234,17 @@ extern "C" void issTaskEntry(void*) {
   DynamicJsonDocument doc(kIssDocBytes);
   bool fetched = false;
   {
-    WiFiClient net;
+    DeadlineClient<WiFiClient> net;            // plain HTTP: anyone on the path could drip
     HTTPClient http;
     http.setConnectTimeout(3000);
     http.setTimeout(kHttpTimeoutMs);
     http.useHTTP10(true);
     if (http.begin(net, AR_ISS_API)) {
       http.addHeader("User-Agent", AR_USER_AGENT);
+      net.armDeadlineOnConnect(AR_FETCH_HEAD_MS, AR_FETCH_HEAD_MAX_BYTES);
       int code = http.GET();
+      if (net.deadlinePassed()) Serial.println("[enrich] iss: headers cut off at the deadline");
+      net.disarmDeadline();
       if (code == HTTP_CODE_OK) {
         DeadlineStream st(http.getStream(), AR_ISS_BODY_MS, kHttpTimeoutMs,
                           AR_ENRICH_BODY_MAX_BYTES);
@@ -418,7 +429,7 @@ RouteReq enrichRequestRoute(const char* hex, const char* flight) {
   // tried (routeTried is set only from an answer) and asks again shortly.
   const uint32_t now = millis();
   if ((int32_t)(now - s_routeDeferUntilMs) < 0) return RREQ_DEFERRED;
-  if (!netSpawnAllowed(NK_ROUTE, now)) {
+  if (!netSpawnAllowed(NK_ROUTE)) {
     s_routeDeferUntilMs = now + AR_NET_DEFER_RETRY_MS;
     return RREQ_DEFERRED;
   }
@@ -427,7 +438,7 @@ RouteReq enrichRequestRoute(const char* hex, const char* flight) {
   strlcpy(s_routeJob.flight, fl, sizeof(s_routeJob.flight));
   strlcpy(s_routeJob.key, key, sizeof(s_routeJob.key));
   g_routeFetching = true;
-  if (!netSpawn(NK_ROUTE, NULL, now)) {
+  if (!netSpawn(NK_ROUTE, NULL)) {
     g_routeFetching = false;
     // Cooldown is essential here: loop() re-requests every pass, so without it
     // a failing spawn becomes a failed 12 KB malloc plus a Serial line at loop
@@ -513,7 +524,7 @@ void enrichLoop(uint32_t nowMs) {
     // Then the gate, in loop context — spawning a task only for it to find
     // the TLS gate shut wastes the internal RAM the gate exists to protect.
     // Re-arm on a short retry instead of re-testing the heap every loop pass.
-    if (!netSpawnAllowed(NK_WX, nowMs)) {
+    if (!netSpawnAllowed(NK_WX)) {
       // deferred
     } else if (!tlsGateOpen()) {
       s_wxForce = false;
@@ -524,7 +535,7 @@ void enrichLoop(uint32_t nowMs) {
       s_wxJob.lat = g_set.homeLat;             // snapshot in loop ctx (torn-read rule)
       s_wxJob.lon = g_set.homeLon;
       s_wxBusy = true;
-      if (!netSpawn(NK_WX, NULL, nowMs)) {
+      if (!netSpawn(NK_WX, NULL)) {
         s_wxBusy = false;
         Serial.println("[enrich] wx: task spawn failed");
       }
@@ -535,11 +546,11 @@ void enrichLoop(uint32_t nowMs) {
   // Rule 45: deferred by the two-task cap, it stays due and asks next pass.
   if (g_set.issEn && !s_issBusy &&
       (s_issFirst || nowMs - s_issLastKick >= AR_POLL_ISS_MS) &&
-      netSpawnAllowed(NK_ISS, nowMs)) {
+      netSpawnAllowed(NK_ISS)) {
     s_issFirst = false;
     s_issLastKick = nowMs;
     s_issBusy = true;
-    if (!netSpawn(NK_ISS, NULL, nowMs)) {
+    if (!netSpawn(NK_ISS, NULL)) {
       s_issBusy = false;
       Serial.println("[enrich] iss: task spawn failed");
     }

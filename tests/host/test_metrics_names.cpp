@@ -29,3 +29,52 @@ TEST(metrics_cloud_failure_names_match_the_readme) {
   CHECK_EQ(cloudFailName(CF_PARSE), "parse");
   CHECK_EQ(cloudFailName((CloudFail)200), "none");
 }
+
+// Code review round 1, M4: the network-task series (rule 45). Their names are
+// literals in svc/web.cpp, which no host test links, so they are read from
+// the source: each is printed with its TYPE line and listed in the README,
+// and web.cpp prints no airradar_net_ series that is not here (a typo would
+// be a new name a Prometheus alert silently misses). Run from tests/host.
+#include <fstream>
+#include <sstream>
+
+static std::string slurp(const char* path) {
+  std::ifstream f(path);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+
+TEST(metrics_net_task_series_match_the_readme) {
+  const std::string web = slurp("../../firmware/AirRadar/src/svc/web.cpp");
+  const std::string readme = slurp("../../README.md");
+  CHECK(web.size() > 1000);
+  CHECK(readme.size() > 1000);
+  struct Series { const char* name; const char* type; };
+  const Series want[] = {
+    {"airradar_net_stack_internal_total", "counter"},
+    {"airradar_net_spawn_deferred_total", "counter"},
+    {"airradar_net_task_stuck_total", "counter"},
+    {"airradar_net_tasks_reaped_total", "counter"},
+    {"airradar_net_tasks_stuck", "gauge"},
+  };
+  for (const Series& m : want) {
+    const std::string n = m.name;
+    if (web.find("# TYPE " + n + " " + m.type + "\\n") == std::string::npos)
+      minitest::fail(__FILE__, __LINE__, "web.cpp: no TYPE line for " + n);
+    if (web.find("\"" + n + " %lu\\n\"") == std::string::npos)
+      minitest::fail(__FILE__, __LINE__, "web.cpp: no sample line for " + n);
+    if (readme.find("| `" + n + "` |") == std::string::npos)
+      minitest::fail(__FILE__, __LINE__, "README.md: no row for " + n);
+  }
+  // Nothing else under the prefix.
+  for (size_t at = web.find("airradar_net_"); at != std::string::npos;
+       at = web.find("airradar_net_", at + 1)) {
+    size_t end = at;
+    while (end < web.size() && (isalnum((unsigned char)web[end]) || web[end] == '_')) end++;
+    const std::string got = web.substr(at, end - at);
+    bool known = false;
+    for (const Series& m : want) known = known || got == m.name;
+    if (!known) minitest::fail(__FILE__, __LINE__, "web.cpp prints an unlisted series: " + got);
+  }
+}
