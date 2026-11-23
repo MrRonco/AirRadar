@@ -36,6 +36,10 @@
 #define AR_POLL_CLOUD_MS     8000         // cloud API courtesy — keep it
 #define AR_POLL_STATS_MS    15000         // feeder stats.json (msg rate)
 #define AR_POLL_WEATHER_MS  (15UL*60UL*1000UL)   // Open-Meteo
+// After a weather poll that lost the TLS race or never started (logic/wx_retry).
+#define AR_WX_RETRY_MS      30000UL
+// After a weather poll that failed, doubling to AR_POLL_WEATHER_MS.
+#define AR_WX_FAIL_MS       60000UL
 #define AR_POLL_ISS_MS      15000         // open-notify
 // Background route walk: one adsbdb lookup per interval for a visible aircraft
 // that hasn't been tried yet. Routes used to resolve for the SELECTED aircraft
@@ -58,6 +62,43 @@
 #define AR_MAX_FAVS           3
 #define AR_WATCHLIST_LEN     48           // comma-separated prefixes
 #define AR_NET_TASK_STACK  12288          // TLS needs headroom
+// Network tasks (rule 45, net/net_tasks.cpp). The heap-dip diagnostic
+// (v7.3.0 RC8) found 36% of the deepest internal drop was three of these
+// stacks at 12,800 B each, so the stack lives in PSRAM and only the ~350 B
+// TCB stays internal; a task whose PSRAM stack cannot be had gets an internal
+// one, counted (airradar_net_stack_internal_total). And at most the feeder
+// plus AR_NET_OPTIONAL_MAX others are alive at once (logic/net_cap): the
+// third task, with its connection blocks, was the rest of that drop.
+#define AR_NET_TASK_PRIO        1         // every network task, as before
+#define AR_NET_TASK_CORE        0         // threading contract: tasks on core 0
+#define AR_NET_OPTIONAL_MAX     1         // route, wx, iss, logo, mapfetch: one at a time
+// A deferred kind keeps its place in the queue (oldest first, logic/net_cap)
+// while it keeps asking; one that has not asked for this long has given up.
+// It must outlast the longest retry below plus a long loop pass (a 300 ms
+// flash write, rule 22).
+#define AR_NET_WANT_TTL_MS   3000
+// How soon a deferred route lookup or map fetch asks again. wx, iss and logo
+// simply stay due and ask on the next loop pass.
+#define AR_NET_DEFER_RETRY_MS 500
+// A task that has not parked this long after its spawn is reported once on
+// the console and on /metrics (airradar_net_task_stuck_total, and the gauge
+// airradar_net_tasks_stuck while it lasts) and is never deleted: only a
+// parked task can be proven not to be running. Longer than any bounded
+// fetch of the other kinds: route and wx are TCP 5 s + TLS 10 s + headers
+// 10 s + body 10 s, a logo the same with a 15 s body, the ISS 3 + 10 + 6 s,
+// the feeder 62 s (AR_CLOUD_HEAD_MS), each plus DNS.
+#define AR_NET_TASK_STUCK_MS (5UL * 60UL * 1000UL)
+// The map has its own (code review round 1, M2): a slow but healthy mosaic
+// may run to AR_MAP_MOSAIC_MS and then finish the tile it is on.
+#define AR_NET_MAP_STUCK_MS  (AR_MAP_MOSAIC_MS + AR_MAP_TILE_WORST_MS + 60000UL)
+// What a reported stuck task does to the slot (security M3): it stops
+// counting against AR_NET_OPTIONAL_MAX, so one more optional kind may run
+// beside it, and a stuck task blocks only its own kind, as before the cap.
+// At most this many are relieved at once, so the worst case is the feeder,
+// one live optional task and one stuck one: one extra 12,800 B PSRAM stack
+// block and one 368 B internal TCB beyond the cap, plus whatever the stuck
+// task's own connection holds (which it held anyway).
+#define AR_NET_STUCK_RELIEF_MAX 1
 
 // ============================================================
 //  Screen geometry (800x480) — matches the browser-verified mock 1:1
@@ -511,6 +552,31 @@
 // After yielding between tiles, the map task waits this long to get the slot
 // back before it abandons the mosaic (a failure: the B2 backoff applies).
 #define AR_MAP_TLS_REACQUIRE_MS  30000
+// Review round 1 (security M3): bounds for the fetches other than the cloud
+// feed, which has its own above. The TLS handshake (the core's default is
+// 120 s) on the route, wx, logo and map clients, in seconds:
+#define AR_TLS_HANDSHAKE_S       AR_CLOUD_HANDSHAKE_S
+// The request and its status and header lines, timed from connect() (or
+// from the GET on a reused map connection), for every fetch but the cloud
+// feed's (net/deadline_client.h): HTTPClient's own header loop restarts its
+// idle clock on every byte, so a dripping peer held the task for ever.
+#define AR_FETCH_HEAD_MS         10000
+#define AR_FETCH_HEAD_MAX_BYTES  8192
+// A map tile arms its deadline at the GET (its connection is usually reused,
+// so connect() is not called), so it also covers a fresh TCP connect and
+// handshake.
+#define AR_MAP_TILE_HEAD_MS (AR_HTTP_CONNECT_MS + AR_TLS_HANDSHAKE_S * 1000UL + AR_FETCH_HEAD_MS)
+// HTTPClient's TCP connect bound when none is set (HTTPCLIENT_DEFAULT_TCP_
+// TIMEOUT); the map, logo, route and wx clients use it. For the arithmetic.
+#define AR_HTTP_CONNECT_MS       5000
+// One map tile at its worst, every bound reached: the slot handed to the
+// feed and taken back, TCP, TLS, headers, body. DNS is lwIP's own.
+#define AR_MAP_TILE_WORST_MS (AR_MAP_TLS_REACQUIRE_MS + AR_MAP_TILE_HEAD_MS + AR_TILE_BODY_MS)
+// The whole mosaic (code review round 1, M2): checked before each tile, so
+// a degraded CDN cannot hold the optional slot for 15 x the tile worst case
+// (16 minutes). Past it the fetch fails like any other and the B2 backoff
+// applies. A healthy mosaic takes about 15 s.
+#define AR_MAP_MOSAIC_MS     (4UL * 60UL * 1000UL)
 // R2-C4: a feed that answers 200 with a body we cannot use is named on the
 // panel, in the Overview status row: "FEED · <token>". The row has 121 px
 // after the live dot; font_micro13 advances 7.8 px, so 15 characters fit and

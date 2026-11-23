@@ -6,7 +6,8 @@
 // Each lookup runs as its own short-lived task on core 0 with its own
 // in-progress volatile flag and a job snapshot captured in loop context.
 // Tasks only write g_wx / g_iss / g_routeRes* under g_dataMux (ready flag
-// last) and end by clearing their busy flag + vTaskDelete(NULL).
+// last) and end by clearing their busy flag + netTaskPark() (rule 45: their
+// stacks are in PSRAM, so nothing here may touch flash; loop() reaps them).
 // No LVGL, no g_tracks access from tasks (enrichApplyRoute is loop-context).
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -16,10 +17,13 @@
 #include <esp_heap_caps.h>
 #include "enrich.h"
 #include "net_busy.h"
+#include "net_tasks.h"
 #include "../core/tracks.h"
 #include "logos.h"                             // logosIcaoFromFlight: airline test
+#include "deadline_client.h"
 #include "deadline_stream.h"
 #include "../logic/route_table.h"
+#include "../logic/wx_retry.h"
 
 // ---------- file-local constants ----------
 static const uint32_t kHttpTimeoutMs = 8000;   // internet convention (8..12 s)
@@ -69,10 +73,14 @@ static WxJob         s_wxJob;                  // written in loop ctx before spa
 static volatile bool s_wxBusy   = false;       // wx task alive
 static bool          s_wxForce  = true;        // loop-ctx only: fetch ASAP
 static uint32_t      s_wxLastKick = 0;
-// Set by wxTask when it loses the TLS gate after being spawned. Without it the
-// task silently consumed its 15-minute slot, so one lost race meant no weather
-// for the rest of the boot (field-observed: wx.valid stayed false all session).
-static volatile bool s_wxRetrySoon = false;
+// Set by the wx task as its last write before s_wxBusy: how it ended. loop()
+// then schedules the next poll from it (logic/wx_retry). A lost TLS race used
+// to be the only non-answer that retried soon; a transport error or a header
+// cut (code review round 2, N2) swallowed the 15-minute slot, and before that
+// one lost race meant no weather for the rest of the boot.
+static volatile bool      s_wxDone = false;
+static volatile WxOutcome s_wxOutcome = WXO_OK;
+static WxRetry            s_wxRetry = {AR_WX_FAIL_MS};    // loop-ctx only
 
 // ---------- ISS job/flags ----------
 static volatile bool s_issBusy    = false;     // iss task alive
@@ -117,8 +125,12 @@ static bool httpsGetJson(const char* url, JsonDocument& doc,
   }
   bool ok = false;
   {
-    WiFiClientSecure client;
+    // Review round 1 (security M3): the handshake and the headers bounded,
+    // as the cloud feed's are. A stuck task no longer holds the optional
+    // slot for ever (logic/net_reap relief), but it still holds the TLS one.
+    DeadlineClient<WiFiClientSecure> client;
     client.setInsecure();                      // keyless public APIs, no pinning
+    client.setHandshakeTimeout(AR_TLS_HANDSHAKE_S);   // the core's default is 120 s
     HTTPClient http;
     http.setTimeout(kHttpTimeoutMs);
     http.useHTTP10(true);                      // no chunked TE -> stream parse safe
@@ -128,7 +140,10 @@ static bool httpsGetJson(const char* url, JsonDocument& doc,
       return false;
     }
     http.addHeader("User-Agent", AR_USER_AGENT);
+    client.armDeadlineOnConnect(AR_FETCH_HEAD_MS, AR_FETCH_HEAD_MAX_BYTES);
     int code = http.GET();
+    if (client.deadlinePassed()) Serial.printf("[enrich] %s: headers cut off at the deadline\n", tag);
+    client.disarmDeadline();                   // the body has its own (DeadlineStream)
     if (outCode) *outCode = code;
     if (code != HTTP_CODE_OK) {
       Serial.printf("[enrich] %s: http %d\n", tag, code);
@@ -156,17 +171,18 @@ static bool httpsGetJson(const char* url, JsonDocument& doc,
 // ============================================================
 //  Weather — Open-Meteo (AR_WX_API), cadence AR_POLL_WEATHER_MS
 // ============================================================
-static void wxTask(void*) {
+extern "C" void wxTaskEntry(void*) {
   char url[kUrlMax];
   snprintf(url, sizeof(url),
            "%s?latitude=%.4f&longitude=%.4f"
            "&current=temperature_2m,wind_speed_10m,wind_direction_10m,weather_code",
            AR_WX_API, s_wxJob.lat, s_wxJob.lon);
-  // Scoped so the document's destructor runs before vTaskDelete(NULL), which
-  // never returns. See the note in issTask and CLAUDE.md rule 17.
+  // Scoped so the document's destructor runs before netTaskPark(), which
+  // never returns. See the note in the ISS task and CLAUDE.md rule 17.
   {
   DynamicJsonDocument doc(kWxDocBytes);
   bool deferred = false;
+  WxOutcome outcome = WXO_FAILED;
   if (httpsGetJson(url, doc, nullptr, "wx", nullptr, &deferred)) {
     JsonVariantConst cur = doc["current"];
     if (!cur.isNull() && cur["temperature_2m"].is<float>()) {
@@ -185,15 +201,18 @@ static void wxTask(void*) {
       portEXIT_CRITICAL(&g_dataMux);
       Serial.printf("[enrich] wx %.1fC wind %.0fkm/h @%d wmo %d\n",
                     tempC, windKmh, windDir, wmo);
+      outcome = WXO_OK;
     } else {
       Serial.println("[enrich] wx: payload missing 'current' block");
     }
   } else if (deferred) {
-    s_wxRetrySoon = true;   // don't swallow the 15-minute slot over a lost race
+    outcome = WXO_DEFERRED;                    // a lost race, not a bad provider
   }
+  s_wxOutcome = outcome;
+  s_wxDone = true;                             // before s_wxBusy: loop reads them in turn
   }                                            // <-- doc destructor runs HERE
   s_wxBusy = false;
-  vTaskDelete(NULL);
+  netTaskPark(NK_WX);
 }
 
 void enrichKickWeather() {
@@ -203,7 +222,7 @@ void enrichKickWeather() {
 // ============================================================
 //  ISS — open-notify (AR_ISS_API), cadence AR_POLL_ISS_MS
 // ============================================================
-static void issTask(void*) {
+extern "C" void issTaskEntry(void*) {
   uint32_t issH0 = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   // Plain HTTP by design (see AR_ISS_API in config.h): one less ~35 KB mbedTLS
   // handshake, and at a 15 s cadence one less competitor for the single-slot
@@ -211,8 +230,9 @@ static void issTask(void*) {
   // retracted -- see V7_PORT.md note 9 -- but the choice stands on its own.
   // open-notify returns iss_position lat/lon as STRINGS.
   //
-  // THE SCOPE BELOW IS LOAD-BEARING. vTaskDelete(NULL) never returns, so C++
-  // destructors for objects living in this function's scope are never run.
+  // THE SCOPE BELOW IS LOAD-BEARING. vTaskDelete(NULL) never returned, and
+  // neither does netTaskPark() (rule 45), so C++ destructors for objects
+  // living in this function's scope are never run.
   // DynamicJsonDocument owns a heap buffer; left at task scope it leaked
   // kIssDocBytes on EVERY poll -- 1088 B of internal SRAM including allocator
   // overhead, every 15 s, which is 72.5 B/s and was the entire "mystery" drain.
@@ -223,14 +243,17 @@ static void issTask(void*) {
   DynamicJsonDocument doc(kIssDocBytes);
   bool fetched = false;
   {
-    WiFiClient net;
+    DeadlineClient<WiFiClient> net;            // plain HTTP: anyone on the path could drip
     HTTPClient http;
     http.setConnectTimeout(3000);
     http.setTimeout(kHttpTimeoutMs);
     http.useHTTP10(true);
     if (http.begin(net, AR_ISS_API)) {
       http.addHeader("User-Agent", AR_USER_AGENT);
+      net.armDeadlineOnConnect(AR_FETCH_HEAD_MS, AR_FETCH_HEAD_MAX_BYTES);
       int code = http.GET();
+      if (net.deadlinePassed()) Serial.println("[enrich] iss: headers cut off at the deadline");
+      net.disarmDeadline();
       if (code == HTTP_CODE_OK) {
         DeadlineStream st(http.getStream(), AR_ISS_BODY_MS, kHttpTimeoutMs,
                           AR_ENRICH_BODY_MAX_BYTES);
@@ -275,17 +298,17 @@ static void issTask(void*) {
                     (int32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   g_issRuns++;
   s_issBusy = false;
-  vTaskDelete(NULL);
+  netTaskPark(NK_ISS);
 }
 
 // ============================================================
 //  Route — adsbdb (AR_ROUTE_API + callsign), single-slot result
 // ============================================================
-// Body extracted from the task entry point on purpose. vTaskDelete(NULL) never
-// returns, so every `return` here is a path on which C++ destructors WOULD have
-// been skipped had the code lived in routeTask itself -- and routeTask has four
-// exits. Returning from a plain function runs ~DynamicJsonDocument on all of
-// them. See CLAUDE.md rule 17.
+// Body extracted from the task entry point on purpose. netTaskPark() never
+// returns (nor did vTaskDelete(NULL)), so every `return` here is a path on
+// which C++ destructors WOULD have been skipped had the code lived in the
+// task entry itself -- and this body has four exits. Returning from a plain
+// function runs ~DynamicJsonDocument on all of them. See CLAUDE.md rule 17.
 static void routeTaskBody() {
   char org[5] = "", dst[5] = "", airline[sizeof(g_routeResAirline)] = "";
   bool final = false;                          // may we mark the callsign tried?
@@ -359,10 +382,10 @@ static void routeTaskBody() {
 }
 
 // Task entry point: run the body so every exit path unwinds normally and the
-// JsonDocument destructor actually runs, THEN die.
-static void routeTask(void*) {
+// JsonDocument destructor actually runs, THEN park for loop() to reap.
+extern "C" void routeTaskEntry(void*) {
   routeTaskBody();
-  vTaskDelete(NULL);
+  netTaskPark(NK_ROUTE);
 }
 
 // Copy `in` to `out` with leading/trailing spaces removed.
@@ -373,12 +396,15 @@ static void trimCopy(char* out, size_t outLen, const char* in) {
   while (n > 0 && out[n - 1] == ' ') out[--n] = '\0';
 }
 
-void enrichRequestRoute(const char* hex, const char* flight) {
-  if (g_routeFetching) return;                 // dedupe: one lookup in flight
-  if (g_routeResReady) return;                 // single slot: never overwrite an
+// Rule 45: while the cap holds a route spawn, ask it again only this often.
+static uint32_t s_routeDeferUntilMs = 0;
+
+RouteReq enrichRequestRoute(const char* hex, const char* flight) {
+  if (g_routeFetching) return RREQ_DONE;       // dedupe: one lookup in flight
+  if (g_routeResReady) return RREQ_DONE;       // single slot: never overwrite an
                                                // answer loop has not applied yet
-  if ((int32_t)(millis() - s_routeRetryAfterMs) < 0) return;   // TLS-busy cooldown
-  if (!hex || !hex[0] || !flight) return;
+  if ((int32_t)(millis() - s_routeRetryAfterMs) < 0) return RREQ_DONE;   // TLS-busy cooldown
+  if (!hex || !hex[0] || !flight) return RREQ_DONE;
   // Check the gate HERE, not inside the task: loop() re-requests every pass
   // while the selected aircraft has no route, and each spawn costs a 12 KB
   // internal stack. Setting the cooldown also throttles the heap query.
@@ -402,19 +428,26 @@ void enrichRequestRoute(const char* hex, const char* flight) {
       g_routeResFinal = true;
       g_routeResReady = true;
       portEXIT_CRITICAL(&g_dataMux);
-      return;
+      return RREQ_DONE;
     }
   }
-  if (!tlsGateOpen()) { s_routeRetryAfterMs = millis() + 3000; return; }
   char fl[sizeof(s_routeJob.flight)];
   trimCopy(fl, sizeof(fl), flight);
-  if (!fl[0]) return;                          // blank callsign -> nothing to ask
+  if (!fl[0]) return RREQ_DONE;                // blank callsign -> nothing to ask
+  // Rule 45: the two-task cap, before the TLS gate. A deferral marks nothing
+  // tried (routeTried is set only from an answer) and asks again shortly.
+  const uint32_t now = millis();
+  if ((int32_t)(now - s_routeDeferUntilMs) < 0) return RREQ_DEFERRED;
+  if (!netSpawnAllowed(NK_ROUTE)) {
+    s_routeDeferUntilMs = now + AR_NET_DEFER_RETRY_MS;
+    return RREQ_DEFERRED;
+  }
+  if (!tlsGateOpen()) { s_routeRetryAfterMs = millis() + 3000; return RREQ_DONE; }
   strlcpy(s_routeJob.hex, hex, sizeof(s_routeJob.hex));       // loop-ctx snapshot
   strlcpy(s_routeJob.flight, fl, sizeof(s_routeJob.flight));
   strlcpy(s_routeJob.key, key, sizeof(s_routeJob.key));
   g_routeFetching = true;
-  if (xTaskCreatePinnedToCore(routeTask, "route", AR_NET_TASK_STACK,
-                              NULL, 1, NULL, 0) != pdPASS) {
+  if (!netSpawn(NK_ROUTE, NULL)) {
     g_routeFetching = false;
     // Cooldown is essential here: loop() re-requests every pass, so without it
     // a failing spawn becomes a failed 12 KB malloc plus a Serial line at loop
@@ -422,6 +455,7 @@ void enrichRequestRoute(const char* hex, const char* flight) {
     s_routeRetryAfterMs = millis() + 5000;
     Serial.println("[enrich] route: task spawn failed");
   }
+  return RREQ_DONE;
 }
 
 bool enrichApplyRoute() {
@@ -474,7 +508,11 @@ void enrichRouteWalk(uint32_t nowMs) {
     char icao[4];
     if (!logosIcaoFromFlight(t.flight, icao)) continue;
     lastWalkMs = nowMs;
-    enrichRequestRoute(t.hex, t.flight);
+    // Deferred by the two-task cap (rule 45): the same aircraft is asked
+    // again in AR_NET_DEFER_RETRY_MS, not at the next 9 s interval, so the
+    // want stays live and keeps its place in the queue.
+    if (enrichRequestRoute(t.hex, t.flight) == RREQ_DEFERRED)
+      lastWalkMs = nowMs - AR_POLL_ROUTE_MS + AR_NET_DEFER_RETRY_MS;
     return;                                    // one per interval
   }
   lastWalkMs = nowMs;                          // nothing to do; re-check later
@@ -484,16 +522,20 @@ void enrichLoop(uint32_t nowMs) {
   if (!g_wifiUp) return;
 
   // Weather: cadence AR_POLL_WEATHER_MS, or forced by enrichKickWeather().
-  if (s_wxRetrySoon && !s_wxBusy) {            // task lost the gate: re-arm short
-    s_wxRetrySoon = false;
-    s_wxLastKick = nowMs - AR_POLL_WEATHER_MS + kTlsRetryMs;
+  if (s_wxDone && !s_wxBusy) {                 // a task ended: schedule from how
+    s_wxDone = false;
+    s_wxLastKick = nowMs - AR_POLL_WEATHER_MS + wxRetryAfterMs(s_wxRetry, s_wxOutcome);
   }
   if (g_set.wxEn && !s_wxBusy &&
       (s_wxForce || nowMs - s_wxLastKick >= AR_POLL_WEATHER_MS)) {
-    // Gate in loop context — spawning a 12 KB-stack task only for it to find
+    // Rule 45 first: deferred by the two-task cap, the poll stays due (and
+    // forced, if it was) and asks again next pass.
+    // Then the gate, in loop context — spawning a task only for it to find
     // the TLS gate shut wastes the internal RAM the gate exists to protect.
     // Re-arm on a short retry instead of re-testing the heap every loop pass.
-    if (!tlsGateOpen()) {
+    if (!netSpawnAllowed(NK_WX)) {
+      // deferred
+    } else if (!tlsGateOpen()) {
       s_wxForce = false;
       s_wxLastKick = nowMs - AR_POLL_WEATHER_MS + kTlsRetryMs;
     } else {
@@ -502,22 +544,24 @@ void enrichLoop(uint32_t nowMs) {
       s_wxJob.lat = g_set.homeLat;             // snapshot in loop ctx (torn-read rule)
       s_wxJob.lon = g_set.homeLon;
       s_wxBusy = true;
-      if (xTaskCreatePinnedToCore(wxTask, "wx", AR_NET_TASK_STACK,
-                                  NULL, 1, NULL, 0) != pdPASS) {
+      if (!netSpawn(NK_WX, NULL)) {
         s_wxBusy = false;
+        // Not the 15 min this pass just stamped (code review round 3, N5).
+        s_wxLastKick = nowMs - AR_POLL_WEATHER_MS + wxRetryAfterMs(s_wxRetry, WXO_NOT_STARTED);
         Serial.println("[enrich] wx: task spawn failed");
       }
     }
   }
 
   // ISS: cadence AR_POLL_ISS_MS.
+  // Rule 45: deferred by the two-task cap, it stays due and asks next pass.
   if (g_set.issEn && !s_issBusy &&
-      (s_issFirst || nowMs - s_issLastKick >= AR_POLL_ISS_MS)) {
+      (s_issFirst || nowMs - s_issLastKick >= AR_POLL_ISS_MS) &&
+      netSpawnAllowed(NK_ISS)) {
     s_issFirst = false;
     s_issLastKick = nowMs;
     s_issBusy = true;
-    if (xTaskCreatePinnedToCore(issTask, "iss", AR_NET_TASK_STACK,
-                                NULL, 1, NULL, 0) != pdPASS) {
+    if (!netSpawn(NK_ISS, NULL)) {
       s_issBusy = false;
       Serial.println("[enrich] iss: task spawn failed");
     }

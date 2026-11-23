@@ -27,6 +27,7 @@
 #include <string.h>
 #include "maptiles.h"
 #include "net_busy.h"
+#include "net_tasks.h"
 // Pixel arithmetic only -- no LVGL, no globals -- so it is safe on core 0.
 #include "../ui/bezel.h"
 #include "fscache.h"
@@ -38,6 +39,7 @@
 #include "../logic/tile_guard.h"
 #include "tile_slot.h"
 #include "../logic/fetch_budget.h"
+#include "deadline_client.h"
 
 // ---------- file-local constants ----------
 static const int      TILE_PX          = 256;                  // slippy tile edge
@@ -342,7 +344,8 @@ static int chooseZoom(double latDeg, int rangeKm) {
 // same pattern as the proven v6 Esri fetch). Nothing is validated here:
 // net/tile_slot sniffs the body and runs png_check or jpeg_check before
 // either decoder sees it.
-static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y, size_t& outLen) {
+static bool fetchTileToBuf(DeadlineClient<WiFiClientSecure>& client, int z, int x, int y,
+                           size_t& outLen) {
   outLen = 0;
   char url[kTileUrlBytes];
   if (!tileUrlFormat(url, sizeof(url), AR_TILE_HOST, AR_TILE_PATH, z, x, y)) {
@@ -356,7 +359,14 @@ static bool fetchTileToBuf(WiFiClientSecure& client, int z, int x, int y, size_t
     Serial.printf("[map] http.begin failed: %s\n", url);
     return false;
   }
+  // Review round 1 (security M3): the request and its headers inside one
+  // deadline. Armed at the GET, not at connect(), because the connection is
+  // usually reused between tiles and then connect() is never called; so the
+  // budget also covers a fresh connection's TCP connect and handshake.
+  client.armDeadline(AR_MAP_TILE_HEAD_MS, AR_FETCH_HEAD_MAX_BYTES);
   const int code = http.GET();
+  if (client.deadlinePassed()) Serial.println("[map] tile headers cut off at the deadline");
+  client.disarmDeadline();              // the body has its own budget below
   if (code != 200) {
     Serial.printf("[map] tile %d/%d/%d -> HTTP %d\n", z, x, y, code);
     http.end();
@@ -464,7 +474,8 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
   MosaicGuard guard;                    // a provider's stand-in is no map
   mosaicGuardInit(guard, AR_TILE_NODATA_LUMA);
 
-  WiFiClientSecure client;
+  DeadlineClient<WiFiClientSecure> client;
+  client.setHandshakeTimeout(AR_TLS_HANDSHAKE_S);   // the core's default is 120 s
   // Keyless public tile host (server.arcgisonline.com, CloudFront). Like
   // every TLS client in this firmware it validates no certificate, so a
   // tile body is untrusted input: jpeg_check / png_check, the patched
@@ -472,6 +483,11 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
   client.setInsecure();
   bool ok = true;
   uint32_t decodeMs = 0, worstMs = 0;   // the HIL decode-cost item reads these
+  // Code review round 1, M2: the whole mosaic has a deadline, checked before
+  // each tile, so a slow CDN cannot hold the optional slot for 15 tiles'
+  // worst case. A fetch failure like any other: the B2 backoff applies.
+  FetchBudget mosaic;
+  budgetStart(mosaic, millis(), AR_MAP_MOSAIC_MS, 0, 0);
   for (int gy = 0; gy < GRID_H && ok; gy++) {
     const int ty = yt - GRID_H / 2 + gy;
     if (ty < 0 || ty >= n) continue;    // beyond the poles: leave black
@@ -480,7 +496,11 @@ static bool buildMosaic(const MapJob& job, int z, double& cxPx, double& cyPx,
       if (tx < 0) tx += n;
       size_t len = 0;
       TileStats stats = {false, 0};
-      if (!yieldTlsBetweenTiles(client, tlsHeld)) {
+      if (budgetCheck(mosaic, millis()) != BUDGET_OK) {
+        Serial.printf("[map] mosaic past its %lu s deadline - abandoned\n",
+                      (unsigned long)(AR_MAP_MOSAIC_MS / 1000UL));
+        ok = false;
+      } else if (!yieldTlsBetweenTiles(client, tlsHeld)) {
         ok = false;
         why = MAPR_TLS_BUSY;
       } else if (!fetchTileToBuf(client, z, tx, ty, len)) {
@@ -633,11 +653,14 @@ static bool mapFetchBody() {
 // Core-0 task: mosaic -> back buffer -> ready flag. Flag order matters:
 // stitchedReady is set only after s_back is fully written; the in-flight
 // flag is cleared last so mapLoop never swaps under a live task.
-static void mapFetchTask(void*) {
+// Rule 45: the stack is in PSRAM. Every FFat call in this file is a TilePort
+// method or mapBegin(), loop context; the fetch path never reaches one, and
+// tests/release/test_net_task_flash.sh checks that in the release ELF.
+extern "C" void mapFetchTaskEntry(void*) {
   if (mapFetchBody()) s_stitchedReady = true;
   else s_fetchFailed = true;
   s_fetchInFlight = false;
-  vTaskDelete(NULL);
+  netTaskPark(NK_MAP);
 }
 
 // ============================================================
@@ -705,8 +728,7 @@ class TilePort : public MapPort {
   bool spawnFetch(const MapJob& job) override {
     s_job = job;                               // snapshot BEFORE the task exists
     s_fetchInFlight = true;
-    if (xTaskCreatePinnedToCore(mapFetchTask, "mapfetch", AR_NET_TASK_STACK,
-                                NULL, 1, NULL, 0) != pdPASS) {
+    if (!netSpawn(NK_MAP, NULL)) {
       s_fetchInFlight = false;
       Serial.println("[map] task spawn failed");
       return false;
@@ -714,6 +736,7 @@ class TilePort : public MapPort {
     if (job.cacheOnly) Serial.printf("[map] prefetching r%d for cache\n", job.rangeKm);
     return true;
   }
+  bool spawnAllowed() override { return netSpawnAllowed(NK_MAP); }
   bool tlsGateOpen() override { return ::tlsGateOpen(); }
   bool cacheHas(int km) override { return ::cacheHas(km); }
   MapLoad cacheLoadFront(int km) override { return cacheLoad(km, s_front); }

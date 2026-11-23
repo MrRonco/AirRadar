@@ -27,9 +27,10 @@
 // (setHandshakeTimeout) keep their own bounds and the whole budget goes to
 // the request and the response. From the disarm the body has its own
 // budget (DeadlineStream), which reads through this same object.
-// Applied to the cloud request only; the other HTTPS fetches are a v7.4
-// item (docs/ROADMAP.md). Header-only so tests/host can instantiate it over
-// a scripted client.
+// Applied to the cloud request first, and since v7.3.0 RC9 (heap-dip review
+// round 1, security M3) to routes, weather, logos, map tiles and the ISS
+// too; only the local feeder's LAN fetch goes without. Header-only so
+// tests/host can instantiate it over a scripted client.
 #pragma once
 #include <Arduino.h>
 #include <Client.h>

@@ -37,6 +37,7 @@
 #include "../net/fscache.h"
 #include "../net/dns_lock.h"
 #include "../net/wifi_link.h"
+#include "../net/net_tasks.h"
 #include "../ui/theme.h"
 #include "../ui/ui.h"
 #include "../hal/hal_display.h"
@@ -1544,6 +1545,25 @@ static void handleMetrics() {
   s += F("# TYPE airradar_tls_low_sessions_total counter\n");
   snprintf(l, sizeof(l), "airradar_tls_low_sessions_total %lu\n",
            (unsigned long)heapTrapTlsLowSessions()); s += l;
+  // Rule 45 / HIL 33: the network tasks' PSRAM stacks, the reaper and the
+  // two-task cap. Each value is written at one site in logic/net_reap and
+  // logic/net_cap (rule 18).
+  s += F("# TYPE airradar_net_stack_internal_total counter\n");
+  snprintf(l, sizeof(l), "airradar_net_stack_internal_total %lu\n",
+           (unsigned long)netStackInternalTotal()); s += l;
+  s += F("# TYPE airradar_net_spawn_deferred_total counter\n");
+  snprintf(l, sizeof(l), "airradar_net_spawn_deferred_total %lu\n",
+           (unsigned long)netSpawnDeferredTotal()); s += l;
+  s += F("# TYPE airradar_net_task_stuck_total counter\n");
+  snprintf(l, sizeof(l), "airradar_net_task_stuck_total %lu\n",
+           (unsigned long)netTaskStuckTotal()); s += l;
+  s += F("# TYPE airradar_net_tasks_reaped_total counter\n");
+  snprintf(l, sizeof(l), "airradar_net_tasks_reaped_total %lu\n",
+           (unsigned long)netTasksReapedTotal()); s += l;
+  // Review round 1, security L1: the counter above cannot say "stuck now".
+  s += F("# TYPE airradar_net_tasks_stuck gauge\n");
+  snprintf(l, sizeof(l), "airradar_net_tasks_stuck %lu\n",
+           (unsigned long)netTasksStuckNow()); s += l;
   // Block-level accounting for the heap-drain hunt. heap_free tells us bytes
   // are going missing; allocated_blocks tells us HOW MANY allocations are
   // outstanding. Dividing the per-poll byte loss by the per-poll block growth
