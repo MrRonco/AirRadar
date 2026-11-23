@@ -565,13 +565,15 @@
 //
 // The thresholds, re-derived with the trap's own cost (review round 1, M3).
 // RC7's normal lows (the TLS handshake peak over a whole healthy day) were
-// 26-27 K. The trap takes about 4.8 K of internal RAM at boot, before
+// 26-27 K. The trap takes about 5.0 K of internal RAM at boot, before
 // anything else -- measured on the linked ELF: 3,072 B sampler stack, about
-// 350 B TCB, 815 B of statics (the failure ring and its lock, the dip
-// machine, the print gate) and 631 B of IRAM hook, which on the S3 comes out
-// of the same SRAM -- so on RC8 the same handshake peaks at about 21.5-22.5 K
-// (an estimate: HIL 32 b measures it at hour 1). Its history, event log and
-// table, snapshot and task scratch (about 6 K) are PSRAM.
+// 350 B TCB, 1,063 B of statics (the failure ring and its lock, the dip
+// machine, the hand-over rings and their end records, the print gate; RC8's
+// one-slot hand-over was 815) and 631 B of IRAM hook, which on the S3 comes
+// out of the same SRAM -- so the same handshake peaks at about 21.5-22.5 K
+// (an estimate: HIL 32 b measures it at hour 1; RC8 measured 23,684 at hour
+// 1). Its history, event log and table, four snapshots and task scratch
+// (about 12 K) are PSRAM.
 //   * DIP_BYTES 16 K: 5.5-6.5 K under the new normal low, so normal running
 //     never trips it, and far above the field lows (0.5-0.75 K), so a real
 //     dip is captured on the way down while whatever is taking the RAM is
@@ -692,6 +694,13 @@
 #define AR_HEAPTRAP_SELFTEST_FAIL_BYTES (1024 * 1024)
 #define AR_HEAPTRAP_SELFTEST_MAX_BLOCKS     192
 #define AR_HEAPTRAP_SELFTEST_TAG   "[heap] selftest"
+// HIL 32 (c): BURST_GAP_MS after (a)'s lines have all printed (time to read
+// (a)'s /metrics), a burst of SNAP_SLOTS dips, then the same gap and a burst
+// of SNAP_SLOTS + 1, each printed nothing until it is over. Each dip is held
+// until the sampler has its episode and capture, and released until the
+// episode has ended, waiting at most BURST_WAIT_MS for either.
+#define AR_HEAPTRAP_SELFTEST_BURST_GAP_MS  30000
+#define AR_HEAPTRAP_SELFTEST_BURST_WAIT_MS    20
 
 // --- first run and Wi-Fi provisioning: layout (review C-L5) ---
 // Every overlay screen's close button: 52 px square (9.9 mm), its right edge

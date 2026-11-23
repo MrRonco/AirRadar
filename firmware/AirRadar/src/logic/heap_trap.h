@@ -79,14 +79,14 @@ void heapDipInit(HeapDip* d, uint32_t threshold, uint32_t hysteresis,
 // One sample. Returns what the sampler must do about it.
 HeapDipEvent heapDipStep(HeapDip* d, uint32_t freeBytes, uint32_t nowMs);
 // The sampler took the snapshot an ENTER or DEEPER asked for, at freeBytes.
-// Not calling it (the slot was still being printed) leaves DEEPER asking.
+// Not calling it (no capture slot was free) leaves DEEPER asking.
 void heapDipSnapTaken(HeapDip* d, uint32_t freeBytes);
 
-// A one-deep hand-over slot (snapshot, or episode end). The producer may
-// write it only when loop() has drained it. A capture that MUST be kept (an
-// episode's first snapshot, its end) and finds the slot full is lost, and
-// counted in *overflow; a DEEPER retry is simply skipped. Returns whether to
-// write the slot now.
+// The loss rule for a hand-over slot (logic/heap_trap_q's rings). A record
+// that MUST be kept (an episode's first snapshot, its end, a min capture, a
+// session) and finds no free slot is lost, and counted in *overflow; an
+// optional one (a DEEPER capture) is simply skipped. Returns whether to
+// write the slot now. The only writer of the rings' overflow count (rule 18).
 bool heapTrapSlotOffer(bool slotFree, bool mustKeep, uint32_t* overflow);
 
 // ------------------------------------------------------- failed allocations
