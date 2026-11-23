@@ -824,9 +824,11 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      appears, and a `jx` it cannot resolve fails the check (review round 1,
      H1; on RC9 all 16 are newlib and unwind tables). ROM functions are
      sizeless symbols and are judged by name (M1), by every name nm gives
-     their address, and also by a pattern (`spi|flash|cache|mmu|efuse|opi`):
-     a ROM name that matches must be reviewed by name, because no prefix
-     list caught `rom_Cache_Suspend_DCache` (round 2, R2-2). A ROM address
+     their address, and also by a pattern
+     (`spi|flash|cache|mmu|efuse|opi|dfu|secure_boot`): a ROM name that
+     matches must be reviewed by name, because no prefix list caught
+     `rom_Cache_Suspend_DCache` (round 2, R2-2) or `dfu_updater_feed`
+     (round 3, R3-1). A ROM address
      stored in a callback table counts as an edge. Raw path-based file calls
      (`fopen`, `open`, `access`, `utime`, `stat`, `opendir`, ...) and the
      whole `esp_vfs_` family are forbidden, because the VFS table behind
@@ -838,7 +840,11 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      call first, which is forbidden); and the ROM's
      `Cache_Suspend_DCache_Autoload` and its line-level neighbours, which
      the AES DMA's cache write-back reaches and which leave the cache on.
-     `test_net_task_flash.sh` shows the check failing on eighteen planted
+     The fd-based names are safe only while no stream points at a file, so
+     stdio's flush-all (`fflush`, `_fwalk_sglue`, `sync`, `fcloseall`) is
+     forbidden in a task (use `Serial.flush()`), and the `stdio-redirect`
+     policy rule below keeps every stream on the console (round 3, R3-2).
+     `test_net_task_flash.sh` shows the check failing on twenty-two planted
      faults and a skewed name list.
    - **What the check cannot see.** A virtual call on an object built
      outside the closure (`Serial`, the `WiFi` singleton), any callback
@@ -899,7 +905,10 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    - **Policy.** `tools/policy-check.sh` `net-task-owner` forbids
      `xTaskCreate*` and `vTaskDelete*` under `net/` outside `net_tasks.cpp`.
      `net-tls-bounds` requires every TLS client there to be a
-     `DeadlineClient<>` that sets its handshake timeout. HIL 33.
+     `DeadlineClient<>` that sets its handshake timeout. `stdio-redirect`
+     forbids `freopen`, `esp_log_set_vprintf`, `dup2` and `fdopen` in any
+     firmware source, so no log line from a task can be sent to a file.
+     HIL 33.
 
 ## Threading contract
 
