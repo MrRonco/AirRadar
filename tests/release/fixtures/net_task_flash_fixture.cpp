@@ -23,10 +23,35 @@ extern "C" NOINLINE void* fopen(const char* p, const char*) { sink = (unsigned)p
 #ifdef MUT_VFS
 extern "C" NOINLINE int esp_vfs_open(void*, const char* p, int, int) { sink = (unsigned)p; return -1; }
 #endif
-#ifdef MUT_ROM
+#if defined(MUT_ROM) || defined(MUT_ROM_TABLE)
 // A ROM function: the real image gets it from esp32s3.rom.ld as an absolute,
 // sizeless symbol; the fixture build passes the same --defsym.
 extern "C" void Cache_Disable_ICache(void);
+#endif
+// Review round 2 (R2-1): path-based calls that read the FATFS directory.
+#ifdef MUT_ACCESS
+extern "C" NOINLINE int access(const char* p, int) { sink = (unsigned)p; return -1; }
+#endif
+#ifdef MUT_VFS_UTIME
+extern "C" NOINLINE int esp_vfs_utime(const char* p, const void*) { sink = (unsigned)p; return -1; }
+#endif
+// Review round 2 (R2-2): ROM flash calls outside round 1's prefixes, a ROM
+// function pointer in a callback table, and a ROM address with two names
+// where the forbidden one is not the first nm prints.
+#ifdef MUT_OPIFLASH
+extern "C" void esp_rom_opiflash_erase_sector(unsigned);
+#endif
+#ifdef MUT_ROM_TABLE
+NOINLINE void romNop() { sink = 1; }
+typedef void (*VoidFn)();
+static const VoidFn romtbl[2] = {romNop, Cache_Disable_ICache};
+#endif
+#ifdef MUT_ROM_ALIAS
+extern "C" void A_spi_write_enable(void*);
+#endif
+// A ROM name no prefix lists: the ROM's own entry for Cache_Suspend_DCache.
+#ifdef MUT_ROM_PATTERN
+extern "C" unsigned rom_Cache_Suspend_DCache(void);
 #endif
 
 // A dense switch compiles to a jump table (l32r, addx4, l32i, jx): its case
@@ -125,6 +150,24 @@ NOINLINE void mapFetchTaskEntry(void*) {
 #endif
 #ifdef MUT_ROM
   Cache_Disable_ICache();
+#endif
+#ifdef MUT_ACCESS
+  access("/ffat/x", 0);
+#endif
+#ifdef MUT_VFS_UTIME
+  esp_vfs_utime("/ffat/x", nullptr);
+#endif
+#ifdef MUT_OPIFLASH
+  esp_rom_opiflash_erase_sector(sink);
+#endif
+#ifdef MUT_ROM_TABLE
+  romtbl[sink & 1u]();
+#endif
+#ifdef MUT_ROM_ALIAS
+  A_spi_write_enable(nullptr);
+#endif
+#ifdef MUT_ROM_PATTERN
+  sink = rom_Cache_Suspend_DCache();
 #endif
 }
 #ifdef MUT_TABLE_ORDER

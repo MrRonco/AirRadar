@@ -68,20 +68,28 @@ SPAWN = "netSpawn("                      # demangled prefix: netSpawn(NetKind, v
 # Demangled-name prefixes of anything that writes, erases or reads flash
 # outside the cache, mounts or uses a filesystem, or uses NVS.
 FORBIDDEN = (
-    "spi_flash_", "esp_flash_", "esp_rom_spiflash", "bootloader_flash", "esp_partition_",
+    "spi_flash_", "esp_flash_", "esp_rom_spiflash", "esp_rom_opiflash", "dfu_flash_",
+    "bootloader_flash", "esp_partition_",
     "nvs_", "nvs::", "Preferences::", "esp_ota_", "esp_https_ota", "Update", "UpdateClass::",
-    "f_", "ff_", "wl_", "esp_vfs_fat", "vfs_fat_", "fs::", "FFat", "F_Fat::", "esp_spiffs",
+    "f_", "ff_", "wl_", "esp_vfs_", "vfs_fat_", "fs::", "FFat", "F_Fat::", "esp_spiffs",
     "esp_littlefs", "Cache_Suspend", "Cache_Disable", "cache_hal_suspend", "cache_hal_disable",
     "spi_flash_disable_interrupts_caches", "esp_mmu_map", "mmu_hal_",
 )
-# Exact names: file entry points that end in the VFS table (review round 1,
-# M2). Not the prefix esp_vfs_, which would also match esp_vfs_select, which
-# sockets use legitimately.
+# Exact names: libc file entry points that end in the VFS table (review
+# round 1, M2; round 2, R2-1 added the path-based calls that read a FATFS
+# directory with no file open: access, utime, chmod, ...). The whole esp_vfs_
+# family is a prefix in FORBIDDEN instead, with its two reviewed exceptions in
+# NOT_FORBIDDEN. NOT listed, on purpose: the fd-based read, write, close,
+# _read_r, _write_r, _close_r, _fstat_r, _lseek_r, _fcntl_r and fclose, which
+# every closure reaches for its sockets and the console (an fd needs a path
+# call first, which is listed; an fd opened in loop() and handed to a task is
+# the unseen class in the docstring).
 FORBIDDEN_EXACT = {
-    "esp_vfs_open", "esp_vfs_write", "esp_vfs_read", "esp_vfs_close", "esp_vfs_stat",
-    "esp_vfs_unlink", "esp_vfs_rename", "esp_vfs_mkdir", "esp_vfs_opendir", "esp_vfs_link",
-    "_open_r", "open", "fopen", "_fopen_r", "freopen", "opendir", "unlink", "_unlink_r",
-    "rename", "_rename_r", "mkdir", "rmdir", "stat", "_stat_r", "truncate", "remove",
+    "_open_r", "open", "fopen", "_fopen_r", "freopen", "opendir", "readdir", "closedir",
+    "unlink", "_unlink_r", "link", "_link_r", "rename", "_rename_r", "mkdir", "_mkdir_r",
+    "rmdir", "_rmdir_r", "stat", "_stat_r", "lstat", "truncate", "ftruncate", "remove",
+    "access", "_access_r", "utime", "_utime_r", "chmod", "_chmod_r", "chdir", "creat",
+    "_creat_r", "fsync", "_fsync_r", "statvfs", "realpath",
 }
 # Exact names under a forbidden prefix that are not flash operations, each
 # with its reason. Printed when a closure reaches one.
@@ -93,6 +101,52 @@ NOT_FORBIDDEN = {
     # a PSRAM buffer, so every TLS closure reaches it.
     "Cache_Suspend_DCache_Autoload": "suspends the D-cache preload only; the cache stays on",
     "Cache_Suspend_ICache_Autoload": "suspends the I-cache preload only; the cache stays on",
+    # Review round 2, R2-1: the two esp_vfs_ functions every closure reaches.
+    # lwIP's select() and its fd_set test, over socket descriptors only; a
+    # FATFS fd would first need a path call, which is forbidden.
+    "esp_vfs_select": "select() over socket descriptors; no path, no file system",
+    "esp_vfs_safe_fd_isset": "an fd_set bit test inside select(); touches no file system",
+    # Review round 2: once every alias is read, newlib's fd-based syscalls
+    # show their IDF names (_write_r IS esp_vfs_write, one address). Every
+    # closure reaches them through stdio (esp_log -> vprintf -> __swrite,
+    # __sseek, __sclose, __swhatbuf_r's fstat) and lwIP sockets (fcntl in
+    # NetworkClient::connect and start_ssl_client). They act on an fd that
+    # already exists; a FATFS fd needs a path call first (open, fopen), which
+    # is forbidden. An fd opened in loop() and handed to a task is the
+    # docstring's unseen class.
+    "esp_vfs_write": "fd-based: console and socket writes; opening a file is what is forbidden",
+    "esp_vfs_read": "fd-based: console and socket reads; opening a file is what is forbidden",
+    "esp_vfs_close": "fd-based: stdio's and sockets' close; opening a file is what is forbidden",
+    "esp_vfs_lseek": "fd-based: stdio's seek on the console; opening a file is what is forbidden",
+    "esp_vfs_fstat": "fd-based: stdio's buffer sizing on the console; no path",
+    "esp_vfs_fcntl_r": "fd-based: O_NONBLOCK on a socket; no path",
+}
+# The ROM's first address, where esp32s3.rom.ld PROVIDEs every removed ROM
+# function (f_nvds_put, r_flash_init, ... about 90 names) and _heap_end. As a
+# STORED or LOADED word it is data, not a function pointer: it is the high
+# word of the double 2.0, and libm's PIo2 table holds it. So a table word or
+# an l32r literal of exactly this value is not an edge. A direct call to it
+# still is, and is judged by its names.
+ROM_PLACEHOLDER = 0x40000000
+# The S3's internal ROM code (TRM, "Internal ROM 0", I-bus). A sizeless symbol
+# outside it is data (EFUSE, SYSTEM, GDMA are register blocks;
+# _flash_cache_start is 0) and is never a code edge.
+ROM_CODE = (0x40000000, 0x40060000)
+# Review round 2, R2-2: a prefix list cannot name every ROM routine that takes
+# the cache or the flash away (rom_Cache_Suspend_DCache and
+# rom_Cache_Freeze_DCache_Enable matched none). So every name at a ROM code
+# address the closure reaches is judged by this pattern too, and one that
+# matches must be listed in ROM_REVIEWED with its reason.
+ROM_SUSPECT = re.compile(r"spi|flash|cache|mmu|efuse|opi", re.IGNORECASE)
+# ROM names the closures reach that match ROM_SUSPECT and keep the cache on,
+# each checked against esp32s3/rom/cache.h (core 3.3.10). Printed when reached.
+ROM_REVIEWED = {
+    "Cache_Get_DCache_Line_Size": "returns the line size (16, 32 or 64); reads a register",
+    "Cache_Get_ICache_Line_Size": "returns the line size (16, 32 or 64); reads a register",
+    "Cache_Invalidate_Addr": "invalidates the lines of one region; the cache stays enabled",
+    "Cache_WriteBack_Addr": "writes back the dirty lines of one region; the cache stays enabled",
+    "rom_Cache_WriteBack_Addr": "the ROM entry of Cache_WriteBack_Addr, at the same use",
+    "Cache_Resume_DCache_Autoload": "resumes the preload Cache_Suspend_DCache_Autoload paused",
 }
 # Functions whose indirect jump (jx) the check cannot resolve, each with the
 # reviewed reason it cannot reach flash. Printed on every run that uses one.
@@ -128,29 +182,39 @@ def parse_dis(lines):
 
 def parse_nm(nm_lines, dem_lines):
     """(functions {start: (size, name)}, objects [(start, size, name)] sorted,
-    sizeless {address: name}: ROM functions and other symbols nm gives no size)."""
+    sizeless {address: [names]}: ROM functions and other symbols nm gives no
+    size, aliases {start: [names]}: every name of a sized function). Every
+    name at an address is kept (review round 2, R2-2): which one nm prints
+    first is a matter of sort order, not a guarantee."""
     if len(nm_lines) != len(dem_lines):
         # Review round 1, L2: zip() would pair every later name with the wrong
         # address and the check would judge names it never read.
         raise ValueError(f"nm gave {len(nm_lines)} lines but the demangler {len(dem_lines)}")
-    funcs, objs, sizeless = {}, [], {}
+    funcs, objs, sizeless, aliases = {}, [], {}, {}
     for raw, dem in zip(nm_lines, dem_lines):
         f = raw.split()
         if len(f) == 3:
             name = dem.strip() or f[2]
-            sizeless.setdefault(int(f[0], 16), name)
+            sizeless.setdefault(int(f[0], 16), []).append(name)
             continue
         if len(f) != 4:
             continue
         addr, size, typ = int(f[0], 16), int(f[1], 16), f[2]
         name = dem.strip() or f[3]
+        if typ in "Aa":
+            # An absolute symbol WITH a size: esp32s3.rom.ld gives some ROM
+            # functions one (__ashldi3, f_nvds_put). Still ROM: judged by
+            # name like the sizeless ones (review round 2, R2-2).
+            sizeless.setdefault(addr, []).append(name)
+            continue
         if typ in "TtWw" and size:
+            aliases.setdefault(addr, []).append(name)
             if addr not in funcs or funcs[addr][0] < size:
                 funcs[addr] = (size, name)
         elif typ in "DdRrBbVv" and size:
             objs.append((addr, size, name))
     objs.sort()
-    return funcs, objs, sizeless
+    return funcs, objs, sizeless, aliases
 
 
 class Image:
@@ -161,9 +225,10 @@ class Image:
     literal pools and alignment padding, which yields calls that do not exist
     (a first run of this check "found" netCapAsk() jumping to handleRoot())."""
 
-    def __init__(self, dis, funcs, objs, elf, reach=None, sizeless=None):
+    def __init__(self, dis, funcs, objs, elf, reach=None, sizeless=None, aliases=None):
         self.dis, self.funcs, self.objs, self.elf = dis, funcs, objs, elf
         self.sizeless = sizeless or {}
+        self.aliases = aliases or {}
         self.allowed_names = set()          # NOT_FORBIDDEN names a closure reached
         if reach is not None:
             self.dis = {f: [i for i in insns if i[0] in reach] for f, insns in dis.items()}
@@ -171,9 +236,40 @@ class Image:
         self.ostarts = [o[0] for o in objs]
 
     def name(self, a):
+        """The name the walk judges a by: a forbidden alias if it has one,
+        else an allowed one, else its first (review round 2, R2-2)."""
+        names = self.aliases.get(a, []) + self.sizeless.get(a, [])
+        for n in names:
+            if forbidden(n):
+                return n
+        for n in names:
+            if n in NOT_FORBIDDEN:
+                return n
         if a in self.funcs:
             return self.funcs[a][1]
-        return self.sizeless.get(a, f"0x{a:08x}")
+        return names[0] if names else f"0x{a:08x}"
+
+    def in_rom(self, a):
+        """A sizeless symbol in ROM code that no sized function contains."""
+        return (a in self.sizeless and self.owner(a) is None
+                and ROM_CODE[0] <= a < ROM_CODE[1])
+
+    def is_rom(self, a):
+        """in_rom(a), as a stored or loaded word: never the placeholder
+        address, which as data is the double 2.0."""
+        return self.in_rom(a) and a != ROM_PLACEHOLDER
+
+    def rom_suspect(self, a):
+        """A name at ROM address a that matches ROM_SUSPECT and is not
+        reviewed, else None (review round 2, R2-2)."""
+        if not self.in_rom(a):
+            return None
+        for n in self.sizeless.get(a, []):
+            if n in NOT_FORBIDDEN or n in ROM_REVIEWED:
+                continue
+            if ROM_SUSPECT.search(n):
+                return n
+        return None
 
     def end(self, f):
         if f in self.funcs:
@@ -209,7 +305,9 @@ class Image:
             words = self.elf.words(s, size // 4)
         except Exception:
             return []
-        return [w for w in words if w in self.funcs or w in self.dis]
+        # A ROM function's address in a callback table counts too (review
+        # round 2, R2-2: {nop, Cache_Disable_ICache} called by index passed).
+        return [w for w in words if w in self.funcs or w in self.dis or self.is_rom(w)]
 
     def edges(self, f):
         """(callee, how) for everything function f can hand control to."""
@@ -238,7 +336,7 @@ class Image:
                     continue
                 obj = self.obj_at(v)
                 if obj is None:
-                    if v in self.sizeless and self.owner(v) is None:
+                    if self.is_rom(v):
                         out.append((v, "address"))  # a ROM function's address
                     continue
                 how = "vtable" if obj[2].startswith("vtable for ") else f"table {obj[2]}"
@@ -256,6 +354,30 @@ class Image:
                     out.add(f)
         return out
 
+
+    def computed_calls(self, f):
+        """Reached callx sites in f whose register no l32r loaded with a code
+        address: a virtual call or a stored callback (review round 2, R2-4).
+        Their targets are walked only when the closure loads them elsewhere."""
+        insns = self.dis.get(f, [])
+        n = 0
+        for i, (_, mn, ops) in enumerate(insns):
+            if not mn.startswith("callx"):
+                continue
+            reg = ops.split(",")[0].strip()
+            kind = "unresolved"
+            for _, pm, pops in reversed(insns[max(0, i - JX_WINDOW):i]):
+                args = [a.strip() for a in pops.split(",")] if pops else []
+                if not args or args[0] != reg or not writes_first(pm):
+                    continue
+                if pm == "l32r":
+                    m = LIT.search(pops)
+                    v = int(m.group(1), 16) if m else None
+                    if v is not None and (self.owner(v) is not None or self.is_rom(v)):
+                        kind = "loaded"
+                break
+            n += kind != "loaded"
+        return n
 
     def jumps(self, f):
         """[(jx address, kind, detail)] for every reached jx in f. kind is
@@ -357,16 +479,17 @@ def closure(img, entry):
                 continue
             parent[c] = (f, how)
             n = img.name(c)
-            if n in NOT_FORBIDDEN:
+            if n in NOT_FORBIDDEN or n in ROM_REVIEWED:
                 img.allowed_names.add(n)
-            if forbidden(n):
+            bad = n if forbidden(n) else img.rom_suspect(c)
+            if bad:
                 path, x = [], c
                 while parent[x] is not None:
                     p, h = parent[x]
                     path.append(f"{img.name(x)} [{h}]")
                     x = p
                 path.append(img.name(entry))
-                hits.append((n, " <- ".join(path)))
+                hits.append((bad, " <- ".join(path)))
                 continue
             if terminal(n):
                 continue
@@ -383,7 +506,7 @@ def build_stream(elf, listing_fn, roots):
                   data=data, broken=broken)
 
 
-def resolve_jumps(elf, lines, dis, funcs, objs, sizeless, entries):
+def resolve_jumps(elf, lines, dis, funcs, objs, sizeless, entries, aliases=None):
     """(img, unresolved [(function, jx address, why)], allowed [(function, reason)])
     after rebuilding the stream with every jump-table target found in the
     entries' closures until nothing new appears; or (None, why) when the
@@ -394,7 +517,8 @@ def resolve_jumps(elf, lines, dis, funcs, objs, sizeless, entries):
         stream = build_stream(elf, listing_fn, roots)
         if stream.broken:
             return None, stream.broken
-        img = Image(dis, funcs, objs, elf, reach=set(stream.insns), sizeless=sizeless)
+        img = Image(dis, funcs, objs, elf, reach=set(stream.insns), sizeless=sizeless,
+                    aliases=aliases)
         reached = set()
         for a in entries:
             reached |= set(closure(img, a)[0])
@@ -428,14 +552,14 @@ def main(dis_path, nm_path, dem_path, elf_path):
     with open(dem_path) as f:
         dem_lines = f.read().splitlines()
     try:
-        funcs, objs, sizeless = parse_nm(nm_lines, dem_lines)
+        funcs, objs, sizeless, aliases = parse_nm(nm_lines, dem_lines)
     except ValueError as e:
         print(f"FAIL {e}")
         return 1
     elf = Elf(elf_path)
-    pre = Image(dis, funcs, objs, elf, sizeless=sizeless)
+    pre = Image(dis, funcs, objs, elf, sizeless=sizeless, aliases=aliases)
     entry_addrs = [a[0] for a in (find(pre, e) for e in ENTRIES) if len(a) == 1]
-    img, res = resolve_jumps(elf, lines, dis, funcs, objs, sizeless, entry_addrs)
+    img, res = resolve_jumps(elf, lines, dis, funcs, objs, sizeless, entry_addrs, aliases)
     if img is None:
         # Fail closed: without a proven stream every garbage decode would
         # count, and a clean result could not be told from a blind one.
@@ -490,14 +614,18 @@ def main(dis_path, nm_path, dem_path, elf_path):
     for e, a in zip(ENTRIES, entries):
         if a is None:
             continue
-        n, hits = walk(img, a)
+        reached, hits = closure(img, a)
         for name, path in hits:
             fails.append(f"{e} reaches {name}: {path}")
         if not hits:
-            print(f"ok   {e}: {n} function(s) reachable, none touches flash, a filesystem or NVS")
+            print(f"ok   {e}: {len(reached)} function(s) reachable, none touches flash, a filesystem or NVS")
+        # Not a pass or fail: a number that changing in review is worth a look.
+        cx = sum(img.computed_calls(f) for f in reached)
+        print(f"note {e}: {cx} computed indirect call(s) (callx of a register no l32r loaded "
+              "with a function); a callback stored outside the closure is not walked")
 
     for n in sorted(img.allowed_names):
-        print(f"note {n} is reached and allowed: {NOT_FORBIDDEN[n]}")
+        print(f"note {n} is reached and allowed: {NOT_FORBIDDEN.get(n) or ROM_REVIEWED[n]}")
     for f in fails:
         print(f"FAIL {f}")
     return 1 if fails else 0

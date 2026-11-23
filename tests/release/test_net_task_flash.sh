@@ -62,6 +62,19 @@ expect rom 1 "mapFetchTaskEntry reaches Cache_Disable_ICache"
 build fopen -DMUT_FOPEN;                expect fopen 1 "mapFetchTaskEntry reaches fopen"
 build vfs -DMUT_VFS;                    expect vfs 1 "mapFetchTaskEntry reaches esp_vfs_open"
 build jx -DMUT_COMPUTED_JX;             expect jx 1 "unresolved indirect jump in computedJump"
+build access -DMUT_ACCESS;              expect access 1 "mapFetchTaskEntry reaches access"
+build vfsutime -DMUT_VFS_UTIME;         expect vfsutime 1 "mapFetchTaskEntry reaches esp_vfs_utime"
+build opiflash -DMUT_OPIFLASH -Wl,--defsym=esp_rom_opiflash_erase_sector=0x40000924
+expect opiflash 1 "mapFetchTaskEntry reaches esp_rom_opiflash_erase_sector"
+build romtable -DMUT_ROM_TABLE -Wl,--defsym=Cache_Disable_ICache=0x4000186c
+expect romtable 1 "mapFetchTaskEntry reaches Cache_Disable_ICache:.*table"
+# Two names at one ROM address. The ROM calls it SPI_write_enable; renamed so
+# it sorts before the forbidden name under any locale nm sorts with.
+build romalias -DMUT_ROM_ALIAS -Wl,--defsym=A_spi_write_enable=0x40000a44 \
+  -Wl,--defsym=esp_rom_spiflash_write_enable=0x40000a44
+expect romalias 1 "mapFetchTaskEntry reaches esp_rom_spiflash_write_enable"
+build rompat -DMUT_ROM_PATTERN -Wl,--defsym=rom_Cache_Suspend_DCache=0x400018b4
+expect rompat 1 "mapFetchTaskEntry reaches rom_Cache_Suspend_DCache"
 
 # nm and the demangler must agree line for line (review round 1, L2): drop
 # one demangled line and the check must refuse rather than shift every name.
