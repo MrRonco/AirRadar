@@ -245,8 +245,9 @@ fi
 echo "$lockout" | sed 's/^/   /'
 
 # ---- release ELF gates (heap trap review round 1, sec-M3 / code-M4) ---------------
-# no-diag-endpoints, heaptrap-iram (rule 44) and ota-rollback-hook (S7a), all
-# of them every time, through one script so none can be left out of a release.
+# no-diag-endpoints, heaptrap-iram (rule 44), ota-rollback-hook (S7a) and
+# net-task-flash (rule 45), all of them every time, through one script so none
+# can be left out of a release.
 step "release ELF gates"
 if ! gateout=$("$REPO/tests/release/release-elf-gates.sh" "$ELF" "$XBIN" 2>&1); then
   printf '%s\n' "$gateout" | sed 's/^/   /'
