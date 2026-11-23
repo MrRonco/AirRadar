@@ -75,6 +75,8 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    create/destroy cycles a minute — the fragmentation engine that pinned
    `heap_largest` at 10 KB). Use `tlsGateOpen()`. The gate tests free size *and*
    largest free block, because mbedTLS needs a ~16.4 KB contiguous buffer.
+   (v7.3: the stack is now in PSRAM (rule 45). The rule still stands: the
+   TCB and the internal-stack fallback are internal RAM.)
 12. **(v7) A blip holder must bound its children.** `lv_obj_move_to()`
    invalidates only the holder's own rect — `lv_obj_move_children_by()` shifts
    children without invalidating them — so a label hanging outside leaves a
@@ -116,7 +118,8 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    read `iss_position.latitude.51.4031`. Either scope the object in a nested
    block, or put the body in a helper function and call `vTaskDelete` in the
    wrapper. **`fetchTask` was never affected** — its document lives inside
-   `fetchAircraft()`, which returns normally.
+   `fetchAircraft()`, which returns normally. (v7.3: tasks now end in
+   `netTaskPark()`, rule 45, which never returns either. Same rule.)
 18. **Instrumentation that is never incremented reads as a measurement.**
    `g_heapDeltaIss`/`g_issRuns` were declared, published to `/metrics` and never
    written, so "ISS contributes exactly 0" was a hardcoded zero. The drain was
@@ -788,9 +791,62 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    `tools/release-build.sh` refuses a `build_opt.h` that sets it or
    `AR_DIAG`, and runs `tests/release/release-elf-gates.sh` -- the
    no-diag check (the tag, `selfTestRun`/`selfTestLoop`, and the trap's
-   metric present), the IRAM check and the OTA rollback hook -- on every
-   release ELF. A probe that only runs on the
+   metric present), the IRAM check, the OTA rollback hook and rule 45's
+   network-task flash check -- on every release ELF. A probe that only runs on the
    bench cannot catch a fault that takes a day to arrive.
+45. **(v7.3) A network task's stack is in PSRAM, so it must never touch
+   flash. And at most two network tasks are alive at once.** The RC8 heap-dip
+   diagnostic walked its deepest internal drop: 106,148 B below the idle
+   baseline, with the feeder, a route TLS session and the ISS task alive
+   together, 905 ms into the route session. The three 12,800 B task stacks
+   were 36% of it, and the route's two 17,408 B mbedTLS records were 33%.
+   - **Stacks.** `netSpawn()` (`net/net_tasks.cpp`) creates every network
+     task with `xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_SPIRAM)`.
+     Only the 352 B TCB stays internal. If PSRAM cannot supply the stack,
+     the task gets an internal one instead, counted in
+     `airradar_net_stack_internal_total`.
+   - **No flash, ever.** While the cache is off, a PSRAM stack cannot be
+     reached. So a task on one must never call anything that disables the
+     cache, directly or through any callee: FATFS, NVS (`Preferences`),
+     `esp_partition`, OTA/`Update` or `spi_flash`. In v7.3.0 the only flash
+     users in the task modules are `maptiles.cpp`'s cache functions, and all
+     of them are `TilePort` methods or `mapBegin()`, which run in loop
+     context.
+   - **The ELF check.** `tests/release/net-task-flash.sh` proves this on the
+     release ELF. From each entry in `ar_net_task_entries` it walks direct
+     calls, loaded function addresses, loaded vtables and callback tables,
+     about 1,800 functions per entry. It reads only the instructions that
+     the recursive-descent stream proves reachable. objdump's linear sweep
+     also decodes literal pools, and its first run "found" `netCapAsk()`
+     jumping into `handleRoot()`. `test_net_task_flash.sh` shows the check
+     failing on seven planted faults.
+   - **What the check cannot see.** A virtual call on an object built
+     outside the closure (`Serial`, the `WiFi` singleton), a function
+     pointer two data levels down, or a computed address. A task that must
+     write flash keeps an internal stack and is never created through
+     `netSpawn()`.
+   - **A task never deletes itself.** `vTaskDeleteWithCaps(NULL)` would
+     create a helper task, on an internal stack, to free the memory. Instead
+     the task finishes its scoped work (rule 17 still applies), clears its
+     busy flag, sets its park flag and suspends itself for good
+     (`netTaskPark()`).
+   - **The reaper.** Once a pass, loop()'s `netReapLoop()` deletes a parked
+     task only when its park flag is set *and* `eTaskGetState()` returns
+     `eSuspended`, read in that order (`logic/net_reap`, host-tested).
+     `eTaskGetState` takes the kernel lock and first compares the handle
+     with both cores' current task, so `eSuspended` means the task is not
+     running anywhere. Nothing ever resumes a parked task, so that cannot
+     change before the delete. A task still unparked after 5 minutes is
+     reported (`airradar_net_task_stuck_total`) and never deleted.
+   - **The cap.** At most the feeder plus one other network task are alive
+     (`logic/net_cap`). The cap is asked in loop context, before
+     `tlsGateOpen()`. A parked task holds its kind's slot until it is
+     reaped. The feeder is never deferred. A deferred fetch marks nothing
+     tried and asks again: wx, ISS and logos on the next pass, routes and
+     the map after `AR_NET_DEFER_RETRY_MS`.
+   - **Fairness.** The free slot goes to the oldest live want, whoever asks
+     first, so ISS every 15 s cannot starve routes. Each deferred spawn
+     counts once in `airradar_net_spawn_deferred_total`. HIL 33.
 
 ## Threading contract
 
@@ -810,13 +866,17 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
   struct in loop context before the spawn.
 - Tasks write only into `g_pending*` / `g_wx` / `g_iss` / `g_routeRes*` under
   `g_dataMux`, and always set the *ready flag last*.
-- Each task has its own in-progress volatile flag so only one of its kind exists
-  at a time.
-- Tasks take a **12 KB internal stack**. Check `tlsGateOpen()` in loop context
-  *before* spawning — see rule 11.
-- A task ends by clearing its flag and calling `vTaskDelete(NULL)`, which
+- Each task has its own in-progress volatile flag, and its kind's slot in
+  `net/net_tasks` stays taken until the task is reaped, so only one of its
+  kind exists at a time.
+- Tasks take a **12 KB PSRAM stack** and are created only through
+  `netSpawn()`, so **nothing a task runs may touch flash** (rule 45). In loop
+  context, *before* spawning, ask `netSpawnAllowed()` (the two-task cap) and
+  then `tlsGateOpen()` — see rules 11 and 45. A deferral is not an answer.
+- A task ends by clearing its flag and calling `netTaskPark()`, which
   **never returns** — see rule 17, which is the most expensive lesson in this
-  file.
+  file. loop() deletes it with `vTaskDeleteWithCaps()` once it is provably
+  suspended (`netReapLoop()`, rule 45). A task never calls `vTaskDelete`.
 - One long-lived task is the exception: the heap trap's sampler (rule 44),
   core 1, priority 2, polling every 1 ms. It reads flags and heap counters,
   is the single writer of its PSRAM history and event log, writes only its
