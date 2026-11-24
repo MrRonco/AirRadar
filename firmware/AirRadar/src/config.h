@@ -247,9 +247,10 @@
 #define AR_NET_TASK_INTERNAL_B  (((AR_NET_TASK_STACK + 12 + 511) / 512) * 512 + AR_NET_TASK_TCB_B)
 // A loop-side heap refusal is counted once per episode, not per ask (RC10
 // review round 2, R2-L2): the map's prefetch asks the gate every pass. An
-// episode ends only at an open verdict this long after its last shut one, so
-// a heap hovering at the floor counts at most once per hold, and the askers'
-// own 3-30 s retries do not each start a new one.
+// episode ends at an open verdict this long after its last shut one, and a
+// shut verdict this long after the last one counts again (round 3, I-R3-3),
+// so the count is at most one per hold whatever the asking rate, and a
+// shortage that lasts keeps counting instead of reading as a single 1.
 #define AR_NET_HEAP_SHUT_HOLD_MS 5000
 // ---- Base-map provider: everything that names one is in this block ----
 // Swapping provider is an edit here and an AR_MAP_RECIPE bump (rule 24);

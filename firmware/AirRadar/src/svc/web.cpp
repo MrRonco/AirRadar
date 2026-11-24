@@ -1578,6 +1578,11 @@ static void handleMetrics() {
   s += F("# TYPE airradar_net_spawn_heap_shut_total counter\n");
   snprintf(l, sizeof(l), "airradar_net_spawn_heap_shut_total %lu\n",
            (unsigned long)netSpawnHeapShutTotal()); s += l;
+  // Round 3, R3-L1: whether the latest heap check refused, so a lasting
+  // shortage is not read off a small total.
+  s += F("# TYPE airradar_net_spawn_heap_shut gauge\n");
+  snprintf(l, sizeof(l), "airradar_net_spawn_heap_shut %lu\n",
+           netSpawnHeapShutNow() ? 1UL : 0UL); s += l;
   // Block-level accounting for the heap-drain hunt. heap_free tells us bytes
   // are going missing; allocated_blocks tells us HOW MANY allocations are
   // outstanding. Dividing the per-poll byte loss by the per-poll block growth

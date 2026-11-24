@@ -226,6 +226,7 @@ bool netSpawnHeapOk() {
 }
 
 uint32_t netSpawnHeapShutTotal() { return s_heapShut.total; }
+bool netSpawnHeapShutNow() { return s_heapShut.lastShut; }
 
 bool tlsGateOpen() {
   return !s_tlsBusy && !s_tlsYieldWanted && netSpawnHeapOk();

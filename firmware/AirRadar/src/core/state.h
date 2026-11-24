@@ -137,6 +137,9 @@ bool netSpawnHeapOk();
 // Episodes of netSpawnHeapOk() refusing, counted once each however many asks
 // they span (logic/tls_policy heapShutNote): airradar_net_spawn_heap_shut_total.
 uint32_t netSpawnHeapShutTotal();
+// The latest of those verdicts was a refusal: airradar_net_spawn_heap_shut
+// (round 3, R3-L1). 0 at the end of a soak, or a shortage is still on.
+bool netSpawnHeapShutNow();
 // The task holding the TLS slot (a TaskHandle_t), or null. For diagnostics
 // only: read without the lock, so it can be a moment stale (rule 44).
 void* tlsHolderTask();

@@ -23,13 +23,16 @@ bool tlsSpawnHeapOk(uint32_t freeB, uint32_t largestB, uint32_t taskCost) {
 }
 
 bool heapShutNote(HeapShutEpisodes& e, bool ok, uint32_t nowMs) {
+  // Unsigned differences throughout: wrap-safe.
+  const bool holdPassed = nowMs - e.lastShutMs >= AR_NET_HEAP_SHUT_HOLD_MS;
   if (!ok) {
-    if (!e.shut) e.total++;          // the one site (rule 18)
+    if (!e.shut || holdPassed) e.total++;   // the one site (rule 18)
     e.shut = true;
     e.lastShutMs = nowMs;
-  } else if (e.shut && nowMs - e.lastShutMs >= AR_NET_HEAP_SHUT_HOLD_MS) {
-    e.shut = false;                  // unsigned difference: wrap-safe
+  } else if (e.shut && holdPassed) {
+    e.shut = false;
   }
+  e.lastShut = !ok;
   return ok;
 }
 
