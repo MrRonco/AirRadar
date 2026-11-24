@@ -1545,12 +1545,12 @@ static void handleMetrics() {
   s += F("# TYPE airradar_tls_low_sessions_total counter\n");
   snprintf(l, sizeof(l), "airradar_tls_low_sessions_total %lu\n",
            (unsigned long)heapTrapTlsLowSessions()); s += l;
-  // Rule 45 / HIL 33: the network tasks' PSRAM stacks, the reaper and the
-  // two-task cap. Each value is written at one site in logic/net_reap and
-  // logic/net_cap (rule 18).
-  s += F("# TYPE airradar_net_stack_internal_total counter\n");
-  snprintf(l, sizeof(l), "airradar_net_stack_internal_total %lu\n",
-           (unsigned long)netStackInternalTotal()); s += l;
+  // Rule 45 / HIL 33: the network tasks, the reaper and the two-task cap.
+  // Each value is written at one site in logic/net_reap and logic/net_cap
+  // (rule 18). started = reaped + the tasks alive at any read.
+  s += F("# TYPE airradar_net_tasks_started_total counter\n");
+  snprintf(l, sizeof(l), "airradar_net_tasks_started_total %lu\n",
+           (unsigned long)netTasksStartedTotal()); s += l;
   s += F("# TYPE airradar_net_spawn_deferred_total counter\n");
   snprintf(l, sizeof(l), "airradar_net_spawn_deferred_total %lu\n",
            (unsigned long)netSpawnDeferredTotal()); s += l;

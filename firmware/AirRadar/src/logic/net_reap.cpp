@@ -29,14 +29,13 @@ uint8_t netReapAliveMask(const NetReap& r) {
   return m;
 }
 
-void netReapStarted(NetReap& r, NetKind k, bool internalStack, uint32_t nowMs) {
+void netReapStarted(NetReap& r, NetKind k, uint32_t nowMs) {
   if (!netReapKindFree(r, k)) return;          // never spawned over a live slot
   NetSlot& s = r.slot[k];
   s.used = true;
-  s.internalStack = internalStack;
   s.stuckReported = false;
   s.spawnMs = nowMs;
-  if (internalStack) r.internalTotal++;        // the one site (rule 18)
+  r.startedTotal++;                            // the one site (rule 18)
 }
 
 NetReapAct netReapStep(NetReap& r, NetKind k, bool parked, bool suspended, uint32_t nowMs) {

@@ -52,7 +52,7 @@ TEST(metrics_net_task_series_match_the_readme) {
   CHECK(readme.size() > 1000);
   struct Series { const char* name; const char* type; };
   const Series want[] = {
-    {"airradar_net_stack_internal_total", "counter"},
+    {"airradar_net_tasks_started_total", "counter"},
     {"airradar_net_spawn_deferred_total", "counter"},
     {"airradar_net_task_stuck_total", "counter"},
     {"airradar_net_tasks_reaped_total", "counter"},

@@ -34,7 +34,7 @@ TEST(net_reap_an_unused_slot_does_nothing) {
 
 TEST(net_reap_needs_both_the_park_flag_and_suspended) {
   NetReap r = fresh();
-  netReapStarted(r, NK_ROUTE, false, 100);
+  netReapStarted(r, NK_ROUTE, 100);
   CHECK(!netReapKindFree(r, NK_ROUTE));
   CHECK_EQ((int)netReapAliveMask(r), 1 << NK_ROUTE);
   // Still working: neither.
@@ -55,7 +55,7 @@ TEST(net_reap_needs_both_the_park_flag_and_suspended) {
 
 TEST(net_reap_reaps_each_task_once) {
   NetReap r = fresh();
-  netReapStarted(r, NK_FEEDER, false, 0);
+  netReapStarted(r, NK_FEEDER, 0);
   CHECK_EQ((int)netReapStep(r, NK_FEEDER, true, true, 10), (int)NRA_REAP);
   // The device's flags may still read parked/suspended for the stale handle
   // on later passes: no second delete.
@@ -63,7 +63,7 @@ TEST(net_reap_reaps_each_task_once) {
     CHECK_EQ((int)netReapStep(r, NK_FEEDER, true, true, t), (int)NRA_NONE);
   CHECK_EQ(r.reapedTotal, 1u);
   // The next task of the kind is its own task: reaped once in turn.
-  netReapStarted(r, NK_FEEDER, false, 2000);
+  netReapStarted(r, NK_FEEDER, 2000);
   CHECK_EQ((int)netReapStep(r, NK_FEEDER, true, true, 2500), (int)NRA_REAP);
   CHECK_EQ((int)netReapStep(r, NK_FEEDER, true, true, 2501), (int)NRA_NONE);
   CHECK_EQ(r.reapedTotal, 2u);
@@ -71,7 +71,7 @@ TEST(net_reap_reaps_each_task_once) {
 
 TEST(net_reap_never_deletes_a_task_that_never_finishes) {
   NetReap r = fresh();
-  netReapStarted(r, NK_ROUTE, false, 1000);
+  netReapStarted(r, NK_ROUTE, 1000);
   // Running for ever: reported once, at AR_NET_TASK_STUCK_MS, never reaped.
   CHECK_EQ((int)netReapStep(r, NK_ROUTE, false, false, 1000 + AR_NET_TASK_STUCK_MS - 1),
            (int)NRA_NONE);
@@ -92,7 +92,7 @@ TEST(net_reap_never_deletes_a_task_that_never_finishes) {
 
 TEST(net_reap_a_task_parked_but_never_suspended_is_reported_not_reaped) {
   NetReap r = fresh();
-  netReapStarted(r, NK_LOGO, false, 0);
+  netReapStarted(r, NK_LOGO, 0);
   CHECK_EQ((int)netReapStep(r, NK_LOGO, true, false, AR_NET_TASK_STUCK_MS), (int)NRA_STUCK);
   CHECK_EQ((int)netReapStep(r, NK_LOGO, true, false, AR_NET_TASK_STUCK_MS + 5), (int)NRA_NONE);
   CHECK_EQ(r.reapedTotal, 0u);
@@ -102,7 +102,7 @@ TEST(net_reap_a_task_parked_but_never_suspended_is_reported_not_reaped) {
 TEST(net_reap_stuck_report_survives_the_millis_wrap) {
   NetReap r = fresh();
   const uint32_t t0 = 0xFFFFF000u;
-  netReapStarted(r, NK_ISS, false, t0);
+  netReapStarted(r, NK_ISS, t0);
   CHECK_EQ((int)netReapStep(r, NK_ISS, false, false, t0 + 0x2000u), (int)NRA_NONE);  // wrapped, 8 s
   CHECK_EQ((int)netReapStep(r, NK_ISS, false, false, t0 + (uint32_t)AR_NET_TASK_STUCK_MS), (int)NRA_STUCK);
 }
@@ -118,7 +118,7 @@ TEST(net_reap_the_map_has_its_own_stuck_threshold) {
   for (int k = 0; k < NK_COUNT; k++)
     if (k != NK_MAP) CHECK_EQ(netReapStuckMs((NetKind)k), (uint32_t)AR_NET_TASK_STUCK_MS);
   NetReap r = fresh();
-  netReapStarted(r, NK_MAP, false, 0);
+  netReapStarted(r, NK_MAP, 0);
   CHECK_EQ((int)netReapStep(r, NK_MAP, false, false, AR_NET_TASK_STUCK_MS), (int)NRA_NONE);
   CHECK_EQ((int)netReapStep(r, NK_MAP, false, false, AR_NET_MAP_STUCK_MS - 1), (int)NRA_NONE);
   CHECK_EQ((int)netReapStep(r, NK_MAP, false, false, AR_NET_MAP_STUCK_MS), (int)NRA_STUCK);
@@ -129,7 +129,7 @@ TEST(net_reap_the_map_has_its_own_stuck_threshold) {
 // AR_NET_STUCK_RELIEF_MAX of them, and it is still never deleted unparked.
 TEST(net_reap_a_reported_stuck_task_is_relieved_not_deleted) {
   NetReap r = fresh();
-  netReapStarted(r, NK_ISS, false, 0);
+  netReapStarted(r, NK_ISS, 0);
   CHECK_EQ((int)netReapStuckMask(r), 0);
   CHECK_EQ((int)netReapReliefMask(r), 0);
   CHECK_EQ((int)netReapStep(r, NK_ISS, false, false, AR_NET_TASK_STUCK_MS), (int)NRA_STUCK);
@@ -140,7 +140,7 @@ TEST(net_reap_a_reported_stuck_task_is_relieved_not_deleted) {
   // A second stuck kind is reported but not relieved: the worst case stays
   // the feeder, one live optional task and AR_NET_STUCK_RELIEF_MAX stuck one.
   CHECK_EQ(AR_NET_STUCK_RELIEF_MAX, 1);
-  netReapStarted(r, NK_LOGO, false, 1000);
+  netReapStarted(r, NK_LOGO, 1000);
   CHECK_EQ((int)netReapStep(r, NK_LOGO, false, false, 1000 + AR_NET_TASK_STUCK_MS), (int)NRA_STUCK);
   CHECK_EQ((int)netReapStuckMask(r), (1 << NK_ISS) | (1 << NK_LOGO));
   CHECK_EQ((int)netReapReliefMask(r), 1 << NK_ISS);
@@ -149,7 +149,7 @@ TEST(net_reap_a_reported_stuck_task_is_relieved_not_deleted) {
   CHECK_EQ((int)netReapStuckMask(r), 1 << NK_LOGO);
   CHECK_EQ((int)netReapReliefMask(r), 1 << NK_LOGO);
   // A stuck feeder is reported but never needs relief: it is not capped.
-  netReapStarted(r, NK_FEEDER, false, 0);
+  netReapStarted(r, NK_FEEDER, 0);
   CHECK_EQ((int)netReapStep(r, NK_FEEDER, false, false, AR_NET_TASK_STUCK_MS), (int)NRA_STUCK);
   CHECK_EQ((int)netReapReliefMask(r), 1 << NK_LOGO);
 }
@@ -161,16 +161,16 @@ TEST(net_reap_may_spawn_enforces_the_cap) {
   NetReap r = fresh();
   CHECK(netReapMaySpawn(r, NK_FEEDER));
   CHECK(netReapMaySpawn(r, NK_ROUTE));
-  netReapStarted(r, NK_ROUTE, false, 0);
+  netReapStarted(r, NK_ROUTE, 0);
   CHECK(!netReapMaySpawn(r, NK_ROUTE));            // its kind is occupied
   for (int k = NK_WX; k < NK_COUNT; k++) CHECK(!netReapMaySpawn(r, (NetKind)k));
   CHECK(netReapMaySpawn(r, NK_FEEDER));
-  netReapStarted(r, NK_FEEDER, false, 0);
+  netReapStarted(r, NK_FEEDER, 0);
   CHECK(!netReapMaySpawn(r, NK_FEEDER));
   // The route is reported stuck: one more optional kind may run beside it.
   CHECK_EQ((int)netReapStep(r, NK_ROUTE, false, false, AR_NET_TASK_STUCK_MS), (int)NRA_STUCK);
   CHECK(netReapMaySpawn(r, NK_WX));
-  netReapStarted(r, NK_WX, false, AR_NET_TASK_STUCK_MS);
+  netReapStarted(r, NK_WX, AR_NET_TASK_STUCK_MS);
   CHECK(!netReapMaySpawn(r, NK_ISS));
   CHECK(!netReapMaySpawn(r, NK_COUNT));
   CHECK(!netReapMaySpawn(r, (NetKind)99));
@@ -182,7 +182,7 @@ TEST(net_reap_may_spawn_enforces_the_cap) {
 // 49 days old: not stuck, not relieved, not counted.
 TEST(net_reap_a_spawn_stamped_after_now_is_not_stuck) {
   NetReap r = fresh();
-  netReapStarted(r, NK_ROUTE, false, 10000);
+  netReapStarted(r, NK_ROUTE, 10000);
   for (uint32_t back = 1; back <= 2000; back += 7)
     CHECK_EQ((int)netReapStep(r, NK_ROUTE, false, false, 10000 - back), (int)NRA_NONE);
   CHECK_EQ(r.stuckTotal, 0u);
@@ -191,7 +191,7 @@ TEST(net_reap_a_spawn_stamped_after_now_is_not_stuck) {
   CHECK(!netReapMaySpawn(r, NK_ISS));           // still holds the optional slot
   // Across the wrap as well.
   NetReap w = fresh();
-  netReapStarted(w, NK_LOGO, false, 0x00000010u);
+  netReapStarted(w, NK_LOGO, 0x00000010u);
   CHECK_EQ((int)netReapStep(w, NK_LOGO, false, false, 0xFFFFFFF0u), (int)NRA_NONE);
   CHECK_EQ(w.stuckTotal, 0u);
   // It is still reported once it really is old.
@@ -199,25 +199,32 @@ TEST(net_reap_a_spawn_stamped_after_now_is_not_stuck) {
            (int)NRA_STUCK);
 }
 
-TEST(net_reap_counts_the_internal_stack_fallback) {
+// RC10: airradar_net_tasks_started_total replaces RC9's fallback counter
+// (there is no fallback: every stack is internal). It counts each task once,
+// at its start, so started = reaped + alive at every read.
+TEST(net_reap_counts_every_start_once) {
   NetReap r = fresh();
-  netReapStarted(r, NK_WX, true, 0);
-  netReapStarted(r, NK_ISS, false, 0);
-  CHECK_EQ(r.internalTotal, 1u);
-  CHECK(r.slot[NK_WX].internalStack);
-  CHECK(!r.slot[NK_ISS].internalStack);
+  CHECK_EQ(r.startedTotal, 0u);
+  netReapStarted(r, NK_WX, 0);
+  netReapStarted(r, NK_ISS, 0);
+  CHECK_EQ(r.startedTotal, 2u);
   // An occupied kind is never started again: ignored, counted nowhere.
-  netReapStarted(r, NK_WX, true, 5);
-  CHECK_EQ(r.internalTotal, 1u);
+  netReapStarted(r, NK_WX, 5);
+  CHECK_EQ(r.startedTotal, 2u);
   CHECK_EQ(r.slot[NK_WX].spawnMs, 0u);
   CHECK_EQ((int)netReapAliveMask(r), (1 << NK_WX) | (1 << NK_ISS));
+  // Reaped and started again: a second start.
+  CHECK_EQ((int)netReapStep(r, NK_WX, true, true, 10), (int)NRA_REAP);
+  netReapStarted(r, NK_WX, 20);
+  CHECK_EQ(r.startedTotal, 3u);
+  CHECK_EQ(r.reapedTotal, 1u);
 }
 
 TEST(net_reap_ignores_an_out_of_range_kind) {
   NetReap r = fresh();
-  netReapStarted(r, NK_COUNT, true, 0);
-  netReapStarted(r, (NetKind)77, false, 0);
-  CHECK_EQ(r.internalTotal, 0u);
+  netReapStarted(r, NK_COUNT, 0);
+  netReapStarted(r, (NetKind)77, 0);
+  CHECK_EQ(r.startedTotal, 0u);
   CHECK(!netReapKindFree(r, NK_COUNT));    // never spawnable
   CHECK_EQ((int)netReapStep(r, NK_COUNT, true, true, 10), (int)NRA_NONE);
   CHECK_EQ((int)netReapAliveMask(r), 0);
@@ -255,7 +262,7 @@ TEST(net_reap_model_never_deletes_a_running_task) {
         t.st = M_DELETED;
       }
       if (!exists[k] && netReapKindFree(r, (NetKind)k) && (lcg(seed) % 7) == 0) {
-        netReapStarted(r, (NetKind)k, false, now);
+        netReapStarted(r, (NetKind)k, now);
         exists[k] = true;
         t.st = M_RUNNING;
         t.parkedFlag = false;
@@ -272,5 +279,7 @@ TEST(net_reap_model_never_deletes_a_running_task) {
   uint32_t alive = 0;
   for (int k = 0; k < NK_COUNT; k++) alive += exists[k] ? 1u : 0u;
   CHECK_EQ(reaps + alive, spawned);
+  CHECK_EQ(r.startedTotal, spawned);
+  CHECK_EQ(r.startedTotal, r.reapedTotal + alive);
   CHECK_EQ(r.stuckTotal, 0u);
 }

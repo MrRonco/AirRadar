@@ -6,8 +6,8 @@
 // Each lookup runs as its own short-lived task on core 0 with its own
 // in-progress volatile flag and a job snapshot captured in loop context.
 // Tasks only write g_wx / g_iss / g_routeRes* under g_dataMux (ready flag
-// last) and end by clearing their busy flag + netTaskPark() (rule 45: their
-// stacks are in PSRAM, so nothing here may touch flash; loop() reaps them).
+// last) and end by clearing their busy flag + netTaskPark() (rule 45: nothing
+// here may touch flash; loop() reaps them).
 // No LVGL, no g_tracks access from tasks (enrichApplyRoute is loop-context).
 #include <WiFi.h>
 #include <WiFiClientSecure.h>

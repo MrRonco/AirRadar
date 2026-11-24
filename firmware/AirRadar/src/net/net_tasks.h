@@ -3,11 +3,11 @@
 // net_tasks.h — creating, parking and reaping the network tasks (rule 45).
 //
 // Every network task (feeder, route, wx, iss, logo, mapfetch) is created by
-// netSpawn() with its stack in PSRAM, falling back to an internal stack,
-// counted, when PSRAM cannot supply one. A PSRAM-stack task must never run
-// code that disables the cache: no FATFS, NVS, esp_partition, OTA or
-// spi_flash call, directly or through anything it calls (rule 45;
-// tests/release/net-task-flash.sh checks the release ELF).
+// netSpawn() with its 12 KB stack in INTERNAL RAM (MALLOC_CAP_INTERNAL |
+// MALLOC_CAP_8BIT), with no fallback to other memory. RC9's PSRAM stacks
+// wiggled the screen and were reverted (rule 45). A task never touches
+// flash: loop() owns NVS and the filesystem (threading contract, rule 22);
+// tests/release/net-task-flash.sh checks both on the release ELF.
 //
 // Nothing else in net/ creates or deletes a task (tools/policy-check.sh
 // forbids xTaskCreate* and vTaskDelete( there outside this file).
@@ -46,8 +46,8 @@ void mapFetchTaskEntry(void* arg);   // net/maptiles.cpp
 bool netSpawnAllowed(NetKind k);
 // Create the task of kind k with `arg`. false: no task (the kind is occupied,
 // the cap is full -- logic/net_reap netReapMaySpawn, checked here as well as
-// by netSpawnAllowed() -- or not even an internal stack could be had); the
-// caller clears its busy flag.
+// by netSpawnAllowed() -- or no internal stack could be had); the caller
+// clears its busy flag.
 bool netSpawn(NetKind k, void* arg);
 // The task's last act: never returns.
 [[noreturn]] void netTaskPark(NetKind k);
@@ -59,7 +59,7 @@ bool netSpawn(NetKind k, void* arg);
 void netReapLoop();
 
 uint32_t netTasksStuckNow();         // airradar_net_tasks_stuck (a gauge)
-uint32_t netStackInternalTotal();    // airradar_net_stack_internal_total
+uint32_t netTasksStartedTotal();     // airradar_net_tasks_started_total
 uint32_t netSpawnDeferredTotal();    // airradar_net_spawn_deferred_total
 uint32_t netTaskStuckTotal();        // airradar_net_task_stuck_total
 uint32_t netTasksReapedTotal();      // airradar_net_tasks_reaped_total

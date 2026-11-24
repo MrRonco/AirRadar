@@ -507,7 +507,7 @@ done < <(git ls-files -- 'firmware/AirRadar/*.ino' 'firmware/AirRadar/*.c' 'firm
 
 # ---- net-task-owner --------------------------------------------------------------------------
 # Rule 45 (code review round 1, M4): every network task is created by
-# netSpawn() with a PSRAM stack and reaped by netReapLoop(), both in
+# netSpawn() with an internal stack and reaped by netReapLoop(), both in
 # net/net_tasks.cpp. A task that calls vTaskDelete(NULL) again skips the reap
 # (and IDF would spawn a helper task to free a WithCaps stack); a second
 # creator escapes the cap and the release-ELF closure check. So nothing else
