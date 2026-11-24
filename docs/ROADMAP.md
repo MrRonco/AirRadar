@@ -114,6 +114,39 @@ down; none blocks the release.
   net-tls-bounds). Its HIL pass is part of HIL 33. Still open: the local
   feeder's plain-HTTP LAN fetch has no header deadline; a LAN host is
   trusted the way the feeder URL is.
+- **Network task stacks in PSRAM: tried in RC9, reverted in RC10 (rule 45).**
+  Moving all six stacks to PSRAM saved 12.8 K of internal heap a task
+  (measured 13.0 K) and wiggled the whole screen on the cloud feed, seen in
+  both of RC9's cloud sessions and in neither of RC8's, the second pair
+  blind. By the rule written before the test, it was reverted, not tuned.
+  These variants are **notes for v7.4, not code**, and each needs a measured
+  answer to "what does a PSRAM stack put on the MSPI bus while the panel
+  DMA runs" before it is tried:
+  - PSRAM for only some kinds (the plain-HTTP ISS, or every kind but the
+    TLS ones);
+  - smaller PSRAM stacks;
+  - a static, preallocated per-kind stack (reviewed and declined in RC9:
+    the canary fill still runs on every create).
+
+  A candidate is judged the way RC9 was: a blind A/B against the release
+  before it on the cloud feed, owner watching, beside `/api/stalls`, which
+  cannot see this kind of shake. It is most likely moot after item 1 (own
+  the IDF configuration), which also opens a smaller mbedTLS input record.
+- **The internal-heap cliff in about 1% of TLS sessions.** A drop of
+  49-76 K, gone in under 10 ms, on RC7, RC8, RC9 and RC10 alike, inside a
+  single TLS session's 68-83 K plateau. It is what RC8's deepest dips were
+  (2,700 B with only one network task alive), so the two-task cap does not
+  remove it and the 24 h `heap_min` stays RC8-like. No allocation has failed
+  in any soak. Most likely the Wi-Fi driver's dynamic RX buffers, 2,432 B
+  each with CSI on, up to 32 (77,824 B); confidence medium-low. To confirm:
+  the heap-dip diagnostic on the cloud feed for 40 min or more, which needs
+  the owner's OK for the longer cloud exposure. The lever, if confirmed: a
+  Wi-Fi pre-init with `csi_enable = 0` (about 1,728 B a buffer) and
+  `dynamic_rx_buf_num` 16, a cap of about 28 K, which puts a 30,000 B
+  `heap_min` floor in reach on paper (about 147 − 83 − 28 = 36 K idle-to-low,
+  less a `/metrics` response in flight). It changes the Wi-Fi boot order, so
+  it needs its own HIL pass (rule 2 still applies), and it must track
+  Arduino's buffer overrides on every core upgrade.
 - **A forged base map, once cached, stays.** Tiles come over TLS with no
   certificate check, like every fetch here. An attacker on the path of one
   successful fetch (an open network at first run, a hostile router) can serve

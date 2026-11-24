@@ -75,8 +75,8 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    create/destroy cycles a minute — the fragmentation engine that pinned
    `heap_largest` at 10 KB). Use `tlsGateOpen()`. The gate tests free size *and*
    largest free block, because mbedTLS needs a ~16.4 KB contiguous buffer.
-   (v7.3: the stack is now in PSRAM (rule 45). The rule still stands: the
-   TCB and the internal-stack fallback are internal RAM.)
+   (v7.3: still 12 KB internal. RC9 moved it to PSRAM and that wiggled the
+   screen, so it was reverted (rule 45). The rule stands unchanged.)
 12. **(v7) A blip holder must bound its children.** `lv_obj_move_to()`
    invalidates only the holder's own rect — `lv_obj_move_children_by()` shifts
    children without invalidating them — so a label hanging outside leaves a
@@ -794,67 +794,83 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
    metric present), the IRAM check, the OTA rollback hook and rule 45's
    network-task flash check -- on every release ELF. A probe that only runs on the
    bench cannot catch a fault that takes a day to arrive.
-45. **(v7.3) A network task's stack is in PSRAM, so it must never touch
-   flash. And at most two network tasks are alive at once.** The RC8 heap-dip
-   diagnostic walked its deepest internal drop: 106,148 B below the idle
-   baseline, with the feeder, a route TLS session and the ISS task alive
-   together, 905 ms into the route session. The three 12,800 B task stacks
-   were 36% of it, and the route's two 17,408 B mbedTLS records were 33%.
-   - **Stacks.** `netSpawn()` (`net/net_tasks.cpp`) creates every network
-     task with `xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_SPIRAM)`.
-     Only the 352 B TCB stays internal. If PSRAM cannot supply the stack,
-     the task gets an internal one instead, counted in
-     `airradar_net_stack_internal_total`.
-   - **No flash, ever.** While the cache is off, a PSRAM stack cannot be
-     reached. So a task on one must never call anything that disables the
-     cache, directly or through any callee: FATFS, NVS (`Preferences`),
-     `esp_partition`, OTA/`Update` or `spi_flash`. In v7.3.0 the only flash
-     users in the task modules are `maptiles.cpp`'s cache functions, and all
-     of them are `TilePort` methods or `mapBegin()`, which run in loop
-     context.
-   - **The ELF check.** `tests/release/net-task-flash.sh` proves this on the
-     release ELF. From each entry in `ar_net_task_entries` it walks direct
-     calls, loaded function addresses, loaded vtables and callback tables,
-     about 1,800 functions per entry. It reads only the instructions that
-     the recursive-descent stream proves reachable. objdump's linear sweep
-     also decodes literal pools, and its first run "found" `netCapAsk()`
-     jumping into `handleRoot()`. The stream does not reach a `switch`'s
-     case bodies, which only a jump table names, so every `jx` in a closure
-     is resolved: a table's targets become stream roots until nothing new
-     appears, and a `jx` it cannot resolve fails the check (review round 1,
-     H1; on RC9 all 16 are newlib and unwind tables). ROM functions are
-     sizeless symbols and are judged by name (M1), by every name nm gives
-     their address, and also by a pattern
+45. **(v7.3) Network task stacks stay in internal RAM. PSRAM stacks saved
+   12.8 K a task and wiggled the whole screen.** The RC8 heap-dip diagnostic
+   walked its deepest internal drop: 106,148 B below the idle baseline, with
+   the feeder, a route TLS session and the ISS task alive together. The three
+   12,800 B task stacks were 36% of it, and the route's two 17,408 B mbedTLS
+   records were 33%. RC9 moved all six network stacks to PSRAM
+   (`xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_SPIRAM)`) and capped
+   the tasks at two.
+   - **What it bought, measured (HIL 33(a)).** No 12,800 B block in any
+     record, and 13.0 K less internal heap per live task: route alone 68.2 K
+     → 55.2 K median, feeder + route 83.0 K → 56.7 K.
+   - **What it cost (HIL 33(b) and a blind A/B).** The owner saw the whole
+     screen wiggle ("everything": map, cards, text) in both of RC9's 10 min
+     cloud-feed sessions, 16 callouts and then 4 on a call, and never in
+     RC8's two, one of them watched throughout. The verdict was given before
+     the images were revealed. Neither image had rule 23's 0 px stall, and
+     RC8 repainted *more* (171 stalls, 61 at 75 ms or more, against RC9's 103
+     and 10), so it was not repaint load. The stacks were the only RC9
+     change on the MSPI bus. mbedTLS handshakes are stack-heavy, and that
+     traffic now competed with the panel DMA: rules 2, 8, 22 and 23 again,
+     from a direction none of them named.
+   - **So:** every network task is created by `netSpawn()`
+     (`net/net_tasks.cpp`) with `MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT`, the
+     same 12,800 B stack and 368 B TCB that RC8's plain create made, and
+     there is no fallback to other memory. Caps without `MALLOC_CAP_INTERNAL`
+     (`MALLOC_CAP_8BIT` alone, or 0) would let `heap_caps_malloc()` pick
+     PSRAM, so the caps must be exactly that word. It was reverted, not
+     tuned, by a rule written before the test: no partial PSRAM, no smaller
+     PSRAM stacks, no PSRAM only for non-TLS tasks. Those are v7.4 notes in
+     `docs/ROADMAP.md`, with what each would have to show first.
+   - **What is kept:** the two-task cap and its fairness, the parked-task
+     reaper, the TLS handshake and header deadlines, and their metrics. The
+     cap removes RC8's three-task overlaps, which were never its deepest
+     dips: those had one task alive and a sub-10 ms cliff of 49-76 K inside
+     the TLS session, in about 1% of sessions. The cap does not touch that,
+     so the 24 h `heap_min` is expected to stay RC8-like (HIL 33(c)).
+   - **Proved twice.** `tests/host/test_net_stack.cpp` reads `net_tasks.cpp`:
+     one create call, its caps exactly those two terms, and no other
+     `MALLOC_CAP_` name in its code. `tests/release/net-task-flash.sh`
+     reads the caps word `netSpawn()` stores to the 8th argument's stack
+     slot (`a1+4` under `call8`) in the release ELF and fails unless every
+     create passes 0x804, proved from straight-line code. On RC9 it fails
+     with `stack caps 0x404 (MALLOC_CAP_SPIRAM set)`.
+   - **No flash from a task, still.** It was this rule's PSRAM reason (a
+     cache-off window cannot reach a PSRAM stack), which no longer applies.
+     It stands on the threading contract instead: loop() owns NVS and the
+     filesystem, and rule 22's flash writes go through loop()'s gate. So the
+     ELF gate stays blocking. From each entry in `ar_net_task_entries` it
+     walks direct calls, loaded function addresses, loaded vtables and
+     callback tables, about 1,800 functions per entry, and fails on a flash,
+     filesystem or NVS name. It reads only the instructions that the
+     recursive-descent stream proves reachable. objdump's linear sweep also
+     decodes literal pools, and its first run "found" `netCapAsk()` jumping
+     into `handleRoot()`. Every `jx` in a closure is resolved: a jump table's
+     targets become stream roots until nothing new appears, and a `jx` it
+     cannot resolve fails the check (review round 1, H1). ROM functions are
+     judged by every name nm gives their address, and also by a pattern
      (`spi|flash|cache|mmu|efuse|opi|dfu|secure_boot`): a ROM name that
-     matches must be reviewed by name, because no prefix list caught
-     `rom_Cache_Suspend_DCache` (round 2, R2-2) or `dfu_updater_feed`
-     (round 3, R3-1). A ROM address
-     stored in a callback table counts as an edge. Raw path-based file calls
-     (`fopen`, `open`, `access`, `utime`, `stat`, `opendir`, ...) and the
-     whole `esp_vfs_` family are forbidden, because the VFS table behind
-     them is filled at run time (M2, R2-1). The allowed names, each with a
-     reason the run prints: `esp_vfs_select` and `esp_vfs_safe_fd_isset`
-     (sockets); the fd-based `esp_vfs_write`/`read`/`close`/`lseek`/
-     `fstat`/`fcntl_r`, which are newlib's `_write_r` and friends under
-     their IDF names and which stdio and lwIP reach (a FATFS fd needs a path
-     call first, which is forbidden); and the ROM's
-     `Cache_Suspend_DCache_Autoload` and its line-level neighbours, which
-     the AES DMA's cache write-back reaches and which leave the cache on.
-     The fd-based names are safe only while no stream points at a file, so
-     stdio's flush-all (`fflush`, `_fwalk_sglue`, `sync`, `fcloseall`) is
-     forbidden in a task (use `Serial.flush()`), and the `stdio-redirect`
-     policy rule below keeps every stream on the console (round 3, R3-2).
-     `test_net_task_flash.sh` shows the check failing on twenty-two planted
-     faults and a skewed name list.
+     matches must be reviewed by name (rounds 2 and 3). Raw path-based file
+     calls and the whole `esp_vfs_` family are forbidden, except, each with
+     a printed reason, the socket `select` pair, the fd-based
+     `esp_vfs_write`/`read`/`close`/`lseek`/`fstat`/`fcntl_r` (newlib's
+     `_write_r` and friends under their IDF names), and the ROM's
+     `Cache_Suspend_DCache_Autoload` and its line-level neighbours. stdio's
+     flush-all is forbidden in a task, and the `stdio-redirect` policy rule
+     keeps every stream on the console (round 3, R3-2).
+     `test_net_task_flash.sh` shows the gate failing on twenty-six planted
+     faults and a skewed name list, four of them the stack caps (PSRAM,
+     8BIT alone, an internal create falling back to PSRAM, and a caps word
+     that is not a constant).
    - **What the check cannot see.** A virtual call on an object built
      outside the closure (`Serial`, the `WiFi` singleton), any callback
-     registered by loop() and called from a task (a log sink, a hook), a
-     function pointer two data levels down, or a computed address. Each
-     entry's run prints how many `callx` sites in its closure call a
-     register no `l32r` loaded with a function, so a change in that number
-     shows in review (round 2, R2-4). A task that must
-     write flash keeps an internal stack and is never created through
-     `netSpawn()`.
+     registered by loop() and called from a task, a function pointer two
+     data levels down, a computed address, or a caps word stored through a
+     register other than `a1`. Each entry's run prints how many `callx`
+     sites in its closure call a register no `l32r` loaded with a function,
+     so a change in that number shows in review (round 2, R2-4).
    - **A task never deletes itself.** `vTaskDeleteWithCaps(NULL)` would
      create a helper task, on an internal stack, to free the memory. Instead
      the task finishes its scoped work (rule 17 still applies), clears its
@@ -875,7 +891,7 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      kinds run beside it and it blocks only its own kind, as before the
      cap. At most one stuck task is relieved at a time. The worst case is
      the feeder, one live optional task and one stuck one: one extra
-     12,800 B PSRAM stack block and one 368 B TCB. Relief frees a cap slot,
+     12,800 B internal stack and one 368 B TCB. Relief frees a cap slot,
      never the TLS slot: a stuck TLS task still holds the single session,
      so only the plain-HTTP ISS task gets anywhere beside it, and taking
      the slot from a task that may still be inside its session would be
@@ -931,8 +947,9 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
 - Each task has its own in-progress volatile flag, and its kind's slot in
   `net/net_tasks` stays taken until the task is reaped, so only one of its
   kind exists at a time.
-- Tasks take a **12 KB PSRAM stack** and are created only through
-  `netSpawn()`, so **nothing a task runs may touch flash** (rule 45). In loop
+- Tasks take a **12 KB internal stack** (`MALLOC_CAP_INTERNAL`, never
+  PSRAM: rule 45) and are created only through `netSpawn()`. **Nothing a
+  task runs may touch flash**: loop() owns NVS and the filesystem. In loop
   context, *before* spawning, ask `netSpawnAllowed()` (the two-task cap) and
   then `tlsGateOpen()` — see rules 11 and 45. A deferral is not an answer. A
   task that never finishes keeps its kind's slot but, once reported stuck,
