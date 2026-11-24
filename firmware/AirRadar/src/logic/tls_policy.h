@@ -26,6 +26,22 @@ TlsDecision tlsDecide(bool busy, bool yieldWanted, bool essential, bool heapOk);
 // task-side test itself.
 bool tlsSpawnHeapOk(uint32_t freeB, uint32_t largestB, uint32_t taskCost);
 
+// RC10 review round 2, R2-L2: the loop-side refusals above happen before any
+// task exists, so airradar_tls_shed never sees them. This counts them once
+// per episode of a shut heap gate (airradar_net_spawn_heap_shut_total), so a
+// heap that stays short shows on /metrics and a per-pass asker cannot make
+// the count explode. loop() context only: the one caller is netSpawnHeapOk().
+struct HeapShutEpisodes {
+  bool shut;           // inside an episode
+  uint32_t lastShutMs; // millis() of the episode's latest shut verdict
+  uint32_t total;      // episodes begun since boot
+};
+// Note one heap verdict at nowMs and return it unchanged. A shut verdict
+// outside an episode begins one and counts it; an open verdict ends the
+// episode once AR_NET_HEAP_SHUT_HOLD_MS have passed since its last shut
+// verdict (wrap-safe), so the next shut one counts again.
+bool heapShutNote(HeapShutEpisodes& e, bool ok, uint32_t nowMs);
+
 // R2-C5: the feed's cloud pass found the slot busy. Make the holder yield
 // now, or skip this poll? deferredInARow: polls already skipped for a busy
 // slot since the last one that ran.

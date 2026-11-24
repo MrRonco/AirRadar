@@ -245,6 +245,12 @@
 // already taken, sees what loop saw (rule 11).
 #define AR_NET_TASK_TCB_B       368
 #define AR_NET_TASK_INTERNAL_B  (((AR_NET_TASK_STACK + 12 + 511) / 512) * 512 + AR_NET_TASK_TCB_B)
+// A loop-side heap refusal is counted once per episode, not per ask (RC10
+// review round 2, R2-L2): the map's prefetch asks the gate every pass. An
+// episode ends only at an open verdict this long after its last shut one, so
+// a heap hovering at the floor counts at most once per hold, and the askers'
+// own 3-30 s retries do not each start a new one.
+#define AR_NET_HEAP_SHUT_HOLD_MS 5000
 // ---- Base-map provider: everything that names one is in this block ----
 // Swapping provider is an edit here and an AR_MAP_RECIPE bump (rule 24);
 // logic/tile_provider documents the pieces. The swap checklist:

@@ -22,6 +22,11 @@ bool tlsSpawnHeapOk(uint32_t freeB, uint32_t largestB, uint32_t taskCost) {
          (uint64_t)largestB >= (uint64_t)AR_TLS_BLOCK_FLOOR + taskCost;
 }
 
+bool heapShutNote(HeapShutEpisodes& e, bool ok, uint32_t nowMs) {
+  (void)e; (void)nowMs;   // STUB (RED)
+  return ok;
+}
+
 // v7.3.0-rc1 preempted on every poll, so a 15-tile mosaic was torn down and
 // re-handshaken two or three times (R2-C5). The first busy poll now just
 // waits for the next one; the one after that preempts as before.

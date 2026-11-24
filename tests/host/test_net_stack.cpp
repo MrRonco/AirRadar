@@ -208,6 +208,10 @@ TEST(net_spawn_gate_counts_the_task_stack) {
   const std::string heap = bodyOf(code, "bool netSpawnHeapOk()");
   CHECK(heap.find("tlsSpawnHeapOk(") != std::string::npos);
   CHECK(heap.find("AR_NET_TASK_INTERNAL_B") != std::string::npos);
+  // Round 2, R2-L2: every verdict, the ISS's included, goes through the
+  // episode counter, and the function returns what it noted.
+  CHECK(heap.find("heapShutNote(") != std::string::npos);
+  CHECK(heap.find("millis()") != std::string::npos);
 }
 
 // L-3: the ISS, which passes no TLS gate, checks the heap before its spawn.

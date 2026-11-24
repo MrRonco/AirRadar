@@ -59,3 +59,57 @@ TEST(spawn_heap_a_granted_spawn_always_passes_its_own_gate) {
   CHECK(oldWouldShed > 0);   // the old check really let these through
   CHECK_EQ(shedAfter, 0u);
 }
+
+// RC10 review round 2, R2-L2: loop-side refusals counted once per episode.
+static HeapShutEpisodes freshEp() { return HeapShutEpisodes{false, 0, 0}; }
+
+TEST(heap_shut_counts_an_episode_once_however_often_it_is_asked) {
+  HeapShutEpisodes e = freshEp();
+  CHECK(heapShutNote(e, true, 100));
+  CHECK_EQ(e.total, 0u);
+  // The map's prefetch asks every pass: a thousand shut asks are one episode.
+  for (uint32_t t = 200; t < 200 + 1000 * 4; t += 4) CHECK(!heapShutNote(e, false, t));
+  CHECK_EQ(e.total, 1u);
+  CHECK(e.shut);
+}
+
+TEST(heap_shut_episode_ends_only_after_the_hold) {
+  HeapShutEpisodes e = freshEp();
+  heapShutNote(e, false, 1000);
+  CHECK_EQ(e.total, 1u);
+  // Open asks inside the hold do not end it; a route retrying every 3 s
+  // against a heap at the floor stays one episode.
+  CHECK(heapShutNote(e, true, 1000 + AR_NET_HEAP_SHUT_HOLD_MS - 1));
+  CHECK(e.shut);
+  heapShutNote(e, false, 4000);
+  heapShutNote(e, true, 7000);
+  heapShutNote(e, false, 10000);
+  CHECK_EQ(e.total, 1u);
+  // Open for the whole hold after the last shut verdict: the episode ends,
+  // and the next shut verdict is a second one.
+  CHECK(heapShutNote(e, true, 10000 + AR_NET_HEAP_SHUT_HOLD_MS));
+  CHECK(!e.shut);
+  CHECK_EQ(e.total, 1u);
+  CHECK(!heapShutNote(e, false, 20000));
+  CHECK_EQ(e.total, 2u);
+}
+
+TEST(heap_shut_is_bounded_by_the_hold_and_survives_the_wrap) {
+  // Worst case: the verdict flips every pass for an hour. At most one
+  // episode per hold, not one per ask.
+  HeapShutEpisodes e = freshEp();
+  uint32_t asks = 0;
+  for (uint32_t t = 0; t < 3600u * 1000u; t += 5, asks++) heapShutNote(e, (asks & 1) != 0, t);
+  CHECK(e.total >= 1u);
+  CHECK(e.total <= 3600u * 1000u / AR_NET_HEAP_SHUT_HOLD_MS + 1u);
+  CHECK(asks > 100u * e.total);
+  // Across the millis() wrap the hold still measures elapsed time.
+  HeapShutEpisodes w = freshEp();
+  heapShutNote(w, false, 0xFFFFFF00u);
+  CHECK(heapShutNote(w, true, 0xFFFFFF00u + 100u));   // wrapped, 100 ms on
+  CHECK(w.shut);
+  heapShutNote(w, true, 0xFFFFFF00u + AR_NET_HEAP_SHUT_HOLD_MS);
+  CHECK(!w.shut);
+  heapShutNote(w, false, 0xFFFFFF00u + AR_NET_HEAP_SHUT_HOLD_MS + 1u);
+  CHECK_EQ(w.total, 2u);
+}
