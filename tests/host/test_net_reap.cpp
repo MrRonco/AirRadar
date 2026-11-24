@@ -281,5 +281,45 @@ TEST(net_reap_model_never_deletes_a_running_task) {
   CHECK_EQ(reaps + alive, spawned);
   CHECK_EQ(r.startedTotal, spawned);
   CHECK_EQ(r.startedTotal, r.reapedTotal + alive);
+  CHECK_EQ(netReapAliveCount(r), alive);
   CHECK_EQ(r.stuckTotal, 0u);
+}
+
+// Security review round 1, L-4: a refused create is counted, once, and
+// leaves the kind free and nothing started.
+TEST(net_reap_counts_a_refused_create) {
+  NetReap r = fresh();
+  CHECK_EQ(r.createFailedTotal, 0u);
+  netReapCreateFailed(r, NK_ROUTE);
+  netReapCreateFailed(r, NK_FEEDER);
+  CHECK_EQ(r.createFailedTotal, 2u);
+  CHECK_EQ(r.startedTotal, 0u);
+  CHECK(netReapKindFree(r, NK_ROUTE));
+  CHECK(netReapMaySpawn(r, NK_ROUTE));
+  // An out-of-range kind is still a refused create the device made.
+  netReapCreateFailed(r, NK_COUNT);
+  CHECK_EQ(r.createFailedTotal, 3u);
+}
+
+// Code review round 1, L2: the alive gauge makes started = reaped + alive
+// checkable exactly from /metrics, through a stuck task and a reap.
+TEST(net_reap_alive_count_closes_the_started_reaped_sum) {
+  NetReap r = fresh();
+  CHECK_EQ(netReapAliveCount(r), 0u);
+  netReapStarted(r, NK_ROUTE, 0);
+  CHECK_EQ(netReapAliveCount(r), 1u);
+  // The route sticks and is relieved; the feeder and the ISS start beside
+  // it: three alive.
+  CHECK_EQ((int)netReapStep(r, NK_ROUTE, false, false, AR_NET_TASK_STUCK_MS), (int)NRA_STUCK);
+  netReapStarted(r, NK_FEEDER, AR_NET_TASK_STUCK_MS);
+  CHECK_EQ(netReapAliveCount(r), 2u);
+  netReapStarted(r, NK_ISS, AR_NET_TASK_STUCK_MS);
+  CHECK_EQ(netReapAliveCount(r), 3u);
+  CHECK_EQ(r.startedTotal, r.reapedTotal + netReapAliveCount(r));
+  // A parked one is alive until it is reaped.
+  CHECK_EQ((int)netReapStep(r, NK_FEEDER, true, false, AR_NET_TASK_STUCK_MS), (int)NRA_NONE);
+  CHECK_EQ(netReapAliveCount(r), 3u);
+  CHECK_EQ((int)netReapStep(r, NK_FEEDER, true, true, AR_NET_TASK_STUCK_MS), (int)NRA_REAP);
+  CHECK_EQ(netReapAliveCount(r), 2u);
+  CHECK_EQ(r.startedTotal, r.reapedTotal + netReapAliveCount(r));
 }

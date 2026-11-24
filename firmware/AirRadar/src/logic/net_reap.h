@@ -5,11 +5,11 @@
 // A network task is created with xTaskCreatePinnedToCoreWithCaps() (its
 // stack in internal RAM since RC10; RC9's PSRAM stacks were reverted, rule
 // 45) and must be deleted with vTaskDeleteWithCaps(), from another task:
-// self-deletion would have IDF spawn a helper task to free the memory. So a network task no longer calls
-// vTaskDelete(NULL). It finishes its scoped work (rule 17's destructors
-// run), clears its busy flag, sets its park flag, and suspends itself for
-// good (net/net_tasks.cpp netTaskPark). loop() then asks this module, once a
-// pass per kind, what to do with it.
+// self-deletion would have IDF spawn a helper task to free the memory. So
+// a network task no longer calls vTaskDelete(NULL). It finishes its scoped
+// work (rule 17's destructors run), clears its busy flag, sets its park
+// flag, and suspends itself for good (net/net_tasks.cpp netTaskPark).
+// loop() then asks this module, once a pass per kind, what to do with it.
 //
 // The proof that a reaped task is not running, on any core:
 //   - the device passes `suspended` = eTaskGetState() == eSuspended. In the
@@ -65,6 +65,7 @@ struct NetReap {
   uint32_t reapedTotal;     // tasks deleted after their park
   uint32_t stuckTotal;      // tasks reported as never parking, once each
   uint32_t startedTotal;    // tasks created: startedTotal = reapedTotal + alive
+  uint32_t createFailedTotal;  // creates refused for want of internal RAM (review L-4)
 };
 
 enum NetReapAct : uint8_t {
@@ -82,6 +83,14 @@ uint8_t netReapAliveMask(const NetReap& r);
 // and counted nowhere, for an occupied kind, which the caller never spawns
 // (netReapKindFree).
 void netReapStarted(NetReap& r, NetKind k, uint32_t nowMs);
+// netSpawn() asked FreeRTOS for a task of kind k and got none (no internal
+// block for the stack or the TCB). Counted once per refused create; the kind
+// stays free and nothing is started (security review round 1, L-4).
+void netReapCreateFailed(NetReap& r, NetKind k);
+// How many tasks exist now (spawned and not yet reaped): the
+// airradar_net_tasks_alive gauge, so startedTotal - reapedTotal can be
+// checked against it exactly (code review round 1, L2).
+uint32_t netReapAliveCount(const NetReap& r);
 // One pass's decision for kind k. parked: the task's park flag. suspended:
 // eTaskGetState() == eSuspended. NRA_REAP frees the slot and counts the reap.
 // A spawn stamped after nowMs is not stuck (its age is negative, not huge).

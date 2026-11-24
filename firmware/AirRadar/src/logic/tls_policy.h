@@ -18,6 +18,14 @@ enum TlsDecision : uint8_t { TLS_GRANT, TLS_DENY_BUSY, TLS_DENY_YIELD, TLS_DENY_
 // heapOk: internal heap is above the floor (ignored for essential callers).
 TlsDecision tlsDecide(bool busy, bool yieldWanted, bool essential, bool heapOk);
 
+// Loop context, before a spawn (rule 11; RC10 review L-2 and L-3): would the
+// heap still pass the optional-TLS floors once a task of `taskCost` bytes
+// (AR_NET_TASK_INTERNAL_B) has been created? freeB and largestB are internal
+// free bytes and the largest free block now. Both floors take the cost: the
+// stack may be carved out of the largest block. With taskCost 0 this is the
+// task-side test itself.
+bool tlsSpawnHeapOk(uint32_t freeB, uint32_t largestB, uint32_t taskCost);
+
 // R2-C5: the feed's cloud pass found the slot busy. Make the holder yield
 // now, or skip this poll? deferredInARow: polls already skipped for a busy
 // slot since the last one that ran.

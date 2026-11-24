@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Franco Raso
+// RC10 review L-2 and L-3: the loop-side heap check before a network task is
+// spawned must count the task's own internal stack and TCB. With RC9's PSRAM
+// stacks a spawn cost 368 B and ignoring it was harmless; with internal
+// stacks a loop pass that saw 45-58 KB free spawned a task that took 13.2 KB,
+// and the task's own tlsTryAcquire() then shed: rule 11's create, find the
+// gate shut, destroy cycle.
+#include "minitest.h"
+#include "logic/tls_policy.h"
+#include "config.h"
+
+// What the task itself tests once it exists (state.cpp tlsHeapOk).
+static bool taskSideOk(uint32_t freeB, uint32_t largestB) {
+  return freeB >= AR_TLS_HEAP_FLOOR && largestB >= AR_TLS_BLOCK_FLOOR;
+}
+
+TEST(spawn_heap_task_cost_is_the_stack_and_tcb_blocks) {
+  CHECK_EQ((int)AR_NET_TASK_INTERNAL_B, 13168);   // 12,800 + 368, as walked
+}
+
+TEST(spawn_heap_counts_the_task_against_both_floors) {
+  const uint32_t c = AR_NET_TASK_INTERNAL_B;
+  const uint32_t big = 200000;
+  // Free: exactly at floor + cost passes, a byte under fails.
+  CHECK(tlsSpawnHeapOk(AR_TLS_HEAP_FLOOR + c, big, c));
+  CHECK(!tlsSpawnHeapOk(AR_TLS_HEAP_FLOOR + c - 1, big, c));
+  // The RC10 band: 45-58 KB free passed the old check and fails now.
+  CHECK(!tlsSpawnHeapOk(AR_TLS_HEAP_FLOOR, big, c));
+  CHECK(!tlsSpawnHeapOk(AR_TLS_HEAP_FLOOR + c / 2, big, c));
+  // Largest block: the stack may come out of it.
+  CHECK(tlsSpawnHeapOk(big, AR_TLS_BLOCK_FLOOR + c, c));
+  CHECK(!tlsSpawnHeapOk(big, AR_TLS_BLOCK_FLOOR + c - 1, c));
+  CHECK(!tlsSpawnHeapOk(big, AR_TLS_BLOCK_FLOOR, c));
+  // With no cost it is the task-side test.
+  CHECK(tlsSpawnHeapOk(AR_TLS_HEAP_FLOOR, AR_TLS_BLOCK_FLOOR, 0));
+  CHECK(!tlsSpawnHeapOk(AR_TLS_HEAP_FLOOR - 1, AR_TLS_BLOCK_FLOOR, 0));
+  // No wrap: a huge cost never passes.
+  CHECK(!tlsSpawnHeapOk(big, big, 0xFFFFFFF0u));
+}
+
+// The property rule 11 asks for, over a grid: whenever loop lets a spawn go,
+// the task, which then sees free and the largest block less its own cost,
+// passes its own gate. (Worst case for the largest block: the stack was
+// carved out of it.)
+TEST(spawn_heap_a_granted_spawn_always_passes_its_own_gate) {
+  const uint32_t c = AR_NET_TASK_INTERNAL_B;
+  uint32_t granted = 0, shedAfter = 0, oldWouldShed = 0;
+  for (uint32_t f = 30000; f <= 90000; f += 250)
+    for (uint32_t l = 10000; l <= f && l <= 70000; l += 250) {
+      const bool oldOk = taskSideOk(f, l);
+      const bool afterOk = taskSideOk(f - c, l >= c ? l - c : 0);
+      if (oldOk && !afterOk) oldWouldShed++;
+      if (!tlsSpawnHeapOk(f, l, c)) continue;
+      granted++;
+      if (!afterOk) shedAfter++;
+    }
+  CHECK(granted > 1000);
+  CHECK(oldWouldShed > 0);   // the old check really let these through
+  CHECK_EQ(shedAfter, 0u);
+}

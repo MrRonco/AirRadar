@@ -86,6 +86,7 @@ build capspsram -DMUT_CAPS_SPIRAM;      expect capspsram 1 "stack caps 0x404 (MA
 build capsany -DMUT_CAPS_ANY;           expect capsany 1 "stack caps 0x4 (not MALLOC_CAP_INTERNAL"
 build capsfallback -DMUT_CAPS_FALLBACK; expect capsfallback 1 "stack caps 0x404 (MALLOC_CAP_SPIRAM set)"
 build capscomputed -DMUT_CAPS_COMPUTED; expect capscomputed 1 "unproved stack caps"
+build createptr -DMUT_CREATE_VIA_POINTER; expect createptr 1 "netSpawn() makes a call 1b cannot resolve"
 
 # nm and the demangler must agree line for line (review round 1, L2): drop
 # one demangled line and the check must refuse rather than shift every name.

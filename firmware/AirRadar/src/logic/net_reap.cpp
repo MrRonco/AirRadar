@@ -38,6 +38,15 @@ void netReapStarted(NetReap& r, NetKind k, uint32_t nowMs) {
   r.startedTotal++;                            // the one site (rule 18)
 }
 
+void netReapCreateFailed(NetReap& r, NetKind k) {
+  (void)r; (void)k;   // STUB (RED)
+}
+
+uint32_t netReapAliveCount(const NetReap& r) {
+  (void)r;
+  return 0;           // STUB (RED)
+}
+
 NetReapAct netReapStep(NetReap& r, NetKind k, bool parked, bool suspended, uint32_t nowMs) {
   if (!validKind(k)) return NRA_NONE;
   NetSlot& s = r.slot[k];

@@ -66,7 +66,9 @@
 // (v7.3.0 RC8) found 36% of the deepest internal drop was three of these
 // stacks, 12,800 B each plus a 368 B TCB. The stack stays in INTERNAL RAM:
 // RC9 moved it to PSRAM, saving 12.8 K a task, and the whole screen wiggled
-// on the cloud feed (HIL 33(b), blind A/B), so that was reverted. What is
+// on the cloud feed (HIL 33(b), blind A/B), so that was reverted. The
+// stacks as the cause are inferred by elimination; RC10's own HIL 33(b)
+// confirms it or points at the RC9 changes kept below. What is
 // kept is the cap: at most the feeder plus AR_NET_OPTIONAL_MAX others are
 // alive at once (logic/net_cap), so the third task never stacks up.
 #define AR_NET_TASK_PRIO        1         // every network task, as before
@@ -235,6 +237,14 @@
 // reporting plenty free. Field-measured: heap_largest sat at 11 KB while
 // heap_free was 30 KB. Both tests must pass before an optional TLS fetch runs.
 #define AR_TLS_BLOCK_FLOOR (20 * 1024)
+// What one network task's creation takes from internal RAM before the task
+// can ask for anything (rule 45, RC10 review L-2): the AR_NET_TASK_STACK
+// stack and the 352 B TCB, each plus the allocator's 12 B and rounded (to
+// 512 and 16): 12,800 + 368 = 13,168 B. A loop-side check made before a
+// spawn adds it to the floors, so the task's own check, made with its stack
+// already taken, sees what loop saw (rule 11).
+#define AR_NET_TASK_TCB_B       368
+#define AR_NET_TASK_INTERNAL_B  (((AR_NET_TASK_STACK + 12 + 511) / 512) * 512 + AR_NET_TASK_TCB_B)
 // ---- Base-map provider: everything that names one is in this block ----
 // Swapping provider is an edit here and an AR_MAP_RECIPE bump (rule 24);
 // logic/tile_provider documents the pieces. The swap checklist:

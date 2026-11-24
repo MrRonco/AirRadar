@@ -176,3 +176,50 @@ TEST(net_tasks_source_probe_sees_a_psram_create) {
   CHECK(callArgs("f", 0).empty());
   CHECK(callArgs("f(a", 0).empty());
 }
+
+// RC10 review L-2 and L-3. The arithmetic is tested in test_spawn_heap.cpp;
+// these hold the device glue to it, which no host test can link. The text
+// of `body` from the first `{` after `name` to its matching `}`.
+namespace {
+std::string bodyOf(const std::string& code, const std::string& name) {
+  const size_t at = code.find(name);
+  if (at == std::string::npos) return "";
+  const size_t open = code.find('{', at);
+  if (open == std::string::npos) return "";
+  int depth = 0;
+  for (size_t i = open; i < code.size(); i++) {
+    depth += code[i] == '{';
+    depth -= code[i] == '}';
+    if (depth == 0) return code.substr(open, i - open + 1);
+  }
+  return "";
+}
+const char* const kState = "../../firmware/AirRadar/src/core/state.cpp";
+const char* const kEnrich = "../../firmware/AirRadar/src/net/enrich.cpp";
+}  // namespace
+
+// L-2: the loop-side gate counts the task it is about to create.
+TEST(net_spawn_gate_counts_the_task_stack) {
+  const std::string code = codeOnly(slurp(kState));
+  CHECK(code.size() > 1000);
+  const std::string gate = bodyOf(code, "bool tlsGateOpen()");
+  CHECK(gate.find("netSpawnHeapOk()") != std::string::npos);
+  CHECK(gate.find("tlsHeapOk()") == std::string::npos);   // not the task-side test
+  const std::string heap = bodyOf(code, "bool netSpawnHeapOk()");
+  CHECK(heap.find("tlsSpawnHeapOk(") != std::string::npos);
+  CHECK(heap.find("AR_NET_TASK_INTERNAL_B") != std::string::npos);
+}
+
+// L-3: the ISS, which passes no TLS gate, checks the heap before its spawn.
+TEST(net_spawn_iss_checks_the_heap_first) {
+  const std::string code = codeOnly(slurp(kEnrich));
+  const size_t ask = code.find("netSpawnAllowed(NK_ISS)");
+  const size_t spawn = code.find("netSpawn(NK_ISS");
+  CHECK(ask != std::string::npos && spawn != std::string::npos && ask < spawn);
+  if (ask == std::string::npos || spawn == std::string::npos || ask > spawn) return;
+  const std::string between = code.substr(ask, spawn - ask);
+  CHECK(between.find("netSpawnHeapOk()") != std::string::npos);
+  CHECK_EQ(code.find("netSpawn(NK_ISS", spawn + 1), std::string::npos);   // one ISS spawn
+  CHECK(bodyOf("f() { a { b } c } d", "f()") == "{ a { b } c }");
+  CHECK(bodyOf("f() { a", "f()").empty());
+}
