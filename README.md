@@ -293,6 +293,7 @@ New in v7.3.0, `/metrics` also says **why** something is missing:
 | `airradar_net_tasks_reaped_total` | Finished network tasks deleted by the main loop |
 | `airradar_net_tasks_stuck` | Network tasks unfinished past that limit right now. Should be 0 |
 | `airradar_net_tasks_alive` | Network tasks that exist right now, running or finished and not yet cleaned up: 0-2, or 3 while a stuck task is reported |
+| `airradar_net_spawn_heap_shut_total` | Times internal memory was too low to start an optional network task (routes, weather, the ISS, logos, the map), so the fetch waited. Counted once per stretch of low memory, however many fetches it held back; a stretch ends after 5 seconds with enough memory. These fetches never reach `airradar_tls_shed`. Usually 0 or a small number |
 | `airradar_net_spawn_failed_total` | Network tasks that could not be started because internal memory had no room for the task. The fetch is skipped and tried again later. Should stay 0 |
 | `airradar_tracks_evicted` | Stale tracks displaced by a nearer new aircraft when the 40-track table is full |
 | `airradar_tracks_dropped` | New aircraft that found no slot at all. Should stay 0 |

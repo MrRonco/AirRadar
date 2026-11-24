@@ -212,11 +212,20 @@ bool tlsTryAcquire(bool essential) {
 
 // Loop context, before a spawn: the heap test with the task's own 13,168 B
 // counted (RC10 review L-2), so the task finds what loop found (rule 11).
+// Every verdict goes through the episode counter (round 2, R2-L2): these
+// refusals happen before a task exists, so airradar_tls_shed cannot see them.
+// loop() is the only caller, so the episode state needs no lock.
+static HeapShutEpisodes s_heapShut = {false, 0, 0};
+
 bool netSpawnHeapOk() {
-  return tlsSpawnHeapOk(heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-                        AR_NET_TASK_INTERNAL_B);
+  return heapShutNote(s_heapShut,
+                      tlsSpawnHeapOk(heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                                     heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                                     AR_NET_TASK_INTERNAL_B),
+                      millis());
 }
+
+uint32_t netSpawnHeapShutTotal() { return s_heapShut.total; }
 
 bool tlsGateOpen() {
   return !s_tlsBusy && !s_tlsYieldWanted && netSpawnHeapOk();

@@ -1573,6 +1573,11 @@ static void handleMetrics() {
   s += F("# TYPE airradar_net_spawn_failed_total counter\n");
   snprintf(l, sizeof(l), "airradar_net_spawn_failed_total %lu\n",
            (unsigned long)netSpawnFailedTotal()); s += l;
+  // Round 2, R2-L2: loop-side heap refusals, one per episode, so tls_shed 0
+  // still means what HIL 33(c) reads it as.
+  s += F("# TYPE airradar_net_spawn_heap_shut_total counter\n");
+  snprintf(l, sizeof(l), "airradar_net_spawn_heap_shut_total %lu\n",
+           (unsigned long)netSpawnHeapShutTotal()); s += l;
   // Block-level accounting for the heap-drain hunt. heap_free tells us bytes
   // are going missing; allocated_blocks tells us HOW MANY allocations are
   // outstanding. Dividing the per-poll byte loss by the per-poll block growth

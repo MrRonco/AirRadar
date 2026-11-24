@@ -134,6 +134,9 @@ bool tlsGateOpen();
 // plain-HTTP ISS, review L-3): spawning it must not take internal RAM below
 // what a TLS session needs.
 bool netSpawnHeapOk();
+// Episodes of netSpawnHeapOk() refusing, counted once each however many asks
+// they span (logic/tls_policy heapShutNote): airradar_net_spawn_heap_shut_total.
+uint32_t netSpawnHeapShutTotal();
 // The task holding the TLS slot (a TaskHandle_t), or null. For diagnostics
 // only: read without the lock, so it can be a moment stale (rule 44).
 void* tlsHolderTask();
