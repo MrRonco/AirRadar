@@ -560,6 +560,34 @@ def create_calls(img, f, create):
     return out
 
 
+def create_refs(img, f, create):
+    """(references, jumps, unresolved) inside f (security review round 1,
+    L-1). references: instructions that name create -- a direct call or jump
+    to it, or an l32r of its address; jumps: those that are a j (a tail call,
+    which 1b cannot see the arguments of); unresolved: addresses of callx
+    sites whose target is not proved to be a function. Every create in f must
+    be a call 1b proved, so main() fails unless the references equal the
+    proved calls and nothing is unresolved."""
+    insns = img.dis.get(f, [])
+    refs, jumps, unresolved = 0, 0, []
+    for i, (addr, mn, ops) in enumerate(insns):
+        if mn in CALLS or mn == "j":
+            m = TGT.match(ops)
+            if m and int(m.group(1), 16) == create:
+                refs += 1
+                jumps += mn == "j"
+        elif mn == "l32r":
+            m = LIT.search(ops)
+            if m and int(m.group(1), 16) == create:
+                refs += 1
+        elif mn.startswith("callx"):
+            reg = ops.split(",")[0].strip()
+            t = _const(insns, i, reg, max(0, i - JX_WINDOW))
+            if t is None or (img.owner(t) is None and not img.is_rom(t)):
+                unresolved.append(addr)
+    return refs, jumps, unresolved
+
+
 def forbidden(name):
     if name in NOT_FORBIDDEN:
         return False
@@ -706,7 +734,20 @@ def main(dis_path, nm_path, dem_path, elf_path):
             elif caps != STACK_CAPS:
                 what = "MALLOC_CAP_SPIRAM set" if caps & CAP_SPIRAM else "not MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT"
                 fails.append(f"netSpawn() calls {CREATE} at 0x{at:08x} with stack caps 0x{caps:x} ({what})")
-        if calls and all(c == STACK_CAPS for _, c, _ in calls):
+        # Round 1, L-1: no create may hide from 1b. Each proved call accounts
+        # for one reference (its l32r, or the direct call itself); a tail
+        # jump, an address loaded far from its call, or a call through a
+        # register nobody proved is a create 1b did not read.
+        refs, jumps, unresolved = create_refs(img, spawn[0], create[0])
+        for at in unresolved:
+            fails.append(f"netSpawn() makes a call 1b cannot resolve at 0x{at:08x}: "
+                         f"it may be a {CREATE} whose caps were not read")
+        if jumps:
+            fails.append(f"netSpawn() tail-jumps to {CREATE} {jumps} time(s): caps not readable")
+        if refs != len(calls):
+            fails.append(f"netSpawn() names {CREATE} {refs} time(s) but 1b proved {len(calls)} call(s)")
+        if calls and all(c == STACK_CAPS for _, c, _ in calls) and not unresolved \
+                and not jumps and refs == len(calls):
             print(f"ok   netSpawn() calls {CREATE} {len(calls)} time(s), each with stack caps "
                   f"0x{STACK_CAPS:x} (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)")
 

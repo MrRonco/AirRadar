@@ -61,7 +61,12 @@ bool netSpawn(NetKind k, void* arg) {
   const BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
       ar_net_task_entries[k], netKindName(k), AR_NET_TASK_STACK, arg, AR_NET_TASK_PRIO, &h,
       AR_NET_TASK_CORE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (ok != pdPASS || !h) return false;
+  if (ok != pdPASS || !h) {
+    // No internal block for the stack or the TCB: the scarce thing again.
+    // Counted so /metrics shows it, not only the console (review L-4).
+    netReapCreateFailed(s_reap, k);
+    return false;
+  }
   s_handle[k] = h;
   netReapStarted(s_reap, k, millis());
   return true;
@@ -113,3 +118,5 @@ uint32_t netTasksStartedTotal() { return s_reap.startedTotal; }
 uint32_t netSpawnDeferredTotal() { return s_cap.deferredTotal; }
 uint32_t netTaskStuckTotal() { return s_reap.stuckTotal; }
 uint32_t netTasksReapedTotal() { return s_reap.reapedTotal; }
+uint32_t netTasksAliveNow() { return netReapAliveCount(s_reap); }
+uint32_t netSpawnFailedTotal() { return s_reap.createFailedTotal; }

@@ -17,8 +17,9 @@ TlsDecision tlsDecide(bool busy, bool yieldWanted, bool essential, bool heapOk) 
 }
 
 bool tlsSpawnHeapOk(uint32_t freeB, uint32_t largestB, uint32_t taskCost) {
-  (void)taskCost;   // STUB (RED): the old loop-side test
-  return freeB >= AR_TLS_HEAP_FLOOR && largestB >= AR_TLS_BLOCK_FLOOR;
+  // 64-bit sums: a cost near UINT32_MAX must fail, not wrap to a small floor.
+  return (uint64_t)freeB >= (uint64_t)AR_TLS_HEAP_FLOOR + taskCost &&
+         (uint64_t)largestB >= (uint64_t)AR_TLS_BLOCK_FLOOR + taskCost;
 }
 
 // v7.3.0-rc1 preempted on every poll, so a 15-tile mosaic was torn down and

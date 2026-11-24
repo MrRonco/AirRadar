@@ -123,10 +123,17 @@ void tlsRelease();
 // whether or not it got the slot.
 void tlsSetYieldWanted(bool on);
 bool tlsYieldRequested();
-// Loop-context advisory: would an optional tlsTryAcquire() succeed right now?
-// Spawning a 12 KB-stack task only for it to discover the gate is shut burns
-// the very internal RAM the gate is protecting — check this BEFORE spawning.
+// Loop-context advisory, asked only BEFORE spawning the task that will call
+// tlsTryAcquire(): would an optional tlsTryAcquire() succeed once that task
+// exists? Spawning a 12 KB-stack task only for it to discover the gate is
+// shut burns the very internal RAM the gate is protecting (rule 11). Since
+// RC10 the stack is internal again, so the heap test counts the task's own
+// AR_NET_TASK_INTERNAL_B against both floors (review L-2).
 bool tlsGateOpen();
+// The heap half of tlsGateOpen(), for a task that needs no TLS slot (the
+// plain-HTTP ISS, review L-3): spawning it must not take internal RAM below
+// what a TLS session needs.
+bool netSpawnHeapOk();
 // The task holding the TLS slot (a TaskHandle_t), or null. For diagnostics
 // only: read without the lock, so it can be a moment stale (rule 44).
 void* tlsHolderTask();

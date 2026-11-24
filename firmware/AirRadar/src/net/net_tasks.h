@@ -63,3 +63,5 @@ uint32_t netTasksStartedTotal();     // airradar_net_tasks_started_total
 uint32_t netSpawnDeferredTotal();    // airradar_net_spawn_deferred_total
 uint32_t netTaskStuckTotal();        // airradar_net_task_stuck_total
 uint32_t netTasksReapedTotal();      // airradar_net_tasks_reaped_total
+uint32_t netTasksAliveNow();         // airradar_net_tasks_alive (a gauge)
+uint32_t netSpawnFailedTotal();      // airradar_net_spawn_failed_total

@@ -1547,7 +1547,8 @@ static void handleMetrics() {
            (unsigned long)heapTrapTlsLowSessions()); s += l;
   // Rule 45 / HIL 33: the network tasks, the reaper and the two-task cap.
   // Each value is written at one site in logic/net_reap and logic/net_cap
-  // (rule 18). started = reaped + the tasks alive at any read.
+  // (rule 18). started = reaped + alive at any read, exactly: all three are
+  // read here, in loop(), which is the only context that changes them.
   s += F("# TYPE airradar_net_tasks_started_total counter\n");
   snprintf(l, sizeof(l), "airradar_net_tasks_started_total %lu\n",
            (unsigned long)netTasksStartedTotal()); s += l;
@@ -1564,6 +1565,14 @@ static void handleMetrics() {
   s += F("# TYPE airradar_net_tasks_stuck gauge\n");
   snprintf(l, sizeof(l), "airradar_net_tasks_stuck %lu\n",
            (unsigned long)netTasksStuckNow()); s += l;
+  // RC10 review round 1: code L2 (alive closes started = reaped + alive on
+  // the device) and security L-4 (a refused create is no longer console-only).
+  s += F("# TYPE airradar_net_tasks_alive gauge\n");
+  snprintf(l, sizeof(l), "airradar_net_tasks_alive %lu\n",
+           (unsigned long)netTasksAliveNow()); s += l;
+  s += F("# TYPE airradar_net_spawn_failed_total counter\n");
+  snprintf(l, sizeof(l), "airradar_net_spawn_failed_total %lu\n",
+           (unsigned long)netSpawnFailedTotal()); s += l;
   // Block-level accounting for the heap-drain hunt. heap_free tells us bytes
   // are going missing; allocated_blocks tells us HOW MANY allocations are
   // outstanding. Dividing the per-poll byte loss by the per-poll block growth

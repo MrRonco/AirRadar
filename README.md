@@ -287,11 +287,13 @@ New in v7.3.0, `/metrics` also says **why** something is missing:
 | `airradar_heap_unseen_lows_total` | New lows of `airradar_heap_min` under 16 KB that the sampler never saw as a dip: dips shorter than 1 ms |
 | `airradar_tls_session_low_bytes` | The lowest free internal RAM seen during any one TLS session since boot |
 | `airradar_tls_low_sessions_total` | TLS sessions during which free internal RAM fell under 20 KB; each also prints `[heap] tls session` on the console |
-| `airradar_net_tasks_started_total` | Network tasks started since boot (feeder, routes, weather, ISS, logos, map). Always equals `airradar_net_tasks_reaped_total` plus the tasks that exist now, running or finished and not yet cleaned up: 0-2, or 3 while a stuck task is reported |
+| `airradar_net_tasks_started_total` | Network tasks started since boot (feeder, routes, weather, ISS, logos, map). Always equals `airradar_net_tasks_reaped_total` plus `airradar_net_tasks_alive` |
 | `airradar_net_spawn_deferred_total` | Network fetches that had to wait for their turn at least once. A fetch waits while the feeder and one other network task are running, while a finished task is still waiting to be cleaned up, or behind an older waiting fetch. Each wait counts once, however long it lasts. A fetch whose turn comes but which the low-memory TLS gate then holds back starts a new wait, so this is an upper bound on held fetches. Routes, weather, the ISS, logos and the map take turns, oldest first. A fetch that stops asking gives up its place after 3 seconds |
 | `airradar_net_task_stuck_total` | Network tasks still unfinished 5 minutes after they started (6 minutes 5 seconds for the map). Each also prints `[net] ... not reaped, slot released` on the console. Such a task is never deleted, but it stops blocking the other kinds. Should stay 0 |
 | `airradar_net_tasks_reaped_total` | Finished network tasks deleted by the main loop |
 | `airradar_net_tasks_stuck` | Network tasks unfinished past that limit right now. Should be 0 |
+| `airradar_net_tasks_alive` | Network tasks that exist right now, running or finished and not yet cleaned up: 0-2, or 3 while a stuck task is reported |
+| `airradar_net_spawn_failed_total` | Network tasks that could not be started because internal memory had no room for the task. The fetch is skipped and tried again later. Should stay 0 |
 | `airradar_tracks_evicted` | Stale tracks displaced by a nearer new aircraft when the 40-track table is full |
 | `airradar_tracks_dropped` | New aircraft that found no slot at all. Should stay 0 |
 

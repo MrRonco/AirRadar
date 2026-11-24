@@ -39,12 +39,12 @@ void netReapStarted(NetReap& r, NetKind k, uint32_t nowMs) {
 }
 
 void netReapCreateFailed(NetReap& r, NetKind k) {
-  (void)r; (void)k;   // STUB (RED)
+  (void)k;            // any kind: the device made the request either way
+  r.createFailedTotal++;                       // the one site (rule 18)
 }
 
 uint32_t netReapAliveCount(const NetReap& r) {
-  (void)r;
-  return 0;           // STUB (RED)
+  return (uint32_t)popcount8(netReapAliveMask(r));
 }
 
 NetReapAct netReapStep(NetReap& r, NetKind k, bool parked, bool suspended, uint32_t nowMs) {

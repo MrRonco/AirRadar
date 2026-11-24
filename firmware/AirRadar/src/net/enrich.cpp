@@ -555,15 +555,21 @@ void enrichLoop(uint32_t nowMs) {
 
   // ISS: cadence AR_POLL_ISS_MS.
   // Rule 45: deferred by the two-task cap, it stays due and asks next pass.
+  // Plain HTTP, so no TLS gate, but its 13,168 B internal stack and TCB must
+  // not take the heap below what a TLS session needs (RC10 review L-3): with
+  // too little, this poll is skipped and the next comes at the cadence, so
+  // the heap is not re-tested every pass (rule 11).
   if (g_set.issEn && !s_issBusy &&
       (s_issFirst || nowMs - s_issLastKick >= AR_POLL_ISS_MS) &&
       netSpawnAllowed(NK_ISS)) {
     s_issFirst = false;
     s_issLastKick = nowMs;
-    s_issBusy = true;
-    if (!netSpawn(NK_ISS, NULL)) {
-      s_issBusy = false;
-      Serial.println("[enrich] iss: task spawn failed");
+    if (netSpawnHeapOk()) {
+      s_issBusy = true;
+      if (!netSpawn(NK_ISS, NULL)) {
+        s_issBusy = false;
+        Serial.println("[enrich] iss: task spawn failed");
+      }
     }
   }
 }
