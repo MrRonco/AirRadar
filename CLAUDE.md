@@ -844,7 +844,11 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      cap removes RC8's three-task overlaps, which were never its deepest
      dips: those had one task alive and a sub-10 ms cliff of 49-76 K inside
      the TLS session, in about 1% of sessions. The cap does not touch that,
-     so the 24 h `heap_min` is expected to stay RC8-like (HIL 33(c)).
+     so the 24 h `heap_min` is expected to stay RC8-like. It is reported
+     beside RC8's, not judged: RC10 ships on hard lines (no failed
+     allocation, reboot or stuck task; HIL 33(c), owner decision
+     2026-11-24), and the 30,000 B floor waits for the v7.4 cliff work
+     (`docs/ROADMAP.md`).
    - **Proved twice.** `tests/host/test_net_stack.cpp` reads `net_tasks.cpp`:
      one create call, its caps exactly those two terms, and no other
      `MALLOC_CAP_` name in its code. `tests/release/net-task-flash.sh`
