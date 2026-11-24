@@ -2,11 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Franco Raso
 #
-# Rule 45: a network task's stack is in PSRAM, so nothing it can reach may
-# disable the cache (FATFS, NVS, esp_partition, OTA, spi_flash). Reads the
-# LINKED image (tests/release/net_task_flash.py says exactly what it walks and
-# what it cannot see):
-#   - only netSpawn() names xTaskCreatePinnedToCoreWithCaps;
+# Rule 45 on the LINKED image (tests/release/net_task_flash.py says exactly
+# what it walks and what it cannot see). Since v7.3.0 RC10 every network
+# task's stack is internal RAM: RC9's PSRAM stacks, which this gate was
+# written to protect, wiggled the screen and were reverted. It stays a
+# blocking gate for two live properties: the stacks really are internal, and
+# no task touches flash, which the threading contract (loop() owns NVS and
+# the filesystem) and rule 22 (flash writes go through loop()'s gate) forbid
+# whatever the stack is in. It also keeps any v7.4 PSRAM-stack attempt from
+# starting without this proof.
+#   - only netSpawn() names xTaskCreatePinnedToCoreWithCaps, and every call
+#     it makes passes stack caps MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT
+#     (0x804), proved from the instructions, or the check fails;
 #   - ar_net_task_entries holds the six task entries, and netSpawn() loads it;
 #   - nothing reachable from any entry is a flash, filesystem or NVS call,
 #     ROM functions and raw POSIX/VFS file calls included;

@@ -211,10 +211,29 @@ extern const TaskFunction_t ar_net_task_entries[6] = {
 #endif
 }
 
+// The stack caps netSpawn() must pass (v7.3.0 RC10): MALLOC_CAP_INTERNAL |
+// MALLOC_CAP_8BIT. The MUT_CAPS_* faults plant each way to get PSRAM.
+#if defined(MUT_CAPS_SPIRAM)
+#define FX_CAPS 0x404u                    // MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT (RC9)
+#elif defined(MUT_CAPS_ANY)
+#define FX_CAPS 0x4u                      // MALLOC_CAP_8BIT alone: PSRAM allowed
+#elif defined(MUT_CAPS_COMPUTED)
+#define FX_CAPS ((unsigned)now)           // not a constant: unprovable
+#else
+#define FX_CAPS 0x804u                    // MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT
+#endif
 NOINLINE bool netSpawn(int k, void* arg, unsigned long now) {
   void* h = nullptr;
-  return xTaskCreatePinnedToCoreWithCaps(ar_net_task_entries[k], "t", 12288, arg, 1, &h, 0,
-                                         (unsigned)now) == 1;
+  (void)now;
+  bool ok = xTaskCreatePinnedToCoreWithCaps(ar_net_task_entries[k], "t", 12288, arg, 1, &h, 0,
+                                            FX_CAPS) == 1;
+#ifdef MUT_CAPS_FALLBACK
+  // RC9's shape with the order reversed: internal first, PSRAM on failure.
+  if (!ok)
+    ok = xTaskCreatePinnedToCoreWithCaps(ar_net_task_entries[k], "t", 12288, arg, 1, &h, 0,
+                                         0x404u) == 1;
+#endif
+  return ok;
 }
 #ifdef MUT_SECOND_CREATOR
 NOINLINE void sneaky(void* arg) {
