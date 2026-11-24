@@ -49,6 +49,7 @@ build good
 # The good image also proves the panic path is not walked: feederTaskEntry
 # can reach abort(), which calls spi_flash_write().
 expect good 0 "mapFetchTaskEntry: .* none touches flash"
+expect good 0 "each with stack caps 0x804"
 build direct -DMUT_DIRECT;              expect direct 1 "logoTaskEntry reaches spi_flash_write"
 build deep -DMUT_DEEP;                  expect deep 1 "feederTaskEntry reaches f_write: f_write .* helperDeep"
 build pointer -DMUT_POINTER;            expect pointer 1 "routeTaskEntry reaches nvs_set_u8"
@@ -80,6 +81,12 @@ expect dfu 1 "mapFetchTaskEntry reaches dfu_updater_feed"
 build fflush -DMUT_FFLUSH;              expect fflush 1 "mapFetchTaskEntry reaches fflush"
 build fwalk -DMUT_FWALK;                expect fwalk 1 "mapFetchTaskEntry reaches _fwalk_sglue"
 build sync -DMUT_SYNC;                  expect sync 1 "mapFetchTaskEntry reaches sync"
+# v7.3.0 RC10: the stack caps netSpawn() passes must be proved internal.
+build capspsram -DMUT_CAPS_SPIRAM;      expect capspsram 1 "stack caps 0x404 (MALLOC_CAP_SPIRAM set)"
+build capsany -DMUT_CAPS_ANY;           expect capsany 1 "stack caps 0x4 (not MALLOC_CAP_INTERNAL"
+build capsfallback -DMUT_CAPS_FALLBACK; expect capsfallback 1 "stack caps 0x404 (MALLOC_CAP_SPIRAM set)"
+build capscomputed -DMUT_CAPS_COMPUTED; expect capscomputed 1 "unproved stack caps"
+build createptr -DMUT_CREATE_VIA_POINTER; expect createptr 1 "netSpawn() makes a call 1b cannot resolve"
 
 # nm and the demangler must agree line for line (review round 1, L2): drop
 # one demangled line and the check must refuse rather than shift every name.

@@ -113,7 +113,90 @@ down; none blocks the release.
   `AR_TLS_HANDSHAKE_S` instead of the core's 120 s (`tools/policy-check.sh`
   net-tls-bounds). Its HIL pass is part of HIL 33. Still open: the local
   feeder's plain-HTTP LAN fetch has no header deadline; a LAN host is
-  trusted the way the feeder URL is.
+  trusted the way the feeder URL is. Since RC10 a feeder that dribbles its
+  headers holds 13,168 B of internal RAM for good, not RC9's 368 B, and the
+  feeder is never relieved (RC10 security review L-5, declined for v7.3.0:
+  it predates RC9, and the fix changes the keep-alive LAN fetch, so it needs
+  a slow-header reproduction and its own review). v7.4: arm a header
+  deadline at each `GET()` on the reused socket, as the map tiles do.
+- **Loop-side heap refusals (RC10 review L-2, round 2 R2-L1 and R2-L2).**
+  `tlsGateOpen()` and the ISS's `netSpawnHeapOk()` now count the new task's
+  13,168 B, so a fetch that RC10 without them would have spawned and then
+  shed inside the task (counted in `airradar_tls_shed`) is now refused in
+  loop() before the spawn. Those refusals are counted per episode in
+  `airradar_net_spawn_heap_shut_total` (`logic/tls_policy`
+  `heapShutNote()`), not per ask, because the map's prefetch asks the gate
+  on every pass. An episode ends at the first open verdict made 5 s or more
+  after its last refusal, and a refusal 5 s or more after the last one counts
+  again, so the count is at most one per 5 s and a shortage that lasts keeps
+  counting (round 3, I-R3-2 and I-R3-3). The gauge
+  `airradar_net_spawn_heap_shut` is the latest verdict, so a shortage still
+  on shows as a 1 (R3-L1). On the cloud feed the counter counts steadily: an
+  ISS poll can fall inside the feeder's TLS session (I-R3-1). The
+  largest-block floor a spawn needs is 33,648 B, and that is the tight one
+  (free needs 59,248 B against an idle ~146 K). A replay of the earlier
+  soaks' between-event samples against both floors: RC8's 24 h soak, the
+  image nearest RC10, never went under them (287 samples, smallest largest
+  block 38,900 B, so about 5 K of margin at the tail); RC7's went under on 6
+  of 709, one of them an idle heap (free 137,552 B, largest 32,756 B), so a
+  fragmented idle heap can shut the gate, not only a session in progress.
+  Expected: the gate is shut on well under 1% of asks, each a short
+  deferral (the asker's own 3-30 s retry, or the ISS's next 15 s poll), never
+  starvation. If routes or logos visibly lag, read this counter and the
+  largest block first.
+- **Network task stacks in PSRAM: tried in RC9, reverted in RC10 (rule 45).**
+  Moving all six stacks to PSRAM saved 12.8 K of internal heap a task
+  (measured 13.0 K) and wiggled the whole screen on the cloud feed, seen in
+  both of RC9's cloud sessions and in neither of RC8's, the second pair
+  blind. By the rule written before the test, it was reverted, not tuned.
+  These variants are **notes for v7.4, not code**, and each needs a measured
+  answer to "what does a PSRAM stack put on the MSPI bus while the panel
+  DMA runs" before it is tried:
+  - PSRAM for only some kinds (the plain-HTTP ISS, or every kind but the
+    TLS ones);
+  - smaller PSRAM stacks;
+  - a static, preallocated per-kind stack (reviewed and declined in RC9:
+    the canary fill still runs on every create).
+
+  A candidate is judged the way RC9 was: a blind A/B against the release
+  before it on the cloud feed, owner watching, beside `/api/stalls`, which
+  cannot see this kind of shake. It is most likely moot after item 1 (own
+  the IDF configuration), which also opens a smaller mbedTLS input record.
+- **v7.4: the TLS-session internal-heap cliff, and the 30,000 B floor.** A
+  drop of 49-76 K on top of a single TLS session's 68-83 K plateau, gone in
+  under 10 ms, on RC7, RC8, RC9 and RC10 alike. It is what RC8's deepest
+  dips were (2,700 B with only one network task alive), so the two-task cap
+  does not remove it. No allocation has failed in any soak or diagnostic,
+  and v7.3.0 ships on hard lines with `heap_min` reported, not judged
+  (owner decision, 2026-11-24, HIL 33(c)). What the cloud spike diagnostic
+  (the d0e7028 bench image, 45 min on the cloud feed) measured:
+  - **Rate and shape.** One cliff in about 360 cloud TLS sessions. Free fell
+    from about 61 K to 10,696 and 4,908 B between two 16 ms samples, with a
+    `heap_caps` minimum of 1,340 B, and was back above 46 K within about
+    5 ms. It was 1,392 ms into the feeder's cloud session, 109 ms after the
+    connect: the response body.
+  - **What was running.** The feeder and the ISS (the ISS blocked), and the
+    `wifi` (prio 23) and `tiT` (lwIP, prio 18) tasks both ready or running.
+  - **What it was made of, as far as it was seen.** The trap's walk at
+    10,696 B free held about **52 more blocks, averaging about 600 B**, than
+    the first walk after recovery (575 against 523 blocks, about 31 K). That
+    is not dominated by the 2,432 B RX buffers: 31 K of those would be about
+    13 blocks. The cliff's own bottom was not walked by size.
+  - **Leads to test, none confirmed:** the Wi-Fi block-ack (AMPDU RX)
+    window letting a burst of frames queue at once; the dynamic RX buffer
+    count (`dynamic_rx_buf_num`); CSI (`csi_enable = 0` takes a buffer from
+    2,432 B to about 1,728 B).
+    Each is a Wi-Fi pre-init change. Each moves the boot order, so it needs
+    its own HIL pass (rule 2 still applies), and it must track Arduino's
+    buffer overrides on every core upgrade.
+  - **First, a capture that can tell them apart:** a trap that bins block
+    sizes at the bottom of the cliff itself (not just a block count), since
+    1,6xx B Wi-Fi frames plus small pbufs and RX buffers give the same total.
+  - **The floor is re-derived, not carried over.** Set the 30,000 B line
+    again, or a different one, from the measured plateau (68-83 K
+    below an idle ~146-147 K) plus the measured cliff with the chosen lever
+    applied, less a `/metrics` response in flight, and predict it before
+    the soak that tests it (rule 27).
 - **A forged base map, once cached, stays.** Tiles come over TLS with no
   certificate check, like every fetch here. An attacker on the path of one
   successful fetch (an open network at first run, a hostile router) can serve

@@ -16,6 +16,26 @@ TlsDecision tlsDecide(bool busy, bool yieldWanted, bool essential, bool heapOk) 
   return heapOk ? TLS_GRANT : TLS_DENY_HEAP;
 }
 
+bool tlsSpawnHeapOk(uint32_t freeB, uint32_t largestB, uint32_t taskCost) {
+  // 64-bit sums: a cost near UINT32_MAX must fail, not wrap to a small floor.
+  return (uint64_t)freeB >= (uint64_t)AR_TLS_HEAP_FLOOR + taskCost &&
+         (uint64_t)largestB >= (uint64_t)AR_TLS_BLOCK_FLOOR + taskCost;
+}
+
+bool heapShutNote(HeapShutEpisodes& e, bool ok, uint32_t nowMs) {
+  // Unsigned differences throughout: wrap-safe.
+  const bool holdPassed = nowMs - e.lastShutMs >= AR_NET_HEAP_SHUT_HOLD_MS;
+  if (!ok) {
+    if (!e.shut || holdPassed) e.total++;   // the one site (rule 18)
+    e.shut = true;
+    e.lastShutMs = nowMs;
+  } else if (e.shut && holdPassed) {
+    e.shut = false;
+  }
+  e.lastShut = !ok;
+  return ok;
+}
+
 // v7.3.0-rc1 preempted on every poll, so a 15-tile mosaic was torn down and
 // re-handshaken two or three times (R2-C5). The first busy poll now just
 // waits for the next one; the one after that preempts as before.

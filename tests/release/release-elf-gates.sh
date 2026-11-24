@@ -8,7 +8,7 @@
 #   no-diag-endpoints.sh  no heap walk and no heap-trap self-test; trap linked
 #   heaptrap-iram.sh      the alloc-failed hook is cache-safe (rule 44)
 #   ota-rollback-hook.sh  the firmware confirms OTA rollback itself (S7a)
-#   net-task-flash.sh     no PSRAM-stack network task reaches flash (rule 45)
+#   net-task-flash.sh     network stacks are internal; no network task reaches flash (rule 45)
 # All of them run even after one fails, so one pass shows every problem.
 # (dns-clear-locked.sh, rule 42, is a step of its own in release-build.sh.)
 # Usage: tests/release/release-elf-gates.sh <AirRadar.ino.elf> <toolchain bin>

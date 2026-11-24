@@ -1545,12 +1545,13 @@ static void handleMetrics() {
   s += F("# TYPE airradar_tls_low_sessions_total counter\n");
   snprintf(l, sizeof(l), "airradar_tls_low_sessions_total %lu\n",
            (unsigned long)heapTrapTlsLowSessions()); s += l;
-  // Rule 45 / HIL 33: the network tasks' PSRAM stacks, the reaper and the
-  // two-task cap. Each value is written at one site in logic/net_reap and
-  // logic/net_cap (rule 18).
-  s += F("# TYPE airradar_net_stack_internal_total counter\n");
-  snprintf(l, sizeof(l), "airradar_net_stack_internal_total %lu\n",
-           (unsigned long)netStackInternalTotal()); s += l;
+  // Rule 45 / HIL 33: the network tasks, the reaper and the two-task cap.
+  // Each value is written at one site in logic/net_reap and logic/net_cap
+  // (rule 18). started = reaped + alive at any read, exactly: all three are
+  // read here, in loop(), which is the only context that changes them.
+  s += F("# TYPE airradar_net_tasks_started_total counter\n");
+  snprintf(l, sizeof(l), "airradar_net_tasks_started_total %lu\n",
+           (unsigned long)netTasksStartedTotal()); s += l;
   s += F("# TYPE airradar_net_spawn_deferred_total counter\n");
   snprintf(l, sizeof(l), "airradar_net_spawn_deferred_total %lu\n",
            (unsigned long)netSpawnDeferredTotal()); s += l;
@@ -1564,6 +1565,24 @@ static void handleMetrics() {
   s += F("# TYPE airradar_net_tasks_stuck gauge\n");
   snprintf(l, sizeof(l), "airradar_net_tasks_stuck %lu\n",
            (unsigned long)netTasksStuckNow()); s += l;
+  // RC10 review round 1: code L2 (alive closes started = reaped + alive on
+  // the device) and security L-4 (a refused create is no longer console-only).
+  s += F("# TYPE airradar_net_tasks_alive gauge\n");
+  snprintf(l, sizeof(l), "airradar_net_tasks_alive %lu\n",
+           (unsigned long)netTasksAliveNow()); s += l;
+  s += F("# TYPE airradar_net_spawn_failed_total counter\n");
+  snprintf(l, sizeof(l), "airradar_net_spawn_failed_total %lu\n",
+           (unsigned long)netSpawnFailedTotal()); s += l;
+  // Round 2, R2-L2: loop-side heap refusals, one per episode, so tls_shed 0
+  // still means what HIL 33(c) reads it as.
+  s += F("# TYPE airradar_net_spawn_heap_shut_total counter\n");
+  snprintf(l, sizeof(l), "airradar_net_spawn_heap_shut_total %lu\n",
+           (unsigned long)netSpawnHeapShutTotal()); s += l;
+  // Round 3, R3-L1: whether the latest heap check refused, so a lasting
+  // shortage is not read off a small total.
+  s += F("# TYPE airradar_net_spawn_heap_shut gauge\n");
+  snprintf(l, sizeof(l), "airradar_net_spawn_heap_shut %lu\n",
+           netSpawnHeapShutNow() ? 1UL : 0UL); s += l;
   // Block-level accounting for the heap-drain hunt. heap_free tells us bytes
   // are going missing; allocated_blocks tells us HOW MANY allocations are
   // outstanding. Dividing the per-poll byte loss by the per-poll block growth

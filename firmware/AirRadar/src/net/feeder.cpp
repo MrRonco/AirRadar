@@ -599,8 +599,8 @@ static void fetchAircraft(const FeederJob& job) {
   postPendingFail();
 }
 
-// Rule 45: this task's stack is in PSRAM, so nothing it reaches may touch
-// flash. It parks rather than deleting itself; loop() reaps it.
+// Rule 45: nothing this task reaches may touch flash (loop() owns NVS and
+// the filesystem). It parks rather than deleting itself; loop() reaps it.
 extern "C" void feederTaskEntry(void* param) {
   const FeederJob* job = (const FeederJob*)param;
   // Sampled inside the task so our own stack is present in both readings

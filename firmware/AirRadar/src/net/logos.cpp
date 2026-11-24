@@ -142,8 +142,8 @@ static int fetchPngCode(const char* key, size_t* outLen, int* outClen) {
   return 200;
 }
 
-// Rule 45: the stack is in PSRAM, so nothing here may touch flash (v7.3.0
-// keeps logos in RAM only). Both exits park; loop() reaps the task.
+// Rule 45: nothing here may touch flash (loop() owns NVS and the filesystem;
+// v7.3.0 keeps logos in RAM only). Both exits park; loop() reaps the task.
 extern "C" void logoTaskEntry(void*) {
   // TLS gate: never contend with the aircraft feed / map / route fetches —
   // that contention starved mbedTLS and stalled the whole data pipeline.

@@ -6,8 +6,8 @@
 // Each lookup runs as its own short-lived task on core 0 with its own
 // in-progress volatile flag and a job snapshot captured in loop context.
 // Tasks only write g_wx / g_iss / g_routeRes* under g_dataMux (ready flag
-// last) and end by clearing their busy flag + netTaskPark() (rule 45: their
-// stacks are in PSRAM, so nothing here may touch flash; loop() reaps them).
+// last) and end by clearing their busy flag + netTaskPark() (rule 45: nothing
+// here may touch flash; loop() reaps them).
 // No LVGL, no g_tracks access from tasks (enrichApplyRoute is loop-context).
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -555,15 +555,21 @@ void enrichLoop(uint32_t nowMs) {
 
   // ISS: cadence AR_POLL_ISS_MS.
   // Rule 45: deferred by the two-task cap, it stays due and asks next pass.
+  // Plain HTTP, so no TLS gate, but its 13,168 B internal stack and TCB must
+  // not take the heap below what a TLS session needs (RC10 review L-3): with
+  // too little, this poll is skipped and the next comes at the cadence, so
+  // the heap is not re-tested every pass (rule 11).
   if (g_set.issEn && !s_issBusy &&
       (s_issFirst || nowMs - s_issLastKick >= AR_POLL_ISS_MS) &&
       netSpawnAllowed(NK_ISS)) {
     s_issFirst = false;
     s_issLastKick = nowMs;
-    s_issBusy = true;
-    if (!netSpawn(NK_ISS, NULL)) {
-      s_issBusy = false;
-      Serial.println("[enrich] iss: task spawn failed");
+    if (netSpawnHeapOk()) {
+      s_issBusy = true;
+      if (!netSpawn(NK_ISS, NULL)) {
+        s_issBusy = false;
+        Serial.println("[enrich] iss: task spawn failed");
+      }
     }
   }
 }

@@ -52,24 +52,23 @@ bool netSpawn(NetKind k, void* arg) {
   if (!netReapMaySpawn(s_reap, k)) return false;
   s_parked[k] = false;
   TaskHandle_t h = nullptr;
-  bool internal = false;
-  BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+  // Internal RAM, always, and no second attempt with other caps (rule 45).
+  // RC9 asked for PSRAM here: 12.8 K of internal heap saved a task, and the
+  // whole screen wiggled on the cloud feed (HIL 33(b), blind A/B). Only
+  // MALLOC_CAP_INTERNAL keeps heap_caps_malloc() off PSRAM; tested from the
+  // source (tests/host/test_net_stack.cpp) and from the release ELF
+  // (tests/release/net-task-flash.sh reads the caps word passed here).
+  const BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
       ar_net_task_entries[k], netKindName(k), AR_NET_TASK_STACK, arg, AR_NET_TASK_PRIO, &h,
-      AR_NET_TASK_CORE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (ok != pdPASS) {
-    // The PSRAM stack could not be had. An internal stack is always safe,
-    // and the old behaviour; counted so a soak can see it happen.
-    internal = true;
-    h = nullptr;
-    ok = xTaskCreatePinnedToCoreWithCaps(ar_net_task_entries[k], netKindName(k),
-                                         AR_NET_TASK_STACK, arg, AR_NET_TASK_PRIO, &h,
-                                         AR_NET_TASK_CORE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (ok == pdPASS)
-      Serial.printf("[net] %s: no PSRAM stack, internal one used\n", netKindName(k));
+      AR_NET_TASK_CORE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (ok != pdPASS || !h) {
+    // No internal block for the stack or the TCB: the scarce thing again.
+    // Counted so /metrics shows it, not only the console (review L-4).
+    netReapCreateFailed(s_reap, k);
+    return false;
   }
-  if (ok != pdPASS || !h) return false;
   s_handle[k] = h;
-  netReapStarted(s_reap, k, internal, millis());
+  netReapStarted(s_reap, k, millis());
   return true;
 }
 
@@ -95,7 +94,7 @@ void netReapLoop() {
     const bool suspended = parked && s_handle[k] && eTaskGetState(s_handle[k]) == eSuspended;
     switch (netReapStep(s_reap, k, parked, suspended, nowMs)) {
       case NRA_REAP:
-        vTaskDeleteWithCaps(s_handle[k]);   // frees the PSRAM stack and the TCB now
+        vTaskDeleteWithCaps(s_handle[k]);   // frees the stack and the TCB now
         s_handle[k] = nullptr;
         s_parked[k] = false;
         break;
@@ -115,7 +114,9 @@ uint32_t netTasksStuckNow() {
   for (uint8_t m = netReapStuckMask(s_reap); m; m &= (uint8_t)(m - 1)) n++;
   return n;
 }
-uint32_t netStackInternalTotal() { return s_reap.internalTotal; }
+uint32_t netTasksStartedTotal() { return s_reap.startedTotal; }
 uint32_t netSpawnDeferredTotal() { return s_cap.deferredTotal; }
 uint32_t netTaskStuckTotal() { return s_reap.stuckTotal; }
 uint32_t netTasksReapedTotal() { return s_reap.reapedTotal; }
+uint32_t netTasksAliveNow() { return netReapAliveCount(s_reap); }
+uint32_t netSpawnFailedTotal() { return s_reap.createFailedTotal; }

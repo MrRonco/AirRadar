@@ -52,11 +52,15 @@ TEST(metrics_net_task_series_match_the_readme) {
   CHECK(readme.size() > 1000);
   struct Series { const char* name; const char* type; };
   const Series want[] = {
-    {"airradar_net_stack_internal_total", "counter"},
+    {"airradar_net_tasks_started_total", "counter"},
     {"airradar_net_spawn_deferred_total", "counter"},
     {"airradar_net_task_stuck_total", "counter"},
     {"airradar_net_tasks_reaped_total", "counter"},
     {"airradar_net_tasks_stuck", "gauge"},
+    {"airradar_net_tasks_alive", "gauge"},            // RC10 code review L2
+    {"airradar_net_spawn_failed_total", "counter"},   // RC10 security review L-4
+    {"airradar_net_spawn_heap_shut_total", "counter"},  // RC10 code review R2-L2
+    {"airradar_net_spawn_heap_shut", "gauge"},          // RC10 code review R3-L1
   };
   for (const Series& m : want) {
     const std::string n = m.name;

@@ -2,10 +2,15 @@
 # Copyright (C) 2026 Franco Raso
 """Rule 45 on the linked image: read by tests/release/net-task-flash.sh.
 
-A network task's stack is in PSRAM, so nothing it runs may disable the cache:
-no FATFS, NVS, esp_partition, OTA, wear-levelling or spi_flash call. This
-proves it from the release ELF, not the source, because a library callee is
-invisible in the source and a stale object is invisible to the compiler.
+No network task may touch flash: no FATFS, NVS, esp_partition, OTA,
+wear-levelling or spi_flash call, and nothing that disables the cache. It was
+written for RC9's PSRAM stacks, which a cache-off window cannot reach; since
+RC10 every network stack is internal again (those stacks wiggled the screen),
+and the rule stands on the threading contract instead: loop() owns NVS and
+the filesystem, and rule 22's flash writes go through loop()'s gate. Check
+1b proves the stacks are internal. This proves it from the release ELF, not
+the source, because a library callee is invisible in the source and a stale
+object is invisible to the compiler.
 
 Input: objdump -d of the image with the Xtensa property tables removed (so
 every symbol's range decodes as code), `nm -S` of the image, the same names
@@ -14,6 +19,10 @@ demangled one per line, and the ELF.
 1. The only code that names xTaskCreatePinnedToCoreWithCaps -- a direct call
    or a loaded address -- is netSpawn(), so every task created with caps
    starts at an entry of ar_net_task_entries.
+   1b. Every call netSpawn() makes to it passes stack caps of exactly
+   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT (STACK_CAPS), read from the store to
+   the 8th argument's stack slot and proved from straight-line code; an
+   unproved word fails (create_calls()).
 2. netSpawn() loads ar_net_task_entries, and the table holds exactly the six
    entry functions, in NetKind order.
 3. From each entry, everything it can reach is walked: every direct call
@@ -465,6 +474,120 @@ def writes_first(mn):
     return not mn.startswith(NO_WRITE)
 
 
+# Rule 45 (v7.3.0 RC10): every network stack is internal RAM. The caps word
+# netSpawn() passes as xTaskCreatePinnedToCoreWithCaps()'s 8th argument --
+# under call8 the second outgoing stack word, a1+4 -- must be exactly this:
+# MALLOC_CAP_INTERNAL (1 << 11) | MALLOC_CAP_8BIT (1 << 2). Not merely "no
+# SPIRAM bit": caps without INTERNAL (MALLOC_CAP_8BIT alone, or 0) let
+# heap_caps_malloc() return PSRAM, which is the default the check must shut.
+STACK_CAPS = 0x804
+CAP_SPIRAM = 0x400                       # MALLOC_CAP_SPIRAM (1 << 10)
+CAPS_SLOT = ("a1", "4")                  # s32i <reg>, a1, 4 before the call
+CONTROL = CALLS + ("callx0", "callx4", "callx8", "callx12", "j", "jx", "ret", "retw")
+
+
+def _branch_target(mn, ops):
+    """The target of a branch, jump or loop instruction, or None."""
+    if not (mn.startswith(("b", "loop")) or mn == "j") or mn.startswith("break"):
+        return None
+    last = ops.split(",")[-1].strip() if ops else ""
+    m = TGT.match(last)
+    return int(m.group(1), 16) if m else None
+
+
+def _const(insns, i, reg, lo):
+    """The constant reg holds just before insns[i], proved from insns[lo:i]
+    alone (straight-line code), or None. Only movi, addi/addmi of a proved
+    value, l32r of a literal, and register copies are followed; any other
+    write to reg is not a proof."""
+    for j in range(i - 1, lo - 1, -1):
+        _, mn, ops = insns[j]
+        args = [a.strip() for a in ops.split(",")] if ops else []
+        if not args or args[0] != reg or not writes_first(mn):
+            continue
+        try:
+            if mn == "movi" and len(args) == 2:
+                return int(args[1], 0) & 0xFFFFFFFF
+            if mn in ("addi", "addmi") and len(args) == 3:
+                base = _const(insns, j, args[1], lo)
+                return None if base is None else (base + int(args[2], 0)) & 0xFFFFFFFF
+        except ValueError:
+            return None
+        if mn == "l32r":
+            m = LIT.search(ops)
+            return int(m.group(1), 16) if m else None
+        if mn == "mov" and len(args) == 2:
+            return _const(insns, j, args[1], lo)
+        if mn == "or" and len(args) == 3 and args[1] == args[2]:
+            return _const(insns, j, args[1], lo)
+        return None
+    return None
+
+
+def create_calls(img, f, create):
+    """[(call address, caps or None, why)] for every call from f to create.
+    The caps must be proved from the straight-line run that ends at the call:
+    after the previous control transfer, with no branch in the function
+    landing inside it. Anything else is unproved, and fails."""
+    insns = img.dis.get(f, [])
+    targets = {t for _, mn, ops in insns for t in [_branch_target(mn, ops)] if t is not None}
+    out = []
+    for i, (addr, mn, ops) in enumerate(insns):
+        callee = None
+        if mn in CALLS:
+            m = TGT.match(ops)
+            callee = int(m.group(1), 16) if m else None
+        elif mn.startswith("callx"):
+            reg = ops.split(",")[0].strip()
+            callee = _const(insns, i, reg, max(0, i - JX_WINDOW))
+        if callee != create:
+            continue
+        lo = i
+        while lo > 0 and insns[lo - 1][1] not in CONTROL and _branch_target(*insns[lo - 1][1:]) is None:
+            lo -= 1
+        if any(insns[lo][0] < t <= addr for t in targets):
+            out.append((addr, None, "a branch lands between the caps store and the call"))
+            continue
+        caps, why = None, "no store to the caps argument (a1+4) before the call"
+        for j in range(i - 1, lo - 1, -1):
+            _, smn, sops = insns[j]
+            sargs = [a.strip() for a in sops.split(",")] if sops else []
+            if smn == "s32i" and len(sargs) == 3 and tuple(sargs[1:]) == CAPS_SLOT:
+                caps = _const(insns, j, sargs[0], lo)
+                why = "" if caps is not None else f"{sargs[0]} is not a proved constant"
+                break
+        out.append((addr, caps, why))
+    return out
+
+
+def create_refs(img, f, create):
+    """(references, jumps, unresolved) inside f (security review round 1,
+    L-1). references: instructions that name create -- a direct call or jump
+    to it, or an l32r of its address; jumps: those that are a j (a tail call,
+    which 1b cannot see the arguments of); unresolved: addresses of callx
+    sites whose target is not proved to be a function. Every create in f must
+    be a call 1b proved, so main() fails unless the references equal the
+    proved calls and nothing is unresolved."""
+    insns = img.dis.get(f, [])
+    refs, jumps, unresolved = 0, 0, []
+    for i, (addr, mn, ops) in enumerate(insns):
+        if mn in CALLS or mn == "j":
+            m = TGT.match(ops)
+            if m and int(m.group(1), 16) == create:
+                refs += 1
+                jumps += mn == "j"
+        elif mn == "l32r":
+            m = LIT.search(ops)
+            if m and int(m.group(1), 16) == create:
+                refs += 1
+        elif mn.startswith("callx"):
+            reg = ops.split(",")[0].strip()
+            t = _const(insns, i, reg, max(0, i - JX_WINDOW))
+            if t is None or (img.owner(t) is None and not img.is_rom(t)):
+                unresolved.append(addr)
+    return refs, jumps, unresolved
+
+
 def forbidden(name):
     if name in NOT_FORBIDDEN:
         return False
@@ -601,6 +724,32 @@ def main(dis_path, nm_path, dem_path, elf_path):
             fails.append(f"{CREATE} is also named by: {', '.join(others)}")
         if not others and spawn[0] in who:
             print(f"ok   only netSpawn() names {CREATE}")
+        # 1b. what it asks for: internal RAM, every time (v7.3.0 RC10)
+        calls = create_calls(img, spawn[0], create[0])
+        if not calls:
+            fails.append(f"no call from netSpawn() to {CREATE} could be read")
+        for at, caps, why in calls:
+            if caps is None:
+                fails.append(f"netSpawn() calls {CREATE} at 0x{at:08x} with unproved stack caps: {why}")
+            elif caps != STACK_CAPS:
+                what = "MALLOC_CAP_SPIRAM set" if caps & CAP_SPIRAM else "not MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT"
+                fails.append(f"netSpawn() calls {CREATE} at 0x{at:08x} with stack caps 0x{caps:x} ({what})")
+        # Round 1, L-1: no create may hide from 1b. Each proved call accounts
+        # for one reference (its l32r, or the direct call itself); a tail
+        # jump, an address loaded far from its call, or a call through a
+        # register nobody proved is a create 1b did not read.
+        refs, jumps, unresolved = create_refs(img, spawn[0], create[0])
+        for at in unresolved:
+            fails.append(f"netSpawn() makes a call 1b cannot resolve at 0x{at:08x}: "
+                         f"it may be a {CREATE} whose caps were not read")
+        if jumps:
+            fails.append(f"netSpawn() tail-jumps to {CREATE} {jumps} time(s): caps not readable")
+        if refs != len(calls):
+            fails.append(f"netSpawn() names {CREATE} {refs} time(s) but 1b proved {len(calls)} call(s)")
+        if calls and all(c == STACK_CAPS for _, c, _ in calls) and not unresolved \
+                and not jumps and refs == len(calls):
+            print(f"ok   netSpawn() calls {CREATE} {len(calls)} time(s), each with stack caps "
+                  f"0x{STACK_CAPS:x} (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)")
 
     # 2. the entry table
     tab = [o for o in objs if o[2] == TABLE]

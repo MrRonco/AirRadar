@@ -653,9 +653,10 @@ static bool mapFetchBody() {
 // Core-0 task: mosaic -> back buffer -> ready flag. Flag order matters:
 // stitchedReady is set only after s_back is fully written; the in-flight
 // flag is cleared last so mapLoop never swaps under a live task.
-// Rule 45: the stack is in PSRAM. Every FFat call in this file is a TilePort
-// method or mapBegin(), loop context; the fetch path never reaches one, and
-// tests/release/test_net_task_flash.sh checks that in the release ELF.
+// Rule 45: no flash from a task. Every FFat call in this file is a TilePort
+// method or mapBegin(), loop context, behind the flash gate (rule 22); the
+// fetch path never reaches one, and tests/release/net-task-flash.sh checks
+// that in the release ELF.
 extern "C" void mapFetchTaskEntry(void*) {
   if (mapFetchBody()) s_stitchedReady = true;
   else s_fetchFailed = true;

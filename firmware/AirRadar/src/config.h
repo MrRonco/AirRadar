@@ -64,11 +64,13 @@
 #define AR_NET_TASK_STACK  12288          // TLS needs headroom
 // Network tasks (rule 45, net/net_tasks.cpp). The heap-dip diagnostic
 // (v7.3.0 RC8) found 36% of the deepest internal drop was three of these
-// stacks at 12,800 B each, so the stack lives in PSRAM and only the ~350 B
-// TCB stays internal; a task whose PSRAM stack cannot be had gets an internal
-// one, counted (airradar_net_stack_internal_total). And at most the feeder
-// plus AR_NET_OPTIONAL_MAX others are alive at once (logic/net_cap): the
-// third task, with its connection blocks, was the rest of that drop.
+// stacks, 12,800 B each plus a 368 B TCB. The stack stays in INTERNAL RAM:
+// RC9 moved it to PSRAM, saving 12.8 K a task, and the whole screen wiggled
+// on the cloud feed (HIL 33(b), blind A/B), so that was reverted. The
+// stacks as the cause are inferred by elimination; RC10's own HIL 33(b)
+// confirms it or points at the RC9 changes kept below. What is
+// kept is the cap: at most the feeder plus AR_NET_OPTIONAL_MAX others are
+// alive at once (logic/net_cap), so the third task never stacks up.
 #define AR_NET_TASK_PRIO        1         // every network task, as before
 #define AR_NET_TASK_CORE        0         // threading contract: tasks on core 0
 #define AR_NET_OPTIONAL_MAX     1         // route, wx, iss, logo, mapfetch: one at a time
@@ -95,9 +97,9 @@
 // counting against AR_NET_OPTIONAL_MAX, so one more optional kind may run
 // beside it, and a stuck task blocks only its own kind, as before the cap.
 // At most this many are relieved at once, so the worst case is the feeder,
-// one live optional task and one stuck one: one extra 12,800 B PSRAM stack
-// block and one 368 B internal TCB beyond the cap, plus whatever the stuck
-// task's own connection holds (which it held anyway).
+// one live optional task and one stuck one: one extra 12,800 B internal
+// stack and one 368 B TCB beyond the cap, plus whatever the stuck task's own
+// connection holds (which it held anyway).
 #define AR_NET_STUCK_RELIEF_MAX 1
 
 // ============================================================
@@ -235,6 +237,21 @@
 // reporting plenty free. Field-measured: heap_largest sat at 11 KB while
 // heap_free was 30 KB. Both tests must pass before an optional TLS fetch runs.
 #define AR_TLS_BLOCK_FLOOR (20 * 1024)
+// What one network task's creation takes from internal RAM before the task
+// can ask for anything (rule 45, RC10 review L-2): the AR_NET_TASK_STACK
+// stack and the 352 B TCB, each plus the allocator's 12 B and rounded (to
+// 512 and 16): 12,800 + 368 = 13,168 B. A loop-side check made before a
+// spawn adds it to the floors, so the task's own check, made with its stack
+// already taken, sees what loop saw (rule 11).
+#define AR_NET_TASK_TCB_B       368
+#define AR_NET_TASK_INTERNAL_B  (((AR_NET_TASK_STACK + 12 + 511) / 512) * 512 + AR_NET_TASK_TCB_B)
+// A loop-side heap refusal is counted once per episode, not per ask (RC10
+// review round 2, R2-L2): the map's prefetch asks the gate every pass. An
+// episode ends at an open verdict this long after its last shut one, and a
+// shut verdict this long after the last one counts again (round 3, I-R3-3),
+// so the count is at most one per hold whatever the asking rate, and a
+// shortage that lasts keeps counting instead of reading as a single 1.
+#define AR_NET_HEAP_SHUT_HOLD_MS 5000
 // ---- Base-map provider: everything that names one is in this block ----
 // Swapping provider is an edit here and an AR_MAP_RECIPE bump (rule 24);
 // logic/tile_provider documents the pieces. The swap checklist:
