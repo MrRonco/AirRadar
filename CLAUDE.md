@@ -81,7 +81,10 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    took 13,168 B, and the task's own check then shed it. `tlsGateOpen()`
    adds `AR_NET_TASK_INTERNAL_B` to both floors (`logic/tls_policy`
    `tlsSpawnHeapOk()`), and the plain-HTTP ISS, which asks no TLS gate,
-   asks `netSpawnHeapOk()` with the same cost (RC10 review L-2, L-3).)
+   asks `netSpawnHeapOk()` with the same cost (RC10 review L-2, L-3). Such a
+   refusal happens before any task exists, so `airradar_tls_shed` never sees
+   it; `airradar_net_spawn_heap_shut_total` counts it once per episode, not
+   per ask, because the map's prefetch asks every pass (round 2, R2-L2).)
 12. **(v7) A blip holder must bound its children.** `lv_obj_move_to()`
    invalidates only the holder's own rect — `lv_obj_move_children_by()` shifts
    children without invalidating them — so a label hanging outside leaves a

@@ -119,15 +119,25 @@ down; none blocks the release.
   it predates RC9, and the fix changes the keep-alive LAN fetch, so it needs
   a slow-header reproduction and its own review). v7.4: arm a header
   deadline at each `GET()` on the reused socket, as the map tiles do.
-- **Loop-side sheds are not counted (RC10 review L-2).** `tlsGateOpen()` and
-  the ISS's `netSpawnHeapOk()` now count the new task's 13,168 B, so a fetch
-  that RC10 without them would have spawned and then shed inside the task
-  (counted in `airradar_tls_shed`) is now skipped in loop() before the
-  spawn, and is not counted, like every loop-side refusal before it. The
-  largest-block floor a spawn needs is 33,648 B; earlier soaks sampled
-  45-69 K between sessions (31.7 K only while a session held the slot, when
-  the gate is shut anyway). A counter would have to count skipped fetches,
-  not gate asks: the map's prefetch test asks the gate on every loop pass.
+- **Loop-side heap refusals (RC10 review L-2, round 2 R2-L1 and R2-L2).**
+  `tlsGateOpen()` and the ISS's `netSpawnHeapOk()` now count the new task's
+  13,168 B, so a fetch that RC10 without them would have spawned and then
+  shed inside the task (counted in `airradar_tls_shed`) is now refused in
+  loop() before the spawn. Those refusals are counted once per episode in
+  `airradar_net_spawn_heap_shut_total` (`logic/tls_policy`
+  `heapShutNote()`: an episode ends after 5 s of open verdicts), not per
+  ask, because the map's prefetch asks the gate on every pass. The
+  largest-block floor a spawn needs is 33,648 B, and that is the tight one
+  (free needs 59,248 B against an idle ~146 K). A replay of the earlier
+  soaks' between-event samples against both floors: RC8's 24 h soak, the
+  image nearest RC10, never went under them (287 samples, smallest largest
+  block 38,900 B, so about 5 K of margin at the tail); RC7's went under on 6
+  of 709, one of them an idle heap (free 137,552 B, largest 32,756 B), so a
+  fragmented idle heap can shut the gate, not only a session in progress.
+  Expected: the gate is shut on well under 1% of asks, each a short
+  deferral (the asker's own 3-30 s retry, or the ISS's next 15 s poll), never
+  starvation. If routes or logos visibly lag, read this counter and the
+  largest block first.
 - **Network task stacks in PSRAM: tried in RC9, reverted in RC10 (rule 45).**
   Moving all six stacks to PSRAM saved 12.8 K of internal heap a task
   (measured 13.0 K) and wiggled the whole screen on the cloud feed, seen in
