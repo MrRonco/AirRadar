@@ -113,7 +113,21 @@ down; none blocks the release.
   `AR_TLS_HANDSHAKE_S` instead of the core's 120 s (`tools/policy-check.sh`
   net-tls-bounds). Its HIL pass is part of HIL 33. Still open: the local
   feeder's plain-HTTP LAN fetch has no header deadline; a LAN host is
-  trusted the way the feeder URL is.
+  trusted the way the feeder URL is. Since RC10 a feeder that dribbles its
+  headers holds 13,168 B of internal RAM for good, not RC9's 368 B, and the
+  feeder is never relieved (RC10 security review L-5, declined for v7.3.0:
+  it predates RC9, and the fix changes the keep-alive LAN fetch, so it needs
+  a slow-header reproduction and its own review). v7.4: arm a header
+  deadline at each `GET()` on the reused socket, as the map tiles do.
+- **Loop-side sheds are not counted (RC10 review L-2).** `tlsGateOpen()` and
+  the ISS's `netSpawnHeapOk()` now count the new task's 13,168 B, so a fetch
+  that RC10 without them would have spawned and then shed inside the task
+  (counted in `airradar_tls_shed`) is now skipped in loop() before the
+  spawn, and is not counted, like every loop-side refusal before it. The
+  largest-block floor a spawn needs is 33,648 B; earlier soaks sampled
+  45-69 K between sessions (31.7 K only while a session held the slot, when
+  the gate is shut anyway). A counter would have to count skipped fetches,
+  not gate asks: the map's prefetch test asks the gate on every loop pass.
 - **Network task stacks in PSRAM: tried in RC9, reverted in RC10 (rule 45).**
   Moving all six stacks to PSRAM saved 12.8 K of internal heap a task
   (measured 13.0 K) and wiggled the whole screen on the cloud feed, seen in

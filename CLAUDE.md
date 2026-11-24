@@ -76,7 +76,12 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
    `heap_largest` at 10 KB). Use `tlsGateOpen()`. The gate tests free size *and*
    largest free block, because mbedTLS needs a ~16.4 KB contiguous buffer.
    (v7.3: still 12 KB internal. RC9 moved it to PSRAM and that wiggled the
-   screen, so it was reverted (rule 45). The rule stands unchanged.)
+   screen, so it was reverted (rule 45). The gate must now count the task it
+   is about to create: a loop pass that saw 45-58 KB free spawned a task that
+   took 13,168 B, and the task's own check then shed it. `tlsGateOpen()`
+   adds `AR_NET_TASK_INTERNAL_B` to both floors (`logic/tls_policy`
+   `tlsSpawnHeapOk()`), and the plain-HTTP ISS, which asks no TLS gate,
+   asks `netSpawnHeapOk()` with the same cost (RC10 review L-2, L-3).)
 12. **(v7) A blip holder must bound its children.** `lv_obj_move_to()`
    invalidates only the holder's own rect — `lv_obj_move_children_by()` shifts
    children without invalidating them — so a label hanging outside leaves a
@@ -807,14 +812,21 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      → 55.2 K median, feeder + route 83.0 K → 56.7 K.
    - **What it cost (HIL 33(b) and a blind A/B).** The owner saw the whole
      screen wiggle ("everything": map, cards, text) in both of RC9's 10 min
-     cloud-feed sessions, 16 callouts and then 4 on a call, and never in
-     RC8's two, one of them watched throughout. The verdict was given before
-     the images were revealed. Neither image had rule 23's 0 px stall, and
-     RC8 repainted *more* (171 stalls, 61 at 75 ms or more, against RC9's 103
-     and 10), so it was not repaint load. The stacks were the only RC9
-     change on the MSPI bus. mbedTLS handshakes are stack-heavy, and that
-     traffic now competed with the panel DMA: rules 2, 8, 22 and 23 again,
-     from a direction none of them named.
+     cloud-feed sessions, 12 events in the first and 4 seen while on a call
+     in the second, and never in RC8's two, one of them watched throughout.
+     The verdict was given before the images were revealed. Neither image
+     had rule 23's 0 px stall, and RC8 repainted *more* (171 stalls, 61 at
+     75 ms or more, against RC9's 103 and 10), so it was not repaint load.
+   - **The cause is inferred, not proved.** The stacks were the only RC9
+     change on the MSPI bus, and mbedTLS handshakes are stack-heavy, so the
+     likely story is that stack traffic competed with the panel DMA: rules
+     2, 8, 22 and 23 again, from a direction none of them named. But it is
+     elimination over two sessions against two, and RC9 also changed spawn
+     timing (the cap, deferral, the reaper), the header deadlines and the
+     weather retry, all of which RC10 keeps. RC10's own HIL 33(b) is the
+     test. If RC10 still wiggles on the cloud feed, the stacks are
+     exonerated, this rule's revert stays (it costs nothing but RAM), and
+     the kept RC9 changes become the suspects, one at a time.
    - **So:** every network task is created by `netSpawn()`
      (`net/net_tasks.cpp`) with `MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT`, the
      same 12,800 B stack and 368 B TCB that RC8's plain create made, and
@@ -860,15 +872,20 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      `Cache_Suspend_DCache_Autoload` and its line-level neighbours. stdio's
      flush-all is forbidden in a task, and the `stdio-redirect` policy rule
      keeps every stream on the console (round 3, R3-2).
-     `test_net_task_flash.sh` shows the gate failing on twenty-six planted
-     faults and a skewed name list, four of them the stack caps (PSRAM,
-     8BIT alone, an internal create falling back to PSRAM, and a caps word
-     that is not a constant).
+     `test_net_task_flash.sh` shows the gate failing on twenty-seven planted
+     faults and a skewed name list, five of them the stack caps (PSRAM,
+     8BIT alone, an internal create falling back to PSRAM, a caps word
+     that is not a constant, and a second create through a pointer the
+     check cannot resolve). Every reference to the create inside
+     `netSpawn()` (a call, a jump, a loaded address) must be a call whose
+     caps were proved, and a `callx` there whose target is not a proved
+     function fails the check (RC10 review round 1, L-1).
    - **What the check cannot see.** A virtual call on an object built
      outside the closure (`Serial`, the `WiFi` singleton), any callback
      registered by loop() and called from a task, a function pointer two
      data levels down, a computed address, or a caps word stored through a
-     register other than `a1`. Each entry's run prints how many `callx`
+     register other than `a1` (a copy of the stack pointer, RC10 review
+     I-1). Each entry's run prints how many `callx`
      sites in its closure call a register no `l32r` loaded with a function,
      so a change in that number shows in review (round 2, R2-4).
    - **A task never deletes itself.** `vTaskDeleteWithCaps(NULL)` would
@@ -951,7 +968,8 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
   PSRAM: rule 45) and are created only through `netSpawn()`. **Nothing a
   task runs may touch flash**: loop() owns NVS and the filesystem. In loop
   context, *before* spawning, ask `netSpawnAllowed()` (the two-task cap) and
-  then `tlsGateOpen()` — see rules 11 and 45. A deferral is not an answer. A
+  then `tlsGateOpen()`, or `netSpawnHeapOk()` for a task that needs no TLS
+  slot; both count the new task's own stack — see rules 11 and 45. A deferral is not an answer. A
   task that never finishes keeps its kind's slot but, once reported stuck,
   no longer holds the cap's optional slot.
 - A task ends by clearing its flag and calling `netTaskPark()`, which
