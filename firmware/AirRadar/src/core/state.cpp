@@ -215,7 +215,7 @@ bool tlsTryAcquire(bool essential) {
 // Every verdict goes through the episode counter (round 2, R2-L2): these
 // refusals happen before a task exists, so airradar_tls_shed cannot see them.
 // loop() is the only caller, so the episode state needs no lock.
-static HeapShutEpisodes s_heapShut = {false, 0, 0};
+static HeapShutEpisodes s_heapShut = {false, 0, 0, false};
 
 bool netSpawnHeapOk() {
   return heapShutNote(s_heapShut,

@@ -35,11 +35,17 @@ struct HeapShutEpisodes {
   bool shut;           // inside an episode
   uint32_t lastShutMs; // millis() of the episode's latest shut verdict
   uint32_t total;      // episodes begun since boot
+  bool lastShut;       // the latest verdict was shut: airradar_net_spawn_heap_shut
+                       // (round 3, R3-L1: a lasting shortage reads 1, not a
+                       // healthy-looking total of 1)
 };
 // Note one heap verdict at nowMs and return it unchanged. A shut verdict
-// outside an episode begins one and counts it; an open verdict ends the
-// episode once AR_NET_HEAP_SHUT_HOLD_MS have passed since its last shut
-// verdict (wrap-safe), so the next shut one counts again.
+// begins and counts an episode when none is open, or when the last shut
+// verdict is AR_NET_HEAP_SHUT_HOLD_MS or more ago (round 3, I-R3-3: a
+// shortage that lasts is counted again at most once per hold, instead of
+// folding forever into one). An open episode ends at the first open
+// verdict made a full hold after its last shut one; the open verdicts in
+// between need not be continuous. All differences are unsigned: wrap-safe.
 bool heapShutNote(HeapShutEpisodes& e, bool ok, uint32_t nowMs);
 
 // R2-C5: the feed's cloud pass found the slot busy. Make the holder yield

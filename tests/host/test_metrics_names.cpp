@@ -60,6 +60,7 @@ TEST(metrics_net_task_series_match_the_readme) {
     {"airradar_net_tasks_alive", "gauge"},            // RC10 code review L2
     {"airradar_net_spawn_failed_total", "counter"},   // RC10 security review L-4
     {"airradar_net_spawn_heap_shut_total", "counter"},  // RC10 code review R2-L2
+    {"airradar_net_spawn_heap_shut", "gauge"},          // RC10 code review R3-L1
   };
   for (const Series& m : want) {
     const std::string n = m.name;

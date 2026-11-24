@@ -61,7 +61,7 @@ TEST(spawn_heap_a_granted_spawn_always_passes_its_own_gate) {
 }
 
 // RC10 review round 2, R2-L2: loop-side refusals counted once per episode.
-static HeapShutEpisodes freshEp() { return HeapShutEpisodes{false, 0, 0}; }
+static HeapShutEpisodes freshEp() { return HeapShutEpisodes{false, 0, 0, false}; }
 
 TEST(heap_shut_counts_an_episode_once_however_often_it_is_asked) {
   HeapShutEpisodes e = freshEp();
@@ -77,17 +77,19 @@ TEST(heap_shut_episode_ends_only_after_the_hold) {
   HeapShutEpisodes e = freshEp();
   heapShutNote(e, false, 1000);
   CHECK_EQ(e.total, 1u);
-  // Open asks inside the hold do not end it; a route retrying every 3 s
-  // against a heap at the floor stays one episode.
-  CHECK(heapShutNote(e, true, 1000 + AR_NET_HEAP_SHUT_HOLD_MS - 1));
-  CHECK(e.shut);
+  // Open asks inside the hold do not end it; a route retrying every 3-4 s
+  // against a heap at the floor stays one episode. (Round 3: the times are
+  // now monotonic; the round 2 sequence went back from 5,999 to 4,000.)
   heapShutNote(e, false, 4000);
-  heapShutNote(e, true, 7000);
-  heapShutNote(e, false, 10000);
+  CHECK(heapShutNote(e, true, 4000 + AR_NET_HEAP_SHUT_HOLD_MS - 1));
+  CHECK(e.shut);
+  heapShutNote(e, false, 4000 + AR_NET_HEAP_SHUT_HOLD_MS - 1);
+  heapShutNote(e, true, 11000);
+  heapShutNote(e, false, 13000);
   CHECK_EQ(e.total, 1u);
-  // Open for the whole hold after the last shut verdict: the episode ends,
-  // and the next shut verdict is a second one.
-  CHECK(heapShutNote(e, true, 10000 + AR_NET_HEAP_SHUT_HOLD_MS));
+  // Open a full hold after the last shut verdict: the episode ends, and the
+  // next shut verdict is a second one.
+  CHECK(heapShutNote(e, true, 13000 + AR_NET_HEAP_SHUT_HOLD_MS));
   CHECK(!e.shut);
   CHECK_EQ(e.total, 1u);
   CHECK(!heapShutNote(e, false, 20000));
@@ -112,4 +114,39 @@ TEST(heap_shut_is_bounded_by_the_hold_and_survives_the_wrap) {
   CHECK(!w.shut);
   heapShutNote(w, false, 0xFFFFFF00u + AR_NET_HEAP_SHUT_HOLD_MS + 1u);
   CHECK_EQ(w.total, 2u);
+}
+
+// Round 3, I-R3-3 and R3-L1: a shortage that lasts is not one healthy-looking
+// count, and the gauge says whether the heap check is shut now.
+TEST(heap_shut_a_lasting_shortage_counts_again_after_each_hold) {
+  HeapShutEpisodes e = freshEp();
+  // The route walk asks every 9 s and every ask is refused, for 10 minutes:
+  // no open verdict ever ends the episode, but each refusal a full hold
+  // after the last one begins a new one.
+  uint32_t asks = 0;
+  for (uint32_t t = 1000; t <= 1000 + 600000; t += 9000, asks++) heapShutNote(e, false, t);
+  CHECK_EQ(e.total, asks);
+  CHECK(e.total >= 60u);
+  // Exactly at the hold it counts; a millisecond short it does not.
+  HeapShutEpisodes h = freshEp();
+  heapShutNote(h, false, 0);
+  heapShutNote(h, false, AR_NET_HEAP_SHUT_HOLD_MS - 1);
+  CHECK_EQ(h.total, 1u);
+  heapShutNote(h, false, 2 * AR_NET_HEAP_SHUT_HOLD_MS - 1);
+  CHECK_EQ(h.total, 2u);
+}
+
+TEST(heap_shut_gauge_is_the_latest_verdict) {
+  HeapShutEpisodes e = freshEp();
+  CHECK(!e.lastShut);                 // boot: nothing refused yet
+  heapShutNote(e, false, 100);
+  CHECK(e.lastShut);
+  heapShutNote(e, true, 200);         // inside the hold: the episode stays
+  CHECK(e.shut);
+  CHECK(!e.lastShut);                 // ...but the check is open now
+  heapShutNote(e, false, 300);
+  CHECK(e.lastShut);
+  heapShutNote(e, true, 300 + AR_NET_HEAP_SHUT_HOLD_MS);
+  CHECK(!e.lastShut);
+  CHECK(!e.shut);
 }
