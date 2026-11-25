@@ -43,6 +43,10 @@
 #                   net/fscache.{cpp,h}: the map cache is the only FATFS user
 #                   (rule 22, v7.3.0). A tripwire with known gaps, listed at
 #                   the rule; it does not prove the property
+#   wifi-no-deinit  a Wi-Fi deinit, mode OFF/NULL, disconnect(true), enable
+#                   STA/AP(false), softAPdisconnect(true), STA.end(), the
+#                   useStaticBuffers() setter, or esp_wifi_init() outside
+#                   net/wifi_rxbound.cpp, in firmware code (rule 46)
 #   core-lock       firmware/AirRadar/build_opt.h without rule 42's two
 #                   redirects, or src/net/dns_lock.cpp missing or not
 #                   defining their targets. The linked image is proved by
@@ -540,6 +544,36 @@ while IFS= read -r f; do
   while IFS= read -r ln; do
     [ -n "$ln" ] && fail stdio-redirect "$f:$ln"
   done < <(FS_RE=$SR_RE FS_INC='^[[:cntrl:]]$' awk "$FS_LEX" "$f")
+done < <(git ls-files -- 'firmware/AirRadar/*.ino' 'firmware/AirRadar/*.c' 'firmware/AirRadar/*.cc' \
+           'firmware/AirRadar/*.cpp' 'firmware/AirRadar/*.cxx' 'firmware/AirRadar/*.h' \
+           'firmware/AirRadar/*.hh' 'firmware/AirRadar/*.hpp' 'firmware/AirRadar/*.hxx' \
+           'firmware/AirRadar/*.inc' 'firmware/AirRadar/*.ipp' 'firmware/AirRadar/*.tpp')
+
+# ---- wifi-no-deinit --------------------------------------------------------------------------
+# Rule 46 (security review I-2): the Wi-Fi RX pool is bounded by initialising
+# the driver before the core does, and anything that deinitialises it undoes
+# that silently: the core's re-init uses 32 buffers and CSI on. So no
+# firmware source, in code, calls esp_wifi_deinit() or esp_wifi_init() (the
+# second outside net/wifi_rxbound.cpp, its one caller), sets the mode to
+# WIFI_OFF or WIFI_MODE_NULL, disconnects with wifioff true, turns the
+# station or the AP off with enableSTA/enableAP(false), softAPdisconnect(true)
+# or STA.end(), or calls useStaticBuffers() with an argument (the setter; the
+# getter takes none). /metrics shows a re-init as airradar_wifi_rx_bound 0;
+# this keeps one from being written. A tripwire, as above: a wrapper, a
+# macro or a variable argument gets past it.
+WD_ALLOW=" firmware/AirRadar/src/net/wifi_rxbound.cpp "
+WD_RE="${FS_W}(esp_wifi_deinit[[:space:]]*\\(|mode[[:space:]]*\\([[:space:]]*WIFI_(OFF|MODE_NULL)[^A-Za-z0-9_]"
+WD_RE="$WD_RE|disconnect[[:space:]]*\\([[:space:]]*(true|1)[^A-Za-z0-9_]|enable(STA|AP)[[:space:]]*\\([[:space:]]*(false|0)[^A-Za-z0-9_]"
+WD_RE="$WD_RE|softAPdisconnect[[:space:]]*\\([[:space:]]*(true|1)[^A-Za-z0-9_]|STA[[:space:]]*\\.[[:space:]]*end[[:space:]]*\\("
+WD_RE="$WD_RE|useStaticBuffers[[:space:]]*\\([[:space:]]*[^)[:space:]])"
+WD_INIT="${FS_W}esp_wifi_init[[:space:]]*\\("
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  re=$WD_RE
+  case "$WD_ALLOW" in *" $f "*) ;; *) re="$WD_RE|$WD_INIT" ;; esac
+  while IFS= read -r ln; do
+    [ -n "$ln" ] && fail wifi-no-deinit "$f:$ln"
+  done < <(FS_RE=$re FS_INC='^[[:cntrl:]]$' awk "$FS_LEX" "$f")
 done < <(git ls-files -- 'firmware/AirRadar/*.ino' 'firmware/AirRadar/*.c' 'firmware/AirRadar/*.cc' \
            'firmware/AirRadar/*.cpp' 'firmware/AirRadar/*.cxx' 'firmware/AirRadar/*.h' \
            'firmware/AirRadar/*.hh' 'firmware/AirRadar/*.hpp' 'firmware/AirRadar/*.hxx' \

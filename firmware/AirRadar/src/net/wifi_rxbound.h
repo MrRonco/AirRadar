@@ -15,7 +15,9 @@
 // Undone by anything that deinitialises Wi-Fi (WiFi.mode(WIFI_OFF),
 // WiFi.disconnect(true), WiFi.enableSTA(false)): the core's re-init uses 32
 // buffers and CSI on. /metrics reads the driver live, so that shows as
-// airradar_wifi_rx_bound 0.
+// airradar_wifi_rx_bound 0 with airradar_wifi_rx_state{state="dyn"} 1.
+// After a failed boot init nothing is read at all: the state is "unread"
+// and airradar_wifi_rx_init_error says why.
 #pragma once
 #include <stdint.h>
 #include "../logic/wifi_rxpool.h"

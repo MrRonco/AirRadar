@@ -64,6 +64,17 @@ const char* wifiRxVerdictName(WifiRxVerdict v) {
   }
 }
 
+int wifiRxStateValue(WifiRxVerdict now, WifiRxVerdict state) {
+  if ((int)now >= WRX_STATES) now = WRX_UNREAD;
+  return now == state ? 1 : 0;
+}
+
+bool wifiRxCtxUsable(int32_t initErr, uintptr_t ctx, size_t len, uintptr_t lo, uintptr_t hi) {
+  if (initErr != 0 || ctx == 0 || (ctx & 3u) != 0) return false;
+  if (lo >= hi || ctx < lo || ctx >= hi) return false;
+  return len <= hi - ctx;              // [ctx, ctx + len) inside, with no wrap
+}
+
 bool wifiRxRead(const uint8_t* menucfg, size_t menucfgLen, const uint8_t* txrx, size_t txrxLen,
                 const uint8_t* ebDesc, size_t ebDescLen, const uint8_t* lmacCnt,
                 size_t lmacCntLen, WifiRxReadback* out) {
@@ -125,7 +136,16 @@ void wifiRxStatsInit(WifiRxStats* s, uint16_t full16, uint16_t noMem16) {
 void wifiRxStatsNote(WifiRxStats* s, uint16_t inUse, uint16_t limit, uint16_t full16,
                      uint16_t noMem16) {
   if (!s) return;
-  if (limit != s->limit) st(&s->limit, limit);
+  if (limit != s->limit) {
+    // A new limit after a known one is a (re-)init, and esf_buf_setup()
+    // zeroes the counters with it: re-zero against them rather than read
+    // the drop to 0 as 65,535 refusals (code review I3).
+    if (s->limit) {
+      s->lastFull = full16;
+      s->lastNoMem = noMem16;
+    }
+    st(&s->limit, limit);
+  }
   if (inUse > s->peak) st(&s->peak, inUse);
   if (s->limit && inUse >= s->limit) st(&s->atLimitTicks, s->atLimitTicks + 1);
   // Unsigned 16-bit differences: a wrap since the last tick still counts.

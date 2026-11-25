@@ -52,10 +52,24 @@ enum WifiRxVerdict : uint8_t {
   WRX_CSI,               // CSI is not as wanted in the driver's copy
   WRX_LEN,               // the frame length does not follow CSI
   WRX_LAYOUT,            // the reading does not fit the decoded layout
-  WRX_UNREAD,            // no reading at all
+  WRX_UNREAD,            // no reading at all (or the boot init failed)
 };
+// How many states there are: /metrics prints one airradar_wifi_rx_state
+// series for each, always, so the set of series never changes (code review
+// L2), and a dashboard on {state="bound"} reads 0, never "absent".
+const int WRX_STATES = WRX_UNREAD + 1;
 // The /metrics label: "bound", "dyn", "csi", "len", "layout", "unread".
 const char* wifiRxVerdictName(WifiRxVerdict v);
+// 1 when `state` is the current verdict `now`, else 0. An out-of-range `now`
+// counts as WRX_UNREAD, as its name does.
+int wifiRxStateValue(WifiRxVerdict now, WifiRxVerdict state);
+
+// Whether the TxRx context pTxRx points at may be read (security L-1, code
+// review L1). pTxRx is a ROM word that a SUCCESSFUL esp_wifi_init() sets, so
+// after a failed init (initErr != 0) nothing is read from it, whatever it
+// holds. Otherwise it must be non-null, 4-aligned, and all `len` bytes in
+// [lo, hi) (net/wifi_rxbound passes SOC_DRAM_LOW and SOC_DRAM_HIGH).
+bool wifiRxCtxUsable(int32_t initErr, uintptr_t ctx, size_t len, uintptr_t lo, uintptr_t hi);
 
 // False (and *out untouched) when any source is null or too short to hold
 // its fields: no partial reading.

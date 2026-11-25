@@ -9,6 +9,7 @@
 #   heaptrap-iram.sh      the alloc-failed hook is cache-safe (rule 44)
 #   ota-rollback-hook.sh  the firmware confirms OTA rollback itself (S7a)
 #   net-task-flash.sh     network stacks are internal; no network task reaches flash (rule 45)
+#   wifi-driver-layout.sh the Wi-Fi driver symbols rule 46 reads are the decoded sizes
 # All of them run even after one fails, so one pass shows every problem.
 # (dns-clear-locked.sh, rule 42, is a step of its own in release-build.sh.)
 # Usage: tests/release/release-elf-gates.sh <AirRadar.ino.elf> <toolchain bin>
@@ -26,6 +27,7 @@ run no-diag-endpoints  "$here/no-diag-endpoints.sh" "$elf"
 run heaptrap-iram      "$here/heaptrap-iram.sh" "$elf" "$xbin"
 run ota-rollback-hook  "$here/ota-rollback-hook.sh" "$elf" "$xbin/xtensa-esp32s3-elf-nm"
 run net-task-flash     "$here/net-task-flash.sh" "$elf" "$xbin"
+run wifi-driver-layout "$here/wifi-driver-layout.sh" "$elf" "$xbin"
 if [ ${#failed[@]} -gt 0 ]; then
   echo "FAIL release ELF gate(s) failed: ${failed[*]}"
   exit 1

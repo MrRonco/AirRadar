@@ -7,12 +7,21 @@
 #include <WiFi.h>
 #include <esp_arduino_version.h>
 #include <esp_wifi.h>
+#include <sdkconfig.h>
+#include <soc/soc.h>
 #include "../config.h"
 
 // Every offset in config.h AR_WIFI_* was decoded from this core's prebuilt
 // Wi-Fi libraries. On any other core, decode them again first.
 static_assert(ESP_ARDUINO_VERSION == ESP_ARDUINO_VERSION_VAL(3, 3, 10),
               "rule 46: re-decode the AR_WIFI_* driver offsets for this core");
+// The pool must hold a full mDNS action queue and still leave unicast its
+// room (security review M-1): the queue length is the core's sdkconfig, so a
+// core that grows it fails here rather than letting mDNS pin the pool.
+static_assert(AR_WIFI_DYN_RX_BUF >= CONFIG_MDNS_ACTION_QUEUE_LEN + AR_WIFI_RX_HEADROOM,
+              "rule 46: the RX pool no longer clears the mDNS queue plus the headroom");
+static_assert(AR_WIFI_DYN_RX_BUF >= 2 * CONFIG_ESP_WIFI_RX_BA_WIN,
+              "rule 46: IDF needs at least two block-ack windows of dynamic RX buffers");
 
 // The driver's own state. Global symbols of the prebuilt libraries with no
 // header: declared here as bytes, only ever read. pTxRx is a pointer in ROM
@@ -30,11 +39,17 @@ static int32_t s_initErr = 0;
 static const size_t kDesc = (size_t)AR_WIFI_EB_RXDYN_TYPE * AR_WIFI_EB_DESC_STRIDE;
 static const size_t kCnt = (size_t)AR_WIFI_EB_RXDYN_TYPE * AR_WIFI_LMAC_CNT_STRIDE;
 
+// Nothing at all is read after a failed boot init (code review L1, security
+// L-1): pTxRx is then whatever the ROM or the last boot left, and the core
+// has initialised the driver its own way. Otherwise pTxRx must point at
+// 4-aligned internal DRAM holding the whole context.
 static bool readNow(WifiRxReadback* rb) {
-  const uint8_t* txrx = (const uint8_t*)pTxRx;
-  return wifiRxRead(g_wifi_menuconfig, AR_WIFI_MENUCONFIG_BYTES, txrx,
-                    txrx ? AR_WIFI_TXRX_BYTES : 0, g_eb_list_desc, AR_WIFI_EB_DESC_BYTES,
-                    g_lmac_cnt, AR_WIFI_LMAC_CNT_BYTES, rb);
+  const uintptr_t ctx = (uintptr_t)pTxRx;
+  if (!wifiRxCtxUsable(s_initErr, ctx, AR_WIFI_TXRX_BYTES, SOC_DRAM_LOW, SOC_DRAM_HIGH))
+    return false;
+  return wifiRxRead(g_wifi_menuconfig, AR_WIFI_MENUCONFIG_BYTES, (const uint8_t*)ctx,
+                    AR_WIFI_TXRX_BYTES, g_eb_list_desc, AR_WIFI_EB_DESC_BYTES, g_lmac_cnt,
+                    AR_WIFI_LMAC_CNT_BYTES, rb);
 }
 
 static WifiRxVerdict judge(const WifiRxReadback& rb) {

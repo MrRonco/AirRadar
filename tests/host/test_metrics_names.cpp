@@ -85,7 +85,8 @@ TEST(metrics_net_task_series_match_the_readme) {
 
 // Rule 46: the Wi-Fi RX pool series. As above, read from the source: each
 // printed with its TYPE line and its sample format, listed in the README,
-// and nothing else under the prefix. The bound's state label is checked
+// and nothing else under the prefix. The bound is one unlabelled series and
+// its reason a fixed set of six (code review L2), each state's label checked
 // against the README's spelling of every verdict.
 #include "logic/wifi_rxpool.h"
 TEST(metrics_wifi_rx_series_match_the_readme) {
@@ -93,7 +94,8 @@ TEST(metrics_wifi_rx_series_match_the_readme) {
   const std::string readme = slurp("../../README.md");
   struct Series { const char* name; const char* type; const char* fmt; };
   const Series want[] = {
-    {"airradar_wifi_rx_bound", "gauge", "{state=\\\"%s\\\"} %d\\n"},
+    {"airradar_wifi_rx_bound", "gauge", " %d\\n"},
+    {"airradar_wifi_rx_state", "gauge", "{state=\\\"%s\\\"} %d\\n"},
     {"airradar_wifi_rx_init_error", "gauge", " %ld\\n"},
     {"airradar_wifi_rx_buffers_limit", "gauge", " %lu\\n"},
     {"airradar_wifi_rx_buffers_peak", "gauge", " %lu\\n"},

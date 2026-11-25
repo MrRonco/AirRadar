@@ -643,10 +643,17 @@
 // The Wi-Fi RX pool bound (rule 46, net/wifi_rxbound, logic/wifi_rxpool).
 // Every received frame over 500 B holds one dynamic RX buffer until lwIP
 // frees it; with the core's 32 buffers and CSI on (2,212 B each) the pool
-// could take about 78 K of internal RAM in a burst, and did: the TLS-session
-// cliff. setup() initialises the driver before the core does, with the
-// core's own overrides (WiFiGeneric.cpp:280-287) except these two:
-#define AR_WIFI_DYN_RX_BUF             16   // the core: 32; 2 x rx_ba_win (8)
+// could take about 78 K of internal RAM in a burst, the likely shape of the
+// TLS-session cliff. setup() initialises the driver before the core does,
+// with the core's own overrides (WiFiGeneric.cpp:280-287) except these two.
+// 24, not 16 (security review M-1, investigate-rx-blocks §8.5): the mDNS
+// action queue (CONFIG_MDNS_ACTION_QUEUE_LEN, 16) holds one buffer per slot,
+// so a full queue, benign or a LAN host's flood, pinned all 16. The pool must
+// hold the queue plus AR_WIFI_RX_HEADROOM (net/wifi_rxbound.cpp
+// static_asserts it against the real sdkconfig): 24 x 1,728 B is about 41 K
+// of heap at the very worst, against 78 K.
+#define AR_WIFI_DYN_RX_BUF             24   // the core: 32; at least 2 x rx_ba_win (8)
+#define AR_WIFI_RX_HEADROOM             7   // mDNS in hand 2 + a feeder window 4 + the route 1
 #define AR_WIFI_CSI_ENABLE              0   // the core: on (sdkconfig); frames 2,212 -> 1,600 B
 // The core's overrides, copied, never changed (WiFiGeneric.cpp:281-286).
 #define AR_WIFI_ARD_STATIC_TX_BUF       0

@@ -1491,15 +1491,23 @@ static void handleMetrics() {
   snprintf(l, sizeof(l), "airradar_wifi_rejoin_attempts_total %lu\n",
            (unsigned long)wifiRejoinAttempts()); s += l;
   // Rule 46: the Wi-Fi RX pool bound, read from the driver now (so a later
-  // re-init by the core with 32 buffers turns it 0), the boot init's result,
+  // re-init by the core with 32 buffers turns it 0) and why, the boot init's result,
   // and the pool's statistics from the heap trap's 1 ms sampler: the most
   // buffers in use since boot, the milliseconds spent with all of them in
   // use, and the frames the driver refused for want of one (dropped).
   {
     const WifiRxStatus rx = wifiRxBoundStatus();
     s += F("# TYPE airradar_wifi_rx_bound gauge\n");
-    snprintf(l, sizeof(l), "airradar_wifi_rx_bound{state=\"%s\"} %d\n",
-             wifiRxVerdictName(rx.verdict), rx.verdict == WRX_HOLDS ? 1 : 0); s += l;
+    snprintf(l, sizeof(l), "airradar_wifi_rx_bound %d\n",
+             wifiRxStateValue(rx.verdict, WRX_HOLDS)); s += l;
+    // Every state, always, 1 on the current one: a fixed set of series
+    // (code review L2), so {state="bound"} reads 0 rather than vanishing.
+    s += F("# TYPE airradar_wifi_rx_state gauge\n");
+    for (int i = 0; i < WRX_STATES; i++) {
+      snprintf(l, sizeof(l), "airradar_wifi_rx_state{state=\"%s\"} %d\n",
+               wifiRxVerdictName((WifiRxVerdict)i),
+               wifiRxStateValue(rx.verdict, (WifiRxVerdict)i)); s += l;
+    }
     s += F("# TYPE airradar_wifi_rx_init_error gauge\n");
     snprintf(l, sizeof(l), "airradar_wifi_rx_init_error %ld\n", (long)rx.initErr); s += l;
     s += F("# TYPE airradar_wifi_rx_buffers_limit gauge\n");

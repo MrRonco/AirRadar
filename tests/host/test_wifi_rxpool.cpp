@@ -21,12 +21,12 @@ void put16(uint8_t* p, size_t off, uint16_t v) { memcpy(p + off, &v, 2); }
 const size_t kDesc = AR_WIFI_EB_RXDYN_TYPE * AR_WIFI_EB_DESC_STRIDE;
 const size_t kCnt = AR_WIFI_EB_RXDYN_TYPE * AR_WIFI_LMAC_CNT_STRIDE;
 
-// The driver as the bound leaves it: 16 dynamic, CSI off.
+// The driver as the bound leaves it: 24 dynamic, CSI off.
 Img bound() {
   Img m;
   memset(&m, 0, sizeof m);
   put32(m.mc, AR_WIFI_MC_STATIC_RX, 4);
-  put32(m.mc, AR_WIFI_MC_DYN_RX, 16);
+  put32(m.mc, AR_WIFI_MC_DYN_RX, 24);
   put32(m.mc, AR_WIFI_MC_DYN_TX, 32);
   put32(m.mc, AR_WIFI_MC_CSI, 0);
   put32(m.mc, AR_WIFI_MC_AMPDU_RX, 1);
@@ -34,7 +34,7 @@ Img bound() {
   put32(m.txrx, AR_WIFI_TXRX_RXLEN, AR_WIFI_RXLEN_NO_CSI);
   m.eb[kDesc + AR_WIFI_EB_TYPE] = AR_WIFI_EB_RXDYN_TYPE;
   put16(m.eb, kDesc + AR_WIFI_EB_INUSE, 2);
-  put16(m.eb, kDesc + AR_WIFI_EB_LIMIT, 16);
+  put16(m.eb, kDesc + AR_WIFI_EB_LIMIT, 24);
   return m;
 }
 // The driver as the core alone leaves it: 32 dynamic, CSI on, 2,212 B frames.
@@ -68,7 +68,7 @@ TEST(wifi_rxpool_plan_keeps_every_arduino_override_and_changes_two) {
   CHECK_EQ(p.txType, 1);
   CHECK_EQ(p.cacheTx, 4);
   CHECK_EQ(p.staticRx, 4);
-  CHECK_EQ(p.dynamicRx, 16);
+  CHECK_EQ(p.dynamicRx, 24);
   CHECK_EQ(p.csi, 0);
 }
 
@@ -77,7 +77,7 @@ TEST(wifi_rxpool_plan_with_static_buffers_leaves_the_core_fields_alone) {
   // bound applies either way.
   const WifiRxPlan p = wifiRxPlan(true);
   CHECK(!p.setBuffers);
-  CHECK_EQ(p.dynamicRx, 16);
+  CHECK_EQ(p.dynamicRx, 24);
   CHECK_EQ(p.csi, 0);
 }
 
@@ -89,7 +89,7 @@ TEST(wifi_rxpool_reads_every_field_from_its_driver_offset) {
   WifiRxReadback rb;
   CHECK(read(m, &rb));
   CHECK_EQ(rb.staticRx, 4u);
-  CHECK_EQ(rb.dynRxCfg, 16u);
+  CHECK_EQ(rb.dynRxCfg, 24u);
   CHECK_EQ(rb.dynTx, 32u);
   CHECK_EQ(rb.csi, 0u);
   CHECK_EQ(rb.ampduRx, 1u);
@@ -97,7 +97,7 @@ TEST(wifi_rxpool_reads_every_field_from_its_driver_offset) {
   CHECK_EQ(rb.rxBufLen, (uint32_t)AR_WIFI_RXLEN_NO_CSI);
   CHECK_EQ((int)rb.descType, AR_WIFI_EB_RXDYN_TYPE);
   CHECK_EQ((int)rb.inUse, 2);
-  CHECK_EQ((int)rb.limit, 16);
+  CHECK_EQ((int)rb.limit, 24);
   CHECK_EQ((int)rb.noMem, 3);
   CHECK_EQ((int)rb.full, 7);
 }
@@ -140,7 +140,7 @@ TEST(wifi_rxpool_the_bound_holds_only_when_the_driver_says_so) {
 }
 
 TEST(wifi_rxpool_each_way_the_setting_can_fail_to_take_is_named) {
-  // The config copy took 16 but the pool's own limit did not: exactly what
+  // The config copy took 24 but the pool's own limit did not: exactly what
   // a library that ignored the field would look like.
   Img m = bound();
   put16(m.eb, kDesc + AR_WIFI_EB_LIMIT, 32);
@@ -187,7 +187,7 @@ TEST(wifi_rxpool_boot_line_carries_the_readback_and_the_verdict) {
   size_t n = wifiRxFormatBoot(line, sizeof line, &rb, 0, WRX_HOLDS);
   CHECK_EQ(n, strlen(line));
   CHECK_EQ(std::string(line),
-           std::string("[wifi] rx pool 16 csi 0 len 1600 (static 4, tx 32, ampdu rx 1 win 8): "
+           std::string("[wifi] rx pool 24 csi 0 len 1600 (static 4, tx 32, ampdu rx 1 win 8): "
                        "bound\n"));
   n = wifiRxFormatBoot(line, sizeof line, &rb, 0x101, WRX_DYN);
   CHECK_EQ(n, strlen(line));
@@ -273,4 +273,74 @@ TEST(wifi_rxpool_stats_are_only_ever_written_by_their_one_writer) {
   const WifiRxStats zero = wifiRxStatsRead(nullptr);
   CHECK_EQ((int)zero.peak, 0);
   CHECK_EQ(zero.fullTotal, 0u);
+}
+
+// ------------------------------------------------ the size (security M-1)
+TEST(wifi_rxpool_the_pool_sits_above_the_mdns_queue_with_room_for_unicast) {
+  // investigate-rx-blocks §8.5: the mDNS component's action queue
+  // (CONFIG_MDNS_ACTION_QUEUE_LEN, 16 in the 3.3.10 sdkconfig; the device
+  // build static_asserts the same sum against the real value) holds a frame
+  // per slot, and a full queue drops the rest at once. With 16 buffers a
+  // full queue, benign or a LAN host's flood, pinned the whole pool. The
+  // headroom is what must still fit beside it: 1-2 frames in mDNS's hand, a
+  // feeder window (TCP_WND / TCP_MSS = 4) and the route socket (1).
+  CHECK_EQ(AR_WIFI_RX_HEADROOM, 2 + 4 + 1);
+  CHECK(AR_WIFI_DYN_RX_BUF >= 16 + AR_WIFI_RX_HEADROOM);
+  CHECK_EQ(AR_WIFI_DYN_RX_BUF, 24);
+  // IDF's own floor: twice the block-ack window (8).
+  CHECK(AR_WIFI_DYN_RX_BUF >= 2 * 8);
+}
+
+// ------------------------------------- the TxRx context pointer (security L-1)
+TEST(wifi_rxpool_the_txrx_context_is_read_only_after_a_good_init_and_inside_dram) {
+  // pTxRx is a ROM word that wdev_data_init() sets during a SUCCESSFUL
+  // esp_wifi_init(): after a failed one it is whatever the ROM or the last
+  // boot left (code review L1, security L-1), so nothing is read from it.
+  const uintptr_t lo = 0x3FC88000u, hi = 0x3FD00000u;   // SOC_DRAM_LOW/HIGH (S3)
+  const uintptr_t ctx = 0x3FC9947Cu;                     // TxRxCxt in the RC10+bound ELF
+  CHECK(wifiRxCtxUsable(0, ctx, AR_WIFI_TXRX_BYTES, lo, hi));
+  CHECK(!wifiRxCtxUsable(0x101, ctx, AR_WIFI_TXRX_BYTES, lo, hi));   // init failed
+  CHECK(!wifiRxCtxUsable(-1, ctx, AR_WIFI_TXRX_BYTES, lo, hi));
+  CHECK(!wifiRxCtxUsable(0, 0, AR_WIFI_TXRX_BYTES, lo, hi));         // null
+  CHECK(!wifiRxCtxUsable(0, ctx + 2, AR_WIFI_TXRX_BYTES, lo, hi));   // not 4-aligned
+  CHECK(!wifiRxCtxUsable(0, 0x3C000000u, AR_WIFI_TXRX_BYTES, lo, hi));  // flash, not DRAM
+  CHECK(!wifiRxCtxUsable(0, lo - 4, AR_WIFI_TXRX_BYTES, lo, hi));    // starts below
+  CHECK(wifiRxCtxUsable(0, lo, AR_WIFI_TXRX_BYTES, lo, hi));         // the first word
+  CHECK(wifiRxCtxUsable(0, hi - AR_WIFI_TXRX_BYTES, AR_WIFI_TXRX_BYTES, lo, hi));  // ends at the top
+  CHECK(!wifiRxCtxUsable(0, hi - AR_WIFI_TXRX_BYTES + 4, AR_WIFI_TXRX_BYTES, lo, hi));  // runs past
+  CHECK(!wifiRxCtxUsable(0, (uintptr_t)-4, AR_WIFI_TXRX_BYTES, 0, (uintptr_t)-1));  // no wrap
+  CHECK(!wifiRxCtxUsable(0, ctx, AR_WIFI_TXRX_BYTES, hi, lo));       // an empty range
+}
+
+// ---------------------------------------- the /metrics states (code review L2)
+TEST(wifi_rxpool_every_state_is_listed_so_the_series_set_never_changes) {
+  // /metrics prints airradar_wifi_rx_state{state} for EVERY state, 1 on the
+  // current one, so a dashboard on {state="bound"} reads 0, not absent.
+  CHECK_EQ((int)WRX_STATES, 6);
+  int ones = 0;
+  for (int i = 0; i < WRX_STATES; i++) {
+    CHECK(wifiRxVerdictName((WifiRxVerdict)i) != nullptr);
+    ones += wifiRxStateValue(WRX_CSI, (WifiRxVerdict)i);
+  }
+  CHECK_EQ(ones, 1);
+  CHECK_EQ(wifiRxStateValue(WRX_CSI, WRX_CSI), 1);
+  CHECK_EQ(wifiRxStateValue(WRX_CSI, WRX_HOLDS), 0);
+  CHECK_EQ(wifiRxStateValue((WifiRxVerdict)99, WRX_UNREAD), 1);   // out of range is unread
+}
+
+// ------------------------------------- a re-init zeroes the driver's counters
+TEST(wifi_rxpool_stats_do_not_count_a_reinit_s_counter_reset_as_refusals) {
+  // Code review I3: esf_buf_setup() memsets g_lmac_cnt on any (re-)init, so
+  // the 16-bit difference across it reads as up to 65,535 refusals. A new
+  // limit (from a known one) is that re-init: re-zero against it instead.
+  WifiRxStats s;
+  wifiRxStatsInit(&s, 100, 7);
+  wifiRxStatsNote(&s, 3, 24, 130, 7);
+  CHECK_EQ(s.fullTotal, 30u);
+  wifiRxStatsNote(&s, 0, 32, 0, 0);               // the core re-initialised: 32, zeroed
+  CHECK_EQ(s.fullTotal, 30u);
+  CHECK_EQ(s.noMemTotal, 0u);
+  wifiRxStatsNote(&s, 0, 32, 5, 1);               // and counts on from its own zero
+  CHECK_EQ(s.fullTotal, 35u);
+  CHECK_EQ(s.noMemTotal, 1u);
 }
