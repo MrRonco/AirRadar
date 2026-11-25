@@ -192,6 +192,20 @@ down; none blocks the release.
   - **First, a capture that can tell them apart:** a trap that bins block
     sizes at the bottom of the cliff itself (not just a block count), since
     1,6xx B Wi-Fi frames plus small pbufs and RX buffers give the same total.
+  - **Candidate, pending its bench run: bound the RX pool.** The
+    block-size capture has since identified the 2,432 B blocks as the Wi-Fi
+    driver's dynamic RX buffers with CSI on, and walked one burst holding 31
+    of the 32 (75,392 B). That the cliff was such a burst is likely, not
+    proved. The candidate is rule 46 on
+    `fix/wifi-rx-bound`: 16 dynamic RX buffers and CSI off, set by
+    initialising the driver before the core does. With those, a frame takes
+    1,728 B of heap and the pool at most about 28 K, where 32 buffers of
+    2,432 B could take about 78 K. It is proved to take effect in the prebuilt
+    3.3.10 libraries (the pool's limit and the frame length are read back
+    from the driver at boot). It is **not yet shown to remove the cliff, or
+    to leave the feeds' timing alone**. The bench run of the diagnostic
+    image decides both, and the branch is dropped if it falsifies the bound.
+    HIL 34 holds the release image's predictions, written before any run.
   - **The floor is re-derived, not carried over.** Set the 30,000 B line
     again, or a different one, from the measured plateau (68-83 K
     below an idle ~146-147 K) plus the measured cliff with the chosen lever

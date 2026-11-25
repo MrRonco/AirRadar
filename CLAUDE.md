@@ -949,6 +949,57 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      forbids `freopen`, `esp_log_set_vprintf`, `dup2` and `fdopen` in any
      firmware source, so no log line from a task can be sent to a file.
      HIL 33.
+46. **(v7.3) The Wi-Fi RX pool is bounded at boot: 16 buffers of 1,600 B.
+   Nothing may re-initialise Wi-Fi.** Every received frame over 500 B holds
+   one dynamic RX buffer until lwIP frees its pbuf. The core initialises the
+   driver with 32 of them and CSI on, which makes each 2,212 B (2,432 B in the
+   heap with header and poisoning). So one burst of frames queued for `tiT`
+   (mDNS chatter, or a server's window behind it) could take about 78 K of
+   internal RAM in under 10 ms. That was the TLS-session cliff that survived
+   the cap of rule 45: 1 in about 360 cloud sessions, with free down to
+   1,340 B. A bench diagnostic's `heap_caps_walk` identified the 2,432 B
+   blocks as these buffers and walked one burst holding 31 of the 32
+   (75,392 B, plus two or three small companions per frame); that the
+   cliff itself was such a burst is the likely reading, not a proved one.
+   - **How.** The core's `wifiLowLevelInit()` has no hook between
+     `WIFI_INIT_CONFIG_DEFAULT()` and `esp_wifi_init()`, and `esp_wifi_init()`
+     returns `ESP_OK` at once once the driver is up. So `wifiRxBoundInit()`
+     (`net/wifi_rxbound`) initialises it first, before `uiFirstRunBegin()`.
+     It copies the core's own five overrides (`AR_WIFI_ARD_*`) and changes
+     two fields: `dynamic_rx_buf_num` (`AR_WIFI_DYN_RX_BUF`) and
+     `csi_enable` (`AR_WIFI_CSI_ENABLE`). The core's later call changes
+     nothing, and its events, netifs and storage run as before.
+   - **A config field is not evidence.** The proof that the prebuilt 3.3.10
+     libraries consume both fields is in their disassembly (the objects in
+     `esp32s3-libs/3.3.10/lib`; `config.h` names each structure and the
+     object it lives in):
+     - `esf_buf_setup()` stores the count as the type-7 pool's limit, and
+       `esf_buf_alloc_dynamic()` drops a frame at that limit;
+     - `wDev_Rxbuf_Init()` sets 2,212 B only when CSI is on.
+     The firmware reads those structures back at boot and on every
+     `/metrics` scrape (`logic/wifi_rxpool`). The offsets are decoded, not
+     declared, so `net/wifi_rxbound.cpp` refuses to build on any core but
+     3.3.10. **On a core upgrade, decode them again**, and re-copy the
+     core's overrides from its `WiFiGeneric.cpp`, before changing the pin.
+   - **What undoes it.** Anything that deinitialises the driver: a later
+     re-init uses the core's 32 buffers and CSI on, silently. That covers
+     `WiFi.mode(WIFI_OFF)` or `WIFI_MODE_NULL`, `WiFi.disconnect(true)`,
+     `WiFi.enableSTA(false)` with no AP, and `esp_wifi_deinit()`. It also
+     covers `WiFi.useStaticBuffers()` (which changes the TX buffering) and
+     anything else calling `esp_wifi_init()` first.
+     `airradar_wifi_rx_bound` reads `0` with `state="dyn"` if it happens.
+   - **The cost.** At the limit the driver drops the frame:
+     - a group frame (mDNS) is simply lost;
+     - a unicast TCP segment waits for lwIP's retransmit timeout, hundreds
+       of ms to over 1 s.
+     So the signature of a pool too small for the network is slow fetches
+     with `airradar_wifi_rx_full_total` rising steadily, not failures. 16 is
+     2 x `rx_ba_win` (8), IDF's minimum. CSI off is IDF's own default, and
+     it costs nothing here: the app uses no CSI.
+   - **The pool's statistics** come from the heap trap's 1 ms sampler, their
+     only writer: peak in use, milliseconds at the limit, and the driver's
+     full and no-memory refusals, extended past their 16 bits. loop() only
+     reads them. HIL 34.
 
 ## Threading contract
 
@@ -989,6 +1040,9 @@ core 0  tasks   ──▶ feeder · routes · weather · ISS · map tiles · log
   own snapshot, episode-end and TLS-session slots (ready flag last,
   release/acquire), and never touches LVGL, `g_tracks`, `g_set` or NVS;
   loop() prints what it took, through the non-blocking gate.
+  It also samples the Wi-Fi RX pool (rule 46): four aligned loads of driver
+  memory the Wi-Fi task writes on core 0, into statistics it alone writes
+  and loop() reads field by field.
 
 ## Architecture that matters when modifying
 
