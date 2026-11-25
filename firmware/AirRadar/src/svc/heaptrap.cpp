@@ -38,6 +38,7 @@ extern "C" {
 }
 #include "heaptrap.h"
 #include "heaptrap_priv.h"
+#include "../net/wifi_rxbound.h"   // rule 46: the RX pool's statistics, sampled here
 #include "../config.h"
 #include "../core/state.h"
 #include "../core/stall.h"
@@ -278,6 +279,10 @@ static void samplerTask(void*) {
 #endif
     if (ev != HDE_NONE) onEvent(ev, freeNow, now);
     if (htLoadAcq(&g_ht.minCapWanted)) onMinCapture(freeNow, now);
+    // Rule 46: the Wi-Fi RX pool's peak, its ticks at the limit and its
+    // refusals, at the same 1 ms (its bursts last 4-6 ms; loop() would miss
+    // them). Four aligned loads of driver memory, after the trap's own work.
+    wifiRxBoundSample();
     vTaskDelay(period);
   }
 }

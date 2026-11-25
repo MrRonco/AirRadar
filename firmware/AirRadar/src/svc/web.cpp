@@ -37,6 +37,7 @@
 #include "../net/fscache.h"
 #include "../net/dns_lock.h"
 #include "../net/wifi_link.h"
+#include "../net/wifi_rxbound.h"
 #include "../net/net_tasks.h"
 #include "../ui/theme.h"
 #include "../ui/ui.h"
@@ -1489,6 +1490,34 @@ static void handleMetrics() {
   s += F("# TYPE airradar_wifi_rejoin_attempts_total counter\n");
   snprintf(l, sizeof(l), "airradar_wifi_rejoin_attempts_total %lu\n",
            (unsigned long)wifiRejoinAttempts()); s += l;
+  // Rule 46: the Wi-Fi RX pool bound, read from the driver now (so a later
+  // re-init by the core with 32 buffers turns it 0), the boot init's result,
+  // and the pool's statistics from the heap trap's 1 ms sampler: the most
+  // buffers in use since boot, the milliseconds spent with all of them in
+  // use, and the frames the driver refused for want of one (dropped).
+  {
+    const WifiRxStatus rx = wifiRxBoundStatus();
+    s += F("# TYPE airradar_wifi_rx_bound gauge\n");
+    snprintf(l, sizeof(l), "airradar_wifi_rx_bound{state=\"%s\"} %d\n",
+             wifiRxVerdictName(rx.verdict), rx.verdict == WRX_HOLDS ? 1 : 0); s += l;
+    s += F("# TYPE airradar_wifi_rx_init_error gauge\n");
+    snprintf(l, sizeof(l), "airradar_wifi_rx_init_error %ld\n", (long)rx.initErr); s += l;
+    s += F("# TYPE airradar_wifi_rx_buffers_limit gauge\n");
+    snprintf(l, sizeof(l), "airradar_wifi_rx_buffers_limit %lu\n",
+             (unsigned long)rx.limit); s += l;
+    s += F("# TYPE airradar_wifi_rx_buffers_peak gauge\n");
+    snprintf(l, sizeof(l), "airradar_wifi_rx_buffers_peak %lu\n",
+             (unsigned long)rx.stats.peak); s += l;
+    s += F("# TYPE airradar_wifi_rx_at_limit_ms_total counter\n");
+    snprintf(l, sizeof(l), "airradar_wifi_rx_at_limit_ms_total %lu\n",
+             (unsigned long)rx.stats.atLimitTicks * AR_HEAPTRAP_PERIOD_MS); s += l;
+    s += F("# TYPE airradar_wifi_rx_full_total counter\n");
+    snprintf(l, sizeof(l), "airradar_wifi_rx_full_total %lu\n",
+             (unsigned long)rx.stats.fullTotal); s += l;
+    s += F("# TYPE airradar_wifi_rx_nomem_total counter\n");
+    snprintf(l, sizeof(l), "airradar_wifi_rx_nomem_total %lu\n",
+             (unsigned long)rx.stats.noMemTotal); s += l;
+  }
   // Rule 42 / HIL item 28: clears of the DNS cache by the core's hostByName(),
   // all under the TCPIP core lock, and those that met a lookup in flight.
   s += F("# TYPE airradar_dns_cache_clears_total counter\n");
