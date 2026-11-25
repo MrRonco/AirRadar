@@ -192,30 +192,40 @@ down; none blocks the release.
   - **First, a capture that can tell them apart:** a trap that bins block
     sizes at the bottom of the cliff itself (not just a block count), since
     1,6xx B Wi-Fi frames plus small pbufs and RX buffers give the same total.
-  - **Candidate, pending its bench runs: bound the RX pool.** The
+  - **Candidate, benched, going to RC11: bound the RX pool.** The
     block-size capture has since identified the 2,432 B blocks as the Wi-Fi
     driver's dynamic RX buffers with CSI on, and walked one burst holding 31
-    of the 32 (75,392 B). That the cliff was such a burst is likely, not
-    proved. The candidate is rule 46 on `fix/wifi-rx-bound`: 24 dynamic RX
-    buffers and CSI off, set by initialising the driver before the core
-    does.
-    - **The size.** With those settings a frame takes 1,728 B of heap, and
-      the pool at most about 41 K (about 44 K with companions). 32 buffers
-      of 2,432 B could take about 78 K.
-    - **Why not 16.** The first candidate had 16, and its bench run is
-      under way. The security review (M-1) showed that the mDNS action
-      queue alone holds 16, so a full queue, benign or a LAN host's flood,
-      could pin every buffer. 24 clears the queue plus a feeder window and
-      the route socket (`investigate-rx-blocks` §8.5).
-    - **What is proved.** The bound takes effect in the prebuilt 3.3.10
-      libraries: the pool's limit and the frame length are read back from
-      the driver at boot.
-    - **What is not yet shown:** that it removes the cliff, that it leaves
-      the feeds' timing alone, or that the service survives a flood.
-    - **What decides it.** The 16- and 24-buffer bench runs, and the
-      owner-approved LAN flood test, which has not been approved yet. The
-      branch is dropped if the bench falsifies the bound. HIL 34 holds the
-      release image's predictions, written before any run.
+    of the 32 (75,392 B). The candidate is rule 46 on `fix/wifi-rx-bound`:
+    24 dynamic RX buffers and CSI off, set by initialising the driver before
+    the core does.
+    - **The size.** A frame takes 1,728 B of heap, confirmed on the bench,
+      and the pool at most about 44 K with companions. 32 buffers of
+      2,432 B could take about 80 K.
+    - **Why not 16.** The security review (M-1) showed that the mDNS
+      action queue alone holds 16, so a full queue, benign or a LAN host's
+      flood, could pin every buffer. 24 leaves 6 beside it
+      (`investigate-rx-blocks` §8.5, §10.3).
+    - **Measured** (two overnight local-feed bench runs, §9 and §10):
+      - at 16 buffers, about 100 drops an hour and a sampler low of 42.5 K;
+      - at 24, about 11 an hour, a low of 46.2 K, a worst TLS-session
+        swing of 96.8 K and `nomem` 0;
+      - at both, the cap held, every drop was a benign group burst, and no
+        Wi-Fi health line failed.
+      28 and 32 buffers would spend 7.3 K of worst-case floor per 4
+      buffers to save drops that cost nothing; the pool-size table is in
+      rule 46.
+    - **The cliff link** is strengthened (medium-high), not demonstrated.
+      Benign bursts alone reach about 25-37 frames, which is 61-90 K at
+      2,432 B each, cliff-sized. But every bench run was overnight on the
+      local feed.
+    - **What decides it** (owner-approved, HIL 34), in order:
+      1. the LAN flood test, in three cases, each with a TLS session
+         active: mDNS, idle TCP connections, and both;
+      2. a daytime cloud-feed soak;
+      3. the 33(b) shake check;
+      4. the 24 h soak.
+      The lows above are not comparable with RC10's daytime ones until the
+      daytime soak runs.
   - **The floor is re-derived, not carried over.** Set the 30,000 B line
     again, or a different one, from the measured plateau (68-83 K
     below an idle ~146-147 K) plus the measured cliff with the chosen lever

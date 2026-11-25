@@ -1019,12 +1019,42 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
        of ms to over 1 s.
      So the signature of a pool too small for the network, or of a flood,
      is slow fetches with `airradar_wifi_rx_full_total` rising steadily,
-     not failures. HIL 34 has a provisional pass line on that counter.
-     **The flood test is still owed** before the bound is claimed safe
-     against a hostile LAN host: an owner-controlled host on the owner's own
-     network sends oversized mDNS multicast, and the run needs the owner's
-     approval, which it does not have yet. CSI off is IDF's own default, and
-     it costs nothing here: the app uses no CSI.
+     not failures. CSI off is IDF's own default, and it costs nothing here:
+     the app uses no CSI.
+   - **Measured on the bench** (two overnight runs on the local feed,
+     `investigate-rx-blocks` §9 and §10):
+     - **At 16 buffers:** about 100 dropped frames an hour and a sampler
+       low of 42.5 K.
+     - **At 24 buffers:** about 11 drops an hour, a sampler low of 46.2 K,
+       a worst TLS-session swing of 96.8 K and `nomem` 0.
+     - **At both sizes:** the pool never exceeded its cap, and there was no
+       trap dip, disconnect or TLS shed. Every drop was a benign group
+       burst, and benign bursts reach about 25-37 frames, more than the
+       32-buffer walks had shown.
+     - **Pool size** (§10.3): the floor is the 148.6 K baseline, less the
+       worst non-RX session (94.1 K), less a full pool. † marks a projected
+       drop rate.
+
+     | Pool | Worst-case pool | Floor | Group drops | Unicast room beside mDNS's 18 |
+     |---|---|---|---|---|
+     | CSI on, 32 (RC10) | ~80 K | below 0 | | 14 |
+     | CSI off, 16 | 29 K | 25 K | 100/h | 0 (M-1) |
+     | **CSI off, 24** | **44 K** | **10 K** | **11/h** | **6** |
+     | CSI off, 28 | 51 K | 3 K | ~4/h † | 10 |
+     | CSI off, 32 | 59 K | below 0 | ~1/h † | 14 |
+
+     The drops are free and the floor is not. If 6 spare buffers prove too
+     few, bound what reaches mDNS; **do not grow the pool**. HIL 34 (c)
+     carries the derived pass lines: `full_total` at most 100 in any hour,
+     `at_limit` at most 1 s an hour, and `nomem` 0. They come from
+     overnight local-feed data and are re-checked against the daytime
+     cloud soak.
+   - **The flood test is approved and required** before the bound is
+     claimed safe against a hostile LAN host (HIL 34 (h)). It runs three
+     cases, each while a TLS session is active: an mDNS multicast flood,
+     idle TCP connections to the web server that pin their window (the
+     security review's R2-1), and both together. It uses an
+     owner-controlled host, on the owner's own network only.
    - **The pool's statistics** come from the heap trap's 1 ms sampler, their
      only writer: peak in use, milliseconds at the limit, and the driver's
      full and no-memory refusals, extended past their 16 bits and re-zeroed
