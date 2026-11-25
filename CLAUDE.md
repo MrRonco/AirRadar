@@ -949,18 +949,21 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      forbids `freopen`, `esp_log_set_vprintf`, `dup2` and `fdopen` in any
      firmware source, so no log line from a task can be sent to a file.
      HIL 33.
-46. **(v7.3) The Wi-Fi RX pool is bounded at boot: 16 buffers of 1,600 B.
+46. **(v7.3) The Wi-Fi RX pool is bounded at boot: 24 buffers of 1,600 B.
    Nothing may re-initialise Wi-Fi.** Every received frame over 500 B holds
    one dynamic RX buffer until lwIP frees its pbuf. The core initialises the
    driver with 32 of them and CSI on, which makes each 2,212 B (2,432 B in the
    heap with header and poisoning). So one burst of frames queued for `tiT`
    (mDNS chatter, or a server's window behind it) could take about 78 K of
-   internal RAM in under 10 ms. That was the TLS-session cliff that survived
-   the cap of rule 45: 1 in about 360 cloud sessions, with free down to
-   1,340 B. A bench diagnostic's `heap_caps_walk` identified the 2,432 B
-   blocks as these buffers and walked one burst holding 31 of the 32
-   (75,392 B, plus two or three small companions per frame); that the
-   cliff itself was such a burst is the likely reading, not a proved one.
+   internal RAM in under 10 ms. That is the most likely cause of the
+   TLS-session cliff that survived the cap of rule 45 (1 in about 360 cloud
+   sessions, with free down to 1,340 B), but it is not proved. A bench
+   diagnostic's `heap_caps_walk` identified the 2,432 B blocks as these
+   buffers, and walked one burst holding 31 of the 32 (75,392 B, plus two or
+   three small companions per frame). Every recorded cliff fits under the
+   pool's size. No walk was taken at the bottom of a cliff itself, so
+   whether a given cliff was such a burst, and whether its frames were mDNS,
+   is open.
    - **How.** The core's `wifiLowLevelInit()` has no hook between
      `WIFI_INIT_CONFIG_DEFAULT()` and `esp_wifi_init()`, and `esp_wifi_init()`
      returns `ESP_OK` at once once the driver is up. So `wifiRxBoundInit()`
@@ -969,6 +972,20 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
      two fields: `dynamic_rx_buf_num` (`AR_WIFI_DYN_RX_BUF`) and
      `csi_enable` (`AR_WIFI_CSI_ENABLE`). The core's later call changes
      nothing, and its events, netifs and storage run as before.
+   - **Why 24, not 16 (security review M-1).** The mDNS component queues
+     every received packet with a zero timeout on an action queue of
+     `CONFIG_MDNS_ACTION_QUEUE_LEN` (16). Each queued packet holds its RX
+     buffer, and the queue drops the rest once full, so mDNS can pin at most
+     about 18. Benign traffic alone held 11-13 at idle and up to 18 under
+     load. With 16 buffers, a full queue (an announcement storm, or any LAN
+     host flooding 224.0.0.251) took the whole pool and dropped every unicast
+     frame. The pool must clear the queue plus `AR_WIFI_RX_HEADROOM`: 2 in
+     mDNS's hand, a feeder window of 4 (`TCP_WND` / `TCP_MSS`) and the route
+     socket's 1. `net/wifi_rxbound.cpp` static_asserts this against the real
+     sdkconfig. Raising mDNS's priority was rejected: a flood would then
+     starve every network task of CPU instead of buffers. At the full pool
+     this costs about 44 K of heap (with companions), against about 80 K
+     before.
    - **A config field is not evidence.** The proof that the prebuilt 3.3.10
      libraries consume both fields is in their disassembly (the objects in
      `esp32s3-libs/3.3.10/lib`; `config.h` names each structure and the
@@ -977,29 +994,41 @@ reviews. Rule 42 came out of the RC5 first-install HIL run.
        `esf_buf_alloc_dynamic()` drops a frame at that limit;
      - `wDev_Rxbuf_Init()` sets 2,212 B only when CSI is on.
      The firmware reads those structures back at boot and on every
-     `/metrics` scrape (`logic/wifi_rxpool`). The offsets are decoded, not
-     declared, so `net/wifi_rxbound.cpp` refuses to build on any core but
-     3.3.10. **On a core upgrade, decode them again**, and re-copy the
-     core's overrides from its `WiFiGeneric.cpp`, before changing the pin.
+     `/metrics` scrape (`logic/wifi_rxpool`), and never after a failed boot
+     init. `pTxRx` must also point at 4-aligned internal DRAM. The offsets
+     are decoded, not declared, so they are pinned twice. First,
+     `net/wifi_rxbound.cpp` refuses to build on any core but 3.3.10.
+     Second, the release-ELF gate `wifi-driver-layout.sh` fails unless the
+     four driver symbols have exactly the sizes in `config.h` and sit in
+     DRAM; that catches a swapped libs package with the same version
+     string. **On a core upgrade, decode them again**, and re-copy the
+     core's overrides from its `WiFiGeneric.cpp`, before changing either
+     pin.
    - **What undoes it.** Anything that deinitialises the driver: a later
      re-init uses the core's 32 buffers and CSI on, silently. That covers
      `WiFi.mode(WIFI_OFF)` or `WIFI_MODE_NULL`, `WiFi.disconnect(true)`,
      `WiFi.enableSTA(false)` with no AP, and `esp_wifi_deinit()`. It also
      covers `WiFi.useStaticBuffers()` (which changes the TX buffering) and
-     anything else calling `esp_wifi_init()` first.
-     `airradar_wifi_rx_bound` reads `0` with `state="dyn"` if it happens.
+     anything else calling `esp_wifi_init()` first. `tools/policy-check.sh`
+     `wifi-no-deinit` forbids each of these in firmware code. If one gets
+     through, `/metrics` reads `airradar_wifi_rx_bound 0` with
+     `airradar_wifi_rx_state{state="dyn"} 1`.
    - **The cost.** At the limit the driver drops the frame:
      - a group frame (mDNS) is simply lost;
      - a unicast TCP segment waits for lwIP's retransmit timeout, hundreds
        of ms to over 1 s.
-     So the signature of a pool too small for the network is slow fetches
-     with `airradar_wifi_rx_full_total` rising steadily, not failures. 16 is
-     2 x `rx_ba_win` (8), IDF's minimum. CSI off is IDF's own default, and
+     So the signature of a pool too small for the network, or of a flood,
+     is slow fetches with `airradar_wifi_rx_full_total` rising steadily,
+     not failures. HIL 34 has a provisional pass line on that counter.
+     **The flood test is still owed** before the bound is claimed safe
+     against a hostile LAN host: an owner-controlled host on the owner's own
+     network sends oversized mDNS multicast, and the run needs the owner's
+     approval, which it does not have yet. CSI off is IDF's own default, and
      it costs nothing here: the app uses no CSI.
    - **The pool's statistics** come from the heap trap's 1 ms sampler, their
      only writer: peak in use, milliseconds at the limit, and the driver's
-     full and no-memory refusals, extended past their 16 bits. loop() only
-     reads them. HIL 34.
+     full and no-memory refusals, extended past their 16 bits and re-zeroed
+     when a re-init resets them. loop() only reads them. HIL 34.
 
 ## Threading contract
 
