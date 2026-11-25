@@ -82,3 +82,49 @@ TEST(metrics_net_task_series_match_the_readme) {
     if (!known) minitest::fail(__FILE__, __LINE__, "web.cpp prints an unlisted series: " + got);
   }
 }
+
+// Rule 46: the Wi-Fi RX pool series. As above, read from the source: each
+// printed with its TYPE line and its sample format, listed in the README,
+// and nothing else under the prefix. The bound is one unlabelled series and
+// its reason a fixed set of six (code review L2), each state's label checked
+// against the README's spelling of every verdict.
+#include "logic/wifi_rxpool.h"
+TEST(metrics_wifi_rx_series_match_the_readme) {
+  const std::string web = slurp("../../firmware/AirRadar/src/svc/web.cpp");
+  const std::string readme = slurp("../../README.md");
+  struct Series { const char* name; const char* type; const char* fmt; };
+  const Series want[] = {
+    {"airradar_wifi_rx_bound", "gauge", " %d\\n"},
+    {"airradar_wifi_rx_state", "gauge", "{state=\\\"%s\\\"} %d\\n"},
+    {"airradar_wifi_rx_init_error", "gauge", " %ld\\n"},
+    {"airradar_wifi_rx_buffers_limit", "gauge", " %lu\\n"},
+    {"airradar_wifi_rx_buffers_peak", "gauge", " %lu\\n"},
+    {"airradar_wifi_rx_at_limit_ms_total", "counter", " %lu\\n"},
+    {"airradar_wifi_rx_full_total", "counter", " %lu\\n"},
+    {"airradar_wifi_rx_nomem_total", "counter", " %lu\\n"},
+  };
+  for (const Series& m : want) {
+    const std::string n = m.name;
+    if (web.find("# TYPE " + n + " " + m.type + "\\n") == std::string::npos)
+      minitest::fail(__FILE__, __LINE__, "web.cpp: no TYPE line for " + n);
+    if (web.find("\"" + n + m.fmt + "\"") == std::string::npos)
+      minitest::fail(__FILE__, __LINE__, "web.cpp: no sample line for " + n);
+    if (readme.find("| `" + n + "` |") == std::string::npos)
+      minitest::fail(__FILE__, __LINE__, "README.md: no row for " + n);
+  }
+  for (size_t at = web.find("airradar_wifi_rx_"); at != std::string::npos;
+       at = web.find("airradar_wifi_rx_", at + 1)) {
+    size_t end = at;
+    while (end < web.size() && (isalnum((unsigned char)web[end]) || web[end] == '_')) end++;
+    const std::string got = web.substr(at, end - at);
+    bool known = false;
+    for (const Series& m : want) known = known || got == m.name;
+    if (!known) minitest::fail(__FILE__, __LINE__, "web.cpp prints an unlisted series: " + got);
+  }
+  const WifiRxVerdict vs[] = {WRX_HOLDS, WRX_DYN, WRX_CSI, WRX_LEN, WRX_LAYOUT, WRX_UNREAD};
+  for (WifiRxVerdict v : vs) {
+    const std::string tok = std::string("`") + wifiRxVerdictName(v) + "`";
+    if (readme.find(tok) == std::string::npos)
+      minitest::fail(__FILE__, __LINE__, "README.md: no state " + tok);
+  }
+}

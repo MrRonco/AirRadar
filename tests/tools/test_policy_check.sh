@@ -395,6 +395,50 @@ for SH in $BASHES; do
   [ $rc -eq 0 ] && ok "$tag stdio-redirect allows comments, strings and longer names" ||
     bad "$tag stdio-redirect allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
 
+  # -- wifi-no-deinit (rule 46, security review I-2): anything that
+  # deinitialises Wi-Fi lets the core re-init it with 32 buffers and CSI on,
+  # undoing the RX pool bound. Only net/wifi_rxbound.cpp calls esp_wifi_init.
+  for v in "AirRadar.ino|  WiFi.mode(WIFI_OFF);" \
+           "src/ui/ui_wifi.cpp|  WiFi.mode( WIFI_MODE_NULL );" \
+           "src/net/wifi_link.cpp|  WiFi.disconnect(true);" \
+           "src/net/wifi_link.h|  WiFi.disconnect(1, false);" \
+           "src/svc/web.cpp|  esp_wifi_deinit();" \
+           "src/net/feeder.cpp|  esp_wifi_init(&cfg);" \
+           "src/ui/ui_main.cpp|  WiFi.enableSTA(false);" \
+           "src/core/state.cpp|  WiFi.enableAP(0);" \
+           "src/svc/mqtt.cpp|  WiFi.softAPdisconnect(true);" \
+           "src/net/enrich.cpp|  WiFi.STA.end();" \
+           "src/svc/ota.cpp|  WiFi.useStaticBuffers(true);"; do
+    file=${v%%|*}; code=${v#*|}
+    fixdir "wd"; mkfixture "$F"
+    mkdir -p "$(dirname "$F/firmware/AirRadar/$file")"
+    # An include first, as for net-task-owner.
+    { echo '#include <Arduino.h>'; echo "$code"; } > "$F/firmware/AirRadar/$file"
+    commit_all "$F" "deinit $file"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    if [ $rc -ne 0 ] && grep -q "FAIL \[wifi-no-deinit\] firmware/AirRadar/$file:2" "$T/out" &&
+       [ "$(grep -c "FAIL \[wifi-no-deinit\]" "$T/out")" -eq 1 ]; then
+      ok "$tag wifi-no-deinit fails on $file: ${code:0:32}"
+    else
+      bad "$tag wifi-no-deinit on $file (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    fi
+  done
+  fixdir "wd-ok"; mkfixture "$F"
+  mkdir -p "$F/$SRC/net" "$F/$SRC/ui"
+  printf '%s\n' '// the core calls esp_wifi_init() after us' \
+    'void i() { esp_wifi_init(&cfg); if (!WiFiGenericClass::useStaticBuffers()) {} }' \
+    > "$F/$SRC/net/wifi_rxbound.cpp"
+  printf '%s\n' '// never WiFi.mode(WIFI_OFF) or disconnect(true) here' \
+    'void u() { if (WiFi.getMode() != WIFI_OFF) WiFi.disconnect(false, false); }' \
+    'void v() { WiFi.disconnect(); WiFi.mode(WIFI_STA); WiFi.enableSTA(true); }' \
+    'void w() { Serial.println("esp_wifi_deinit() would undo rule 46"); int mode = 0; (void)mode; }' \
+    'void x() { WiFi.disconnect(true_ish); WiFi.mode(WIFI_OFFLINE_X); }' \
+    > "$F/$SRC/ui/ui_wifi.cpp"
+  commit_all "$F" "deinit ok"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -eq 0 ] && ok "$tag wifi-no-deinit allows the owner, getters, comments, strings, STA mode and longer names" ||
+    bad "$tag wifi-no-deinit allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
+
   # -- L10: an identifier inside a flasher binary must fail the gate ----------------
   fixdir "l10"; mkfixture "$F"
   mkbin "$F/flasher/fw.bin" "$ID1"

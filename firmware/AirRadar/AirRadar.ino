@@ -24,6 +24,7 @@
 #include "src/net/logos.h"
 #include "src/net/dns_lock.h"
 #include "src/net/wifi_link.h"
+#include "src/net/wifi_rxbound.h"
 #include "src/net/net_tasks.h"
 #include "src/hal/hal_display.h"
 #include "src/ui/theme.h"
@@ -82,6 +83,9 @@ void setup() {
   // screen: no stored Wi-Fi opens the network list, a stored network with no
   // location opens the location step (logic/first_run). A configured device
   // returns at once.
+  // Rule 46: the Wi-Fi driver's init, with the RX pool bounded, before
+  // anything can start Wi-Fi (the first-run screen scans).
+  wifiRxBoundInit();
   uiFirstRunBegin();
   lv_timer_handler();                         // first paint before net blocking
 

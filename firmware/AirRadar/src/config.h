@@ -640,6 +640,64 @@
 // lost, never overwritten in place.
 #define AR_WIFI_DISC_LOG_SLOTS          8
 
+// The Wi-Fi RX pool bound (rule 46, net/wifi_rxbound, logic/wifi_rxpool).
+// Every received frame over 500 B holds one dynamic RX buffer until lwIP
+// frees it; with the core's 32 buffers and CSI on (2,212 B each) the pool
+// could take about 78 K of internal RAM in a burst, the likely shape of the
+// TLS-session cliff. setup() initialises the driver before the core does,
+// with the core's own overrides (WiFiGeneric.cpp:280-287) except these two.
+// 24, not 16 (security review M-1, investigate-rx-blocks §8.5): the mDNS
+// action queue (CONFIG_MDNS_ACTION_QUEUE_LEN, 16) holds one buffer per slot,
+// so a full queue, benign or a LAN host's flood, pinned all 16. The pool must
+// hold the queue plus AR_WIFI_RX_HEADROOM (net/wifi_rxbound.cpp
+// static_asserts it against the real sdkconfig): 24 x 1,728 B is about 41 K
+// of heap at the very worst, against 78 K.
+#define AR_WIFI_DYN_RX_BUF             24   // the core: 32; at least 2 x rx_ba_win (8)
+#define AR_WIFI_RX_HEADROOM             7   // mDNS in hand 2 + a feeder window 4 + the route 1
+#define AR_WIFI_CSI_ENABLE              0   // the core: on (sdkconfig); frames 2,212 -> 1,600 B
+// The core's overrides, copied, never changed (WiFiGeneric.cpp:281-286).
+#define AR_WIFI_ARD_STATIC_TX_BUF       0
+#define AR_WIFI_ARD_DYN_TX_BUF         32
+#define AR_WIFI_ARD_TX_BUF_TYPE         1
+#define AR_WIFI_ARD_CACHE_TX_BUF        4
+#define AR_WIFI_ARD_STATIC_RX_BUF       4
+// The driver's own state, read back to prove the bound is in force. Decoded
+// from the prebuilt esp32s3-libs 3.3.10 objects (net/wifi_rxbound.cpp
+// refuses to build on any other core: re-decode these first, and the
+// verdict's layout check refuses a reading that does not fit).
+//  * g_wifi_menuconfig (libnet80211 ieee80211_ioctl.o, 104 B): what
+//    wifi_menuconfig_init() copies out of wifi_init_config_t.
+#define AR_WIFI_MENUCONFIG_BYTES      104
+#define AR_WIFI_MC_STATIC_RX            0   // <- cfg.static_rx_buf_num
+#define AR_WIFI_MC_DYN_RX               4   // <- cfg.dynamic_rx_buf_num
+#define AR_WIFI_MC_DYN_TX              16   // <- cfg.dynamic_tx_buf_num
+#define AR_WIFI_MC_CSI                 24   // <- cfg.csi_enable; read by wDev_Rxbuf_Init
+#define AR_WIFI_MC_AMPDU_RX            28   // <- cfg.ampdu_rx_enable
+#define AR_WIFI_MC_BA_WIN              48   // <- cfg.rx_ba_win
+//  * *pTxRx (libpp pp.o TxRxCxt, 960 B): the RX frame buffer length, 1,600
+//    in .data, set to 2,212 by wDev_Rxbuf_Init() when CSI is on, and the
+//    length wDev_IndicateFrame() asks esf_buf_alloc() for.
+#define AR_WIFI_TXRX_BYTES            960
+#define AR_WIFI_TXRX_RXLEN          0x3b8
+#define AR_WIFI_RXLEN_NO_CSI         1600
+#define AR_WIFI_RXLEN_CSI            2212
+//  * g_eb_list_desc (libpp esf_buf.o, 11 x 20 B): one descriptor per buffer
+//    type; type 7 is the dynamic RX frame. esf_buf_setup() stores
+//    dynamic_rx_buf_num as its limit, and esf_buf_alloc_dynamic() refuses
+//    a frame once in-use reaches it.
+#define AR_WIFI_EB_DESC_BYTES         220
+#define AR_WIFI_EB_DESC_STRIDE         20
+#define AR_WIFI_EB_RXDYN_TYPE           7
+#define AR_WIFI_EB_TYPE                 8   // u8: the descriptor's own type
+#define AR_WIFI_EB_INUSE               14   // u16: buffers allocated now
+#define AR_WIFI_EB_LIMIT               16   // u16: the most at once (0: none)
+//  * g_lmac_cnt (libpp pp_debug.o, 192 B): 12 B of counters per type,
+//    bumped by esf_buf_alloc_dynamic() on its two refusals.
+#define AR_WIFI_LMAC_CNT_BYTES        192
+#define AR_WIFI_LMAC_CNT_STRIDE        12
+#define AR_WIFI_CNT_NOMEM               8   // u16: malloc failed
+#define AR_WIFI_CNT_FULL               10   // u16: in-use at the limit (frame dropped)
+
 // The internal-heap trap (rule 44, logic/heap_trap, svc/heaptrap). RC7's 24 h
 // soak saw airradar_heap_min fall to 744, then 560, then 524 B, every 6-12 h,
 // each time beside a route TLS fetch, and nothing measured could say what
