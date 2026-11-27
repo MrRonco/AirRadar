@@ -217,11 +217,12 @@ anyone on your LAN who keeps changing settings delays your own changes too; a
 `POST /api/config` that names no setting is answered without counting. With a
 password there is no limit.
 
-**Failed logins back off.** After 5 wrong passwords from one address, the console
-answers **429** with `Retry-After`. The lockout starts at 30 s, doubles with each
-further failure up to 15 min, and is forgotten after a success or 15 min of quiet. The
-same wrong password sent again counts once, so a console tab left open after a password
-change cannot lock its own machine out. The touchscreen is never locked out.
+**Failed logins back off.** The first 5 wrong passwords from one address are free. The
+sixth still gets 401, and from then on the console answers **429** with `Retry-After`,
+even to the right password, until the lockout ends. The lockout starts at 30 s, doubles
+with each further failure up to 15 min, and is forgotten after a success or 15 min of
+quiet. The same wrong password sent again counts once, so a console tab left open after
+a password change cannot lock its own machine out. The touchscreen is never locked out.
 
 **Requests are bounded,** so a slow or oversized request cannot hold up the display.
 The request line is at most 1,024 bytes, the head at most 1,436 bytes (one TCP
@@ -574,8 +575,17 @@ aircraft coast or go stale, and clears at the next good feeder poll.
 | open-notify | ISS overhead | 15 s |
 
 The 8 s fallback interval is **API courtesy** — adsb.lol is a free, community-run
-service, so please do not tighten it. (Until v7.3.0 the fallback was airplanes.live,
-which now refuses keyless requests.) Your own feeder is polled at 2 s because it is yours.
+service, so please do not tighten it. If adsb.lol itself is failing, the panel waits
+8 s before trying again, then doubles the wait up to 5 minutes: about 17 attempts in
+the first hour of an outage, and at most 12 an hour after that. (Until v7.3.0 the
+fallback was airplanes.live, which now refuses keyless requests.) Your own feeder is
+polled at 2 s because it is yours.
+
+Even at 8 s, adsb.lol rate-limits a panel that stays on the fallback: in testing for
+v7.3.0 it answered **HTTP 429** after about an hour of continuous use, and was still
+refusing about five hours after the panel had stopped asking. The backoff above
+handles that without harm, but the cloud view goes dark until adsb.lol lets the panel
+back in. A slower cloud cadence and support for `Retry-After` are planned for v7.4.
 
 > [!NOTE]
 > **v7.3.0 moved the base map from CARTO to Esri.** CARTO's raster basemaps now
