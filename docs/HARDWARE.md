@@ -4,7 +4,7 @@
 ESP32-S3-WROOM-1-N16R8: 16 MB QIO flash, 8 MB OPI PSRAM. CH343P USB-UART
 (macOS: WCH CH34x driver cask). Onboard UART slide switch gates flashing.
 
-## RGB565 panel pins (see LGFX_Waveshare_7.h for the authoritative config)
+## RGB565 panel pins (authoritative: `firmware/AirRadar/src/hal/hal_display.cpp`; the v6 `LGFX_Waveshare_7.h` matches)
 - Blue  B0–B4: 14, 38, 18, 17, 10
 - Green G0–G5: 39, 0, 45, 48, 47, 21
 - Red   R0–R4: 1, 2, 42, 41, 40
@@ -30,7 +30,8 @@ arduino-esp32 3.3.10 libraries (verified in the shipped sdkconfig), so while
 flash is busy the panel's DMA cannot reach the framebuffer and **the whole
 screen shakes**. Measured at ~150–220 ms per write, near-independent of size —
 it is sector erase plus FAT metadata, not bytes. Chunking a small write
-therefore makes it worse. This is a hardware property, not a bug to fix.
+therefore makes it worse. It cannot be fixed with the prebuilt libraries; owning
+the ESP-IDF configuration is `ROADMAP.md` v7.4 item 1.
 
 **Geometry, for anything about legibility.** 800×480 over a 177.8 mm diagonal
 is a **0.1906 mm pixel pitch**. The panel is used on a desk at about **0.9 m**,

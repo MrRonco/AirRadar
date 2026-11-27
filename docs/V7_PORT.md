@@ -8,29 +8,57 @@ compile` away from a flashable image, no ESP-IDF).
 
 ## Layout
 
+The tree at v7.3.0. The port's findings below were written v7.0 to v7.2 and
+are kept as they were found; this section and the two after it are kept
+current.
+
 ```
 firmware/
   lv_conf.h                LVGL config — copy beside the lvgl library folder
-  BUILD.md                 macOS build / flash / OTA instructions
+  BUILD.md                 build / flash / OTA instructions
   tools/genassets.py       regenerates the image assets (Pillow)
+  tools/tintpreview.py     runs the map tint over real tiles, off the device
   AirRadar/
     AirRadar.ino           boot + main loop (thread owner)
+    build_opt.h            -DUPDATE_SIGN and the rule 42 DNS redirects
     src/config.h           every constant: geometry, timing, NVS keys, URLs
     src/core/  types.h state.{h,cpp} tracks.{h,cpp} units.{h,cpp}
                timezones.h                       (curated POSIX table)
                stall.{h,cpp}                     (per-stage loop timing → /api/stalls)
     src/net/   feeder.* enrich.* maptiles.* logos.*   (core-0 task modules)
-    src/ui/    theme.* ui.h ui_nav.cpp ui_scope.cpp ui_cards.cpp ui_settings.cpp
+               net_tasks.* net_busy.h            (task create/park/reap, two-task cap; rule 45)
+               feed_stream.h deadline_stream.h   (streamed feed, body deadlines)
+               http_body_client.h deadline_client.h  (cloud HTTP/1.1 body, header deadline; rule 41)
+               tile_slot.* map_refresh.h         (one tile into the mosaic; LVGL-free map entry)
+               fscache.*                         (the one FATFS mount)
+               wifi_link.* wifi_rxbound.*        (rejoin, rule 43; RX pool bound, rule 46)
+               dns_lock.*                        (DNS cache clear under the core lock, rule 42)
+    src/ui/    theme.* ui.h ui_nav.cpp ui_scope.cpp ui_cards.cpp
+               ui_settings.cpp ui_set_{radar,display,network,system,widgets}.cpp
+               ui_set_priv.h                     (the four settings tabs)
+               ui_firstrun.cpp ui_wifi.cpp ui_coords.cpp ui_textedit.cpp ui_picker.cpp
+                                                 (first run and the editors)
                ui_help.cpp                       (legend overlay)
+               ui_notice.cpp                     (UPDATING FIRMWARE card)
+               ui_feedcredit.cpp                 (adsb.lol ODbL credit)
                bezel.*                           (bearing scale, engraved into the map)
                spark.*                           (one-hour traffic history)
                brandcolor.*                      (airline tile colours)
     src/hal/   hal_display.*                     (panel/touch/backlight/LVGL glue)
-    src/svc/   web.* mqtt.* heapwalk.*
+    src/svc/   web.* web_gate.*                  (console + API; request gate)
+               ota.* ota_pubkey.h                (signed OTA, rollback)
+               mqtt.* net_services.*             (Home Assistant; link-dependent services)
+               heaptrap.* heaptrap_print.cpp heaptrap_priv.h  (internal-heap trap, rule 44)
+               heapwalk.*                        (/api/heapwalk, AR_DIAG bench builds only)
+    src/logic/ 52 host-tested .cpp/.h pairs      (no Arduino, FreeRTOS or LVGL; tests/host)
+    src/third_party/tjpgd/ ar_tjpgd.{c,h}        (vendored, patched TJpgDec for Esri tiles)
     src/assets/ img_*.c font_*.c                 (generated: glyphs + Inter/JBM fonts)
 ```
 
-~10,600 lines of C++ across 42 files, assets excluded.
+About 25,400 lines of C++ in 189 files at v7.3.0, `src/assets/` and
+`src/third_party/` excluded (`wc -l` over the tracked `.cpp`, `.h`, `.ino` and
+`.c` files; `src/logic/` is 104 of those files). At the port it was ~10,600
+lines in 42 files.
 
 ## Threading model (the invariant everything hangs off)
 
@@ -49,8 +77,9 @@ firmware/
   framebuffer (the panel scans that via DMA). Both halves of that sentence were
   originally wrong and each cost a session — see findings 2 and 9 below for why
   it is not in PSRAM, and CLAUDE.md rule 9 for why it is 30 lines and not 60.
-* The scope is a circle-clipped container: CARTO base map image (fetched,
-  stitched, blue-tinted in `maptiles.cpp`, double-buffered), hairline rings,
+* The scope is a circle-clipped container: the base map image (Esri World
+  Dark Gray Base since v7.3.0, CARTO before; fetched, stitched, toned and
+  blue-tinted in `maptiles.cpp`, double-buffered), hairline rings,
   and a pooled set of blip widgets (glow + recolorable jet + label). Target
   moves **animate** (ease-out glide) instead of teleporting each poll.
 * All hardware bring-up rules from CLAUDE.md carry over (OPI PSRAM, 14 MHz
@@ -58,17 +87,19 @@ firmware/
 
 ## Data sources (unchanged philosophy: local feeder is the aircraft truth)
 
-readsb/tar1090 primary → airplanes.live fallback · adsbdb routes ·
-Open-Meteo weather · wheretheiss ISS · CARTO dark tiles. All keyless.
+readsb/tar1090 primary → adsb.lol fallback (airplanes.live until v7.3.0) ·
+adsbdb routes · Open-Meteo weather · open-notify ISS · Esri World Dark Gray
+Base tiles (CARTO until v7.3.0). All keyless.
 
 ## Services
 
 * Web: console page + `/api/state` + `/api/config` + `/api/select` +
-  `/screen.bmp` + `/metrics` + `/update` (OTA), plus three diagnostics that
-  exist because serial is awkward on this board — `/api/probe?url=` (note 7),
-  `/api/stalls` (note 13) and `/api/heapwalk` (note 12). HTTP Basic auth when a
-  **Web & API password** is set; the name was corrected in v7.2.5 because it
-  never locked the panel.
+  `/screen.bmp` + `/metrics` + `/update` (signed OTA), plus diagnostics that
+  exist because serial is awkward on this board — `POST /api/probe` (note 7;
+  a `url=` query string until v7.3.0, POST-only since) and `/api/stalls`
+  (note 13). `/api/heapwalk` (note 12) is compiled in only with `AR_DIAG`,
+  never in a release. HTTP Basic auth when a **Web & API password** is set;
+  the name was corrected in v7.2.5 because it never locked the panel.
 * MQTT: Home Assistant discovery (sensors + emergency binary_sensor), LWT
   availability, 5 s state publish.
 

@@ -47,8 +47,11 @@ check holds all of it. See [`HISTORY.md`](HISTORY.md).
 The immediate roadmap after v7.3.0. Not a rewrite: the architecture holds, and
 most of CLAUDE.md's rules describe the hardware, so a rewrite would meet every
 one of them again and reset five security-review rounds to zero. What hurts is
-the platform under the code and three files that grew past the 800-line cap,
-and each item below replaces one of them behind the seam it already has. One
+the platform under the code and the files that grew past the 800-line cap
+(at v7.3.0: `svc/web.cpp` 1,873 lines, `ui/ui_cards.cpp` 1,654,
+`config.h` 912, `ui/ui_scope.cpp` 880 and `net/maptiles.cpp` 804, counted
+with `wc -l`), and each item below replaces one of them behind the seam it
+already has. One
 item per step, gates green between steps.
 
 1. **Own the ESP-IDF configuration.** The arduino-esp32 core ships its IDF
@@ -63,20 +66,27 @@ item per step, gates green between steps.
    survive a flash operation, move the panel to ESP-IDF's `esp_lcd` RGB driver
    with bounce buffers, the documented arrangement. Only `hal/` and `flush_cb`
    change; rules 3, 9 and 10 are re-measured, not assumed.
-3. **The web console out of C++.** `svc/web.cpp` is 1,702 lines and builds the
+3. **The web console out of C++.** `svc/web.cpp` is 1,873 lines and builds the
    console's HTML as strings. Move the HTML, CSS and JS to static files, embedded
    gzipped in flash and served beside the JSON API; split routing, auth, API and
    console. Then weigh `esp_http_server` against the stock `WebServer`, whose
    behaviour the request gate and multipart parser were written to work around.
    Every route keeps its security review findings as regression tests.
-4. **Split the two oversized UI files.** `ui_cards.cpp` (1,651 lines) and
-   `ui_settings.cpp` (1,150); `settingsBuild` and `updateOverview` are each
-   ~200 lines, `loop()` 145. Sequencing decisions move into `logic/` with tests,
-   as the v7.3.0 first-run flow did.
-5. **Retire Arduino `String` on the device side** (71 uses outside `logic/`)
-   for fixed buffers as each file is touched. It fragments the internal heap
+4. **Split `ui_cards.cpp` and shorten `loop()`.** Half of this item shipped
+   in v7.3.0: the settings tabs split `ui_settings.cpp` (1,150 lines) into
+   `ui_set_*.cpp` and the editors, and it is now 154, with `settingsBuild` at
+   20. What is left is `ui_cards.cpp` (1,654 lines), whose `updateOverview`
+   is 190, and `loop()` in `AirRadar.ino`, 164 (both measured at v7.3.0 from
+   the opening line to the closing brace). Sequencing decisions move into
+   `logic/` with tests, as the v7.3.0 first-run flow did.
+5. **Retire Arduino `String` on the device side** for fixed buffers as each
+   file is touched. At v7.3.0 the word occurs 129 times in the firmware
+   sources outside `logic/`, `assets/` and `third_party/` (`grep -ow`; the
+   71 written here at v7.2.6 cannot be reproduced by that count or any
+   similar one, so treat 129 as the baseline). It fragments the internal heap
    that the TLS gate has to defend.
-6. **Fewer shared globals.** `core/state.h` declares 40, guarded by convention
+6. **Fewer shared globals.** `core/state.h` declares 40 (`extern` lines,
+   unchanged at v7.3.0), guarded by convention
    (`volatile` flags, `g_dataMux`). Rules 17 and 18 both came from that
    pattern. Narrow each task's handoff to one typed struct per task where the
    item above touches it.
@@ -192,12 +202,17 @@ down; none blocks the release.
   - **First, a capture that can tell them apart:** a trap that bins block
     sizes at the bottom of the cliff itself (not just a block count), since
     1,6xx B Wi-Fi frames plus small pbufs and RX buffers give the same total.
-  - **Candidate, benched, going to RC11: bound the RX pool.** The
+  - **Shipped in v7.3.0 (RC11): the RX pool is bounded.** The
     block-size capture has since identified the 2,432 B blocks as the Wi-Fi
     driver's dynamic RX buffers with CSI on, and walked one burst holding 31
-    of the 32 (75,392 B). The candidate is rule 46 on `fix/wifi-rx-bound`:
-    24 dynamic RX buffers and CSI off, set by initialising the driver before
-    the core does.
+    of the 32 (75,392 B). The fix is rule 46, merged from
+    `fix/wifi-rx-bound`: 24 dynamic RX buffers and CSI off, set by
+    initialising the driver before the core does. What it settled and what
+    it did not is in [`hil/v7.3.0.md`](hil/v7.3.0.md) item 34: the bound
+    held on every RC11 boot and through the 28.5 h soak with `nomem` 0 and
+    no dip, but the daytime cloud-feed soak (i) was blocked by adsb.lol's
+    429s, so the cliff is capped, not shown gone. The bench reasoning
+    behind 24 is kept below.
     - **The size.** A frame takes 1,728 B of heap, confirmed on the bench,
       and the pool at most about 44 K with companions. 32 buffers of
       2,432 B could take about 80 K.
@@ -218,7 +233,8 @@ down; none blocks the release.
       Benign bursts alone reach about 25-37 frames, which is 61-90 K at
       2,432 B each, cliff-sized. But every bench run was overnight on the
       local feed.
-    - **What decides it** (owner-approved, HIL 34), in order:
+    - **What was to decide it** (owner-approved, HIL 34; results in the
+      HIL record), in order:
       1. the LAN flood test, in three cases, each with a TLS session
          active: mDNS, idle TCP connections, and both;
       2. a daytime cloud-feed soak;
@@ -231,6 +247,19 @@ down; none blocks the release.
     below an idle ~146-147 K) plus the measured cliff with the chosen lever
     applied, less a `/metrics` response in flight, and predict it before
     the soak that tests it (rule 27).
+- **v7.4: rewrite HIL item 11 so it can pass as intended.** The row
+  (`TESTING.md` §6) asks that `heap_min` and `heap_largest` stay above
+  `AR_TLS_HEAP_FLOOR` and `AR_TLS_BLOCK_FLOOR` for the whole soak. But
+  `heap_min` is the all-time low, reached inside a TLS session, and the
+  floors only gate the *start* of an optional fetch, so the deepest moment
+  of any one session in 24 h decides the row: every RC has missed it, RC11
+  at 25,988 B against 46,080, and v7.3.0 was judged on HIL 33(c)'s hard lines
+  instead (owner decision, 2026-11-24). The rewrite should test each
+  number against the line it is meant for: free and largest block
+  sampled while no network task is alive, against the two floors; the
+  in-session low against the session floor re-derived in the item above,
+  written down before the soak (rule 27); and `heap_largest` recorded
+  every time (it was not on the RC11 soak boot).
 - **A forged base map, once cached, stays.** Tiles come over TLS with no
   certificate check, like every fetch here. An attacker on the path of one
   successful fetch (an open network at first run, a hostile router) can serve
@@ -251,12 +280,12 @@ down; none blocks the release.
   Testable only on a bench: a TLS server with a self-signed certificate
   serving flat dark tiles gives `reason="ok"` and a `/mp/r*` file today, and
   `tile_fetch_failed` with no write once pinned.
-- **`net/maptiles.cpp` and `ui/ui_scope.cpp` are at their size limits.**
-  maptiles is 764 lines after the per-tile decode moved to `net/tile_slot`
-  (v7.3.0), with `buildMosaic` at 83; the next map change should move the
-  flash cache code out too. ui_scope is 900 lines, over the 800 cap since
-  before v7.3.0 (876 at the code review; the two-line credit and its
-  provenance added the rest), and wants its map image and credit split out
+- **`net/maptiles.cpp` and `ui/ui_scope.cpp` are past their size limits.**
+  maptiles was 764 lines after the per-tile decode moved to `net/tile_slot`
+  and is 804 at release, with `buildMosaic` at 93; the next map change
+  should move the flash cache code out too. ui_scope is 880 lines at
+  release, over the 800 cap since before v7.3.0 (876 at the code review),
+  and wants its map image and credit split out
   (code review C-L10). The vendored
   `third_party/tjpgd/ar_tjpgd.c` is 1,129 lines and kept whole on purpose.
 - **History rewrite.** Real captures and personal values remain in old commits.
@@ -281,10 +310,12 @@ down; none blocks the release.
   - a request head longer than one TCP segment is refused with 431.
 
   A full fix means replacing the server.
-- **HTTPClient's header phase has no overall deadline.** Every body read has
-  one, but `handleHeaderResponse` restarts its timer on each header line, so an
-  upstream that sends a header line every few seconds is unbounded. It needs a
-  library change or a replacement client.
+- **The local feeder's header phase has no overall deadline.** Every body
+  read has one, and since RC9 every other fetch reads its headers through a
+  `DeadlineClient<>` (above). The feeder's keep-alive LAN fetch still goes
+  through `handleHeaderResponse`, which restarts its timer on each header
+  line, so a LAN host that sends a header line every few seconds is
+  unbounded (RC10 security review L-5, above).
 - **A 404 route is cached with no expiry for the rest of the boot.** A
   callsign adsbdb did not know is stored as an empty route and not asked
   again until its record is evicted from the 192-entry table or the device

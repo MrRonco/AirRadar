@@ -69,7 +69,7 @@ flasher test described in [`flasher/README.md`](flasher/README.md).
 
 ## Fonts
 
-The `font_*.c` files under `firmware/AirRadar/src/ui/` are glyph data generated
+The `font_*.c` files under `firmware/AirRadar/src/assets/` are glyph data generated
 with `lv_font_conv` from the upstream fonts below. **Those generated files remain
 under the SIL Open Font License 1.1, not GPL-3.0** — OFL clause 5 requires the
 font software to be distributed entirely under the OFL. The GPL covers the rest of

@@ -41,7 +41,8 @@ FQBN no longer takes `FlashFreq` — `FlashMode=qio` already means QIO 80 MHz.
 4. **GT911 address is latched from the INT pin at reset.** Left floating it's a coin
    flip (0x5D/0x14) per power cycle. `ch422g_init()` performs a controlled reset —
    INT driven low while TP_RST pulses — pinning **0x5D** every boot. On a different
-   board sample with dead touch, change `TOUCH_I2C_ADDR` to 0x14 in the header.
+   board sample with dead touch, change `TOUCH_I2C_ADDR` to 0x14: v7's is in
+   `src/hal/hal_display.cpp`, v6's in `LGFX_Waveshare_7.h`.
 5. **`Wire.end()` after the CH422G writes.** LovyanGFX's own I2C driver owns the bus
    afterward for the GT911. Do not reintroduce `Wire` at runtime (e.g., for backlight
    tricks) without rethinking bus ownership.
