@@ -32,7 +32,7 @@ cartography: Esri World Dark Gray Base, see <a href="#data-sources">Data sources
 ## What it does
 
 AirRadar turns a Waveshare 7-inch ESP32-S3 touch panel into a standalone radar scope.
-It polls **your own ADS-B receiver** twice a second, dead-reckons every target between
+It polls **your own ADS-B receiver** every two seconds, dead-reckons every target between
 polls so the picture stays smooth, and enriches what it sees from a handful of keyless
 public APIs — airline, route, airframe, weather.
 
@@ -44,7 +44,7 @@ the device. The only things you supply are Wi-Fi, coordinates and a Web & API pa
 |---|---|
 | **Feeder-first** | Reads `aircraft.json` from any readsb/tar1090 feeder (adsb.im, PiAware, dump1090-fa) at 2 s. Falls back to adsb.lol when the feeder cannot be reached, and snaps back on its own. |
 | **It never stops moving** | Targets are dead-reckoned from heading and ground speed between polls. Lose a report and the glyph goes translucent and *coasts* along its last vector before dropping at 60 s. |
-| **Reads at a glance** | Glyph colour encodes altitude band, glyph size encodes proximity, a white ring marks selection, a square marks military, gold marks your watchlist. **Red is reserved for emergency squawks** — 7500, 7600, 7700 — and nothing else uses it. |
+| **Reads at a glance** | Glyph colour encodes altitude band, glyph size encodes proximity, a white ring marks selection, a square marks military, `[brackets]` mark your watchlist. **Red is reserved for emergency squawks** — 7500, 7600, 7700 — and nothing else uses it. |
 | **Real base map** | Esri World Dark Gray Base tiles, keyless, stitched on-device into one 800×480 image behind the whole screen, dimmed outside your coverage radius so the disc still reads as the instrument. See [Data sources](#data-sources). |
 | **Knows the flight** | Airline logo and name, origin → destination, airframe type, registration and year — resolved lazily and cached in RAM, so each is fetched once per boot. |
 | **Says what is coming toward you** | `NEAREST` is not just a distance. Closing traffic reads `9 KM IN 3 MIN`; anything on its way out reads `OUTBOUND`. Computed from data already on the wire — no network, no extra fetch. |
@@ -382,7 +382,9 @@ Honest notes, all learned the hard way:
   position you get *"No serial data received"* and nothing else. It catches everyone once.
 - **The GT911 touch address latches at reset** from the INT pin. Left floating it comes
   up at either 0x5D or 0x14, more or less at random per power cycle. The firmware pins it
-  deterministically, but a board sample with dead touch just needs the alternate address.
+  deterministically, but a board sample with dead touch needs the alternate one: set
+  `TOUCH_I2C_ADDR` to 0x14 in `firmware/AirRadar/src/hal/hal_display.cpp` and flash that
+  build over USB (a build of your own is unsigned, so the network update refuses it).
 - **On macOS you need the CH343 driver** — `brew install --cask wch-ch34x-usb-serial-driver`,
   which wants Rosetta on Apple Silicon.
 
@@ -425,15 +427,24 @@ to configure.
 
 ### From source
 
-See [`firmware/BUILD.md`](firmware/BUILD.md) for exact steps. The short version:
+See [`firmware/BUILD.md`](firmware/BUILD.md) for exact steps. The short version, from
+the repo root:
 
 ```bash
-FQBN='esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashMode=qio,FlashSize=16M,\
-PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,UploadSpeed=921600'
+FQBN='esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashMode=qio,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,UploadSpeed=921600'
+OUT=firmware/AirRadar/build/esp32.esp32.esp32s3
 
-arduino-cli compile --fqbn "$FQBN" firmware/AirRadar
-arduino-cli upload  --fqbn "$FQBN" -p /dev/cu.wchusbserial* firmware/AirRadar
+arduino-cli compile --clean --fqbn "$FQBN" --export-binaries firmware/AirRadar &&
+  tests/release/dns-clear-locked.sh "$OUT/AirRadar.ino.elf" &&
+  arduino-cli upload --fqbn "$FQBN" -p <your-port> --input-dir "$OUT" firmware/AirRadar
 ```
+
+`<your-port>` is the board's serial port: `/dev/cu.wchusbserial*` on macOS, usually
+`/dev/ttyACM0` or `/dev/ttyUSB0` on Linux. It is one command on purpose: nothing is
+uploaded unless the build was clean and the linked image passes the DNS-lock check.
+**Keep `--clean`.** `firmware/AirRadar/build_opt.h` is not a build dependency, so a
+reused build folder can link an image without the DNS fix, and that image can reboot on
+a Wi-Fi rejoin ([`BUILD.md` §3](firmware/BUILD.md#3-compile--flash-path-a--arduino-cli)).
 
 Pinned dependencies — **do not casually upgrade these**, each pin is load-bearing:
 
@@ -551,7 +562,7 @@ your key, not the project's releases.
 ## Data sources
 
 The aircraft data, routes, weather, logos and ISS position are all keyless and free.
-The base map is not, at the moment: see below.
+The base map needs no key either: see the note below the table.
 
 With your own feeder, the aircraft data path is your antenna to your panel. Your
 coordinates do leave the device in two places: the weather query, and the
@@ -572,7 +583,7 @@ aircraft coast or go stale, and clears at the next good feeder poll.
 | [Open-Meteo](https://open-meteo.com) | Local conditions and wind | ~15 min |
 | [Esri World Dark Gray Base](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer) | Dark base map tiles, keyless. Credit: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community (the layer's own copyright text). The panel shows "Esri · (c) OpenStreetMap" under the scope and the whole text in Settings › System › About; the web console footer shows the whole text | Once per {lat, lon, range}, cached to flash |
 | [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) | Airline logos — *optional layer, no licence granted*; fetched from a pinned commit | On demand, cached in RAM for the boot |
-| open-notify | ISS overhead | 15 s |
+| [open-notify](http://open-notify.org) | ISS overhead | 15 s |
 
 The 8 s fallback interval is **API courtesy** — adsb.lol is a free, community-run
 service, so please do not tighten it. If adsb.lol itself is failing, the panel waits
@@ -740,7 +751,8 @@ alone.
 ## Repo layout
 
 ```
-firmware/AirRadar/       v7 LVGL application — ~14,700 lines of C++ across 102 files
+firmware/AirRadar/       v7 LVGL application — about 25,400 lines of C++ in 189 files
+                         (generated assets and the vendored JPEG decoder not counted)
   src/core/                state, track lifecycle, dead reckoning
   src/net/                 feeder, enrichment, map tiles, logos
   src/ui/                  scope, cards, settings, legend, bezel, sparkline, theme
@@ -831,18 +843,19 @@ repeat. That feedback loop is the reason the diagnostic endpoints exist at all �
 were built so the firmware could be debugged by something that cannot physically look at
 the screen, and they turned out to be genuinely useful on their own.
 
-It was not magic, and the repo is honest about that. Three separate hypotheses for the
+It was not magic, and the repo is honest about that. Four hypotheses for the
 internal-heap drain were confidently wrong — per-connection TLS leakage, then TIME_WAIT
-socket exhaustion, then missing feeder keep-alive. Each was implemented, measured,
-falsified and reverted. All three are written down in
+socket exhaustion, then missing feeder keep-alive, then the feeder itself. Each was
+measured and falsified. All four are written down in
 [`docs/V7_PORT.md`](docs/V7_PORT.md) precisely so the next person does not spend a
-session rediscovering them. The bug is still open.
+session rediscovering them. The real cause, found in v7.2, is in *Hard-won lessons*
+above.
 
 [`CLAUDE.md`](CLAUDE.md) is the working context file for that collaboration, and it is
 worth reading even if you never touch an LLM. It deliberately does not repeat this
 README — it is the accumulated hardware truth of this board. Every one of its
-thirty-eight non-negotiable rules cost a real debugging session or a review finding, and if you are porting to similar
-hardware it is the more useful document of the two.
+non-negotiable rules cost a real debugging session or a review finding, and if you are
+porting to similar hardware it is the more useful document of the two.
 
 Design direction, hardware decisions, priorities and the final call on every change
 were the author's.

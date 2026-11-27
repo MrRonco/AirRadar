@@ -312,8 +312,8 @@ A new image is on probation until it has run: display up, one loop pass, and
 Wi-Fi up for 15 s (or 120 s without Wi-Fi). A reset before that boots the
 previous image again. USB-flashed images are not on probation.
 
-Set a **Web & API password** first, **on the panel** (Settings → System, 8–64
-characters). With none set, `/update` and every other route that changes what the
+Set a **Web & API password** first, **on the panel** (Settings → Network → Web
+password, 8–64 characters). With none set, `/update` and every other route that changes what the
 device runs or where it connects answers 403, and no web route can set the first
 password. It does not lock the panel itself, which is why it is no longer called
 a panel password.
@@ -326,9 +326,13 @@ OTA keeps NVS, so settings survive. The merged image does not — see section C.
 ## E. First-flash checklist (bring-up truths)
 
 1. **Black screen?** Tools → PSRAM must be **OPI PSRAM**. It's the #1 cause.
-2. **Psychedelic / wrong colors?** Flip `LV_COLOR_16_SWAP` in `lv_conf.h`
-   (0↔1) *or* toggle `lcd.setSwapBytes(...)` in `src/hal/hal_display.cpp` —
-   one of the two, not both. Recompile.
+2. **Psychedelic / wrong colors?** The installed `lv_conf.h` must be this repo's
+   `firmware/lv_conf.h` (section 2), which has `LV_COLOR_16_SWAP 0`: LVGL works
+   in plain RGB565, and `flush_cb` in `src/hal/hal_display.cpp` does the byte
+   swap the panel needs. Do not change `LV_COLOR_16_SWAP` or turn on
+   `lcd.setSwapBytes()`: either one swaps twice, and `setSwapBytes(true)` also
+   disables LovyanGFX's bulk-copy path (`CLAUDE.md` rule 10). Recompile with
+   `--clean` after fixing the file.
 3. **Touch dead?** A different board sample may latch GT911 at `0x14`:
    change `TOUCH_I2C_ADDR` in `src/hal/hal_display.cpp`.
 4. **Upload fails?** Flip the UART slide switch; retry.
