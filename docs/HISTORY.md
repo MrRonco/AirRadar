@@ -496,7 +496,8 @@ and UBSan.
   the same pass (rule 37); a failed decode is never stored; `/lg` is capped
   at 512 files; the route table is owned by the loop; and the cache
   partition is formatted only when it is genuinely blank (rule 38). Map
-  fetches back off to once an hour.
+  fetches back off to once an hour. (Later in the release the logo and route
+  files went altogether: see "And then it stopped writing to flash", below.)
 - *The public repository.* Every image in `docs/img/` was replaced. Real
   captures came out, and harness renders on synthetic traffic at a public demo
   location went in. Host paths were taken out of the font headers and out of
@@ -510,10 +511,13 @@ on their own. CARTO's keyless tiles had become an "API KEY REQUIRED"
 placeholder: HTTP 200, a valid PNG, the same image for every tile (rule 35).
 Before this release, a device would have stitched fifteen of them and kept
 the result forever. v7.3.0 recognises the placeholder, refuses it and never
-caches it. A device upgraded from v7.2.6 keeps the map it already cached
-and shows it until a verified fetch can replace it. Any panel without one
-draws its scope on a plain dark ground, and `/metrics` says why. Which provider replaces CARTO,
-and whether that means a key, is still open.
+caches it. The map now comes from Esri World Dark Gray Base, which is
+keyless. A map cached by v7.2.6 is neither shown nor deleted: the boot closes
+it unread, so an upgrade writes nothing to flash, and the first Esri fetch
+for that range overwrites it in place. Until then the scope sits on a plain
+dark ground, and `/metrics` says why. The credit under the scope is one line,
+"Esri · (c) OpenStreetMap". The layer's whole copyright text is in Settings ›
+System › About and in the console footer.
 
 **And the shake came back, from a fix.** Moving the route table into
 `logic/` (C6) changed when it was saved. v7.2.6 wrote it after 15 minutes
@@ -530,7 +534,212 @@ which brought back three shakes an hour. So the quiet save also waits an
 hour after the last good one, and a sky like that saves once an hour. A
 power cut loses at most 4 hours of routes, each fetched again once. A
 deliberate reboot saves first. A failed save retries after 5 minutes on its
-own timer, then backs off, doubling up to 4 hours.
+own timer, then backs off, doubling up to 4 hours. All of that was the
+schedule for RC3. By the release the route table is not saved at all (below),
+so none of it ships; it stays here because the trap does: a fix that moves a
+write can turn a deferral into a clock.
+
+**And the panel had the last word.** Four release candidates ran on the
+owner's panel, each measured with `/api/stalls` and `/metrics` against pass
+values written down before the fix (rule 27). The review itself had missed
+everything that follows. It was found on the hardware, and each one went
+through the same test-first and review cycle as the rest.
+
+- *The cloud fallback had never worked.* airplanes.live refuses keyless
+  requests, so the fallback moved to adsb.lol. Its first test on the panel
+  then failed: adsb.lol answers HTTP/1.0 with 426, and a failing cloud was
+  retried with a fresh TLS session every 2 s. The request is now HTTP/1.1 and
+  framed by a strict decoder of its own, because the core's `getStream()`
+  does not de-chunk. A failing cloud backs off from 8 s to 5 minutes, its
+  headers have a deadline, and `/metrics` counts its failures (rule 41). On
+  RC4 the panel reached CLOUD 2.2 s after its feeder went away, and was back
+  on the feeder 1.1 s after it returned.
+- *The whole scope disc repainted on every new aircraft,* 188,356 px at a
+  time, which the owner saw as a random flicker. It had been there since
+  v7.2.5. Raising the range numerals invalidated the disc (rule 19), so all 40
+  blip holders are now built at boot, in z-order, and nothing is raised
+  later.
+- *The update notice did not hide the upload.* Flash writes starve the
+  panel's DMA, and the dashboard slid and wrapped behind the card. The
+  notice now blacks out the whole screen, so the fetch errors have nothing
+  visible to misplace.
+- *A short GET could get 414,* one time in 400: the request gate peeked an
+  empty socket, the request landed, and FIONREAD then made it look like a
+  head cut at a segment boundary (rule 34). The race tool gave 0 in 2,000
+  afterwards.
+- *Settings outgrew the screen,* so it has four tabs. A short web password
+  is now refused with a reason, where before it was refused in silence.
+
+**And then it stopped writing to flash.** The route-save schedule above made
+the shake rare; it could not make it go away, because every FATFS write
+blocks the memory bus the panel's DMA lives on (rules 22 and 23). Two ways of
+keeping the panel fed through a write were tried on the panel first, and both
+failed. Running code and constants from PSRAM (XIP) kept the CPU going, but
+the panel drew 0-2 frames during each write where 7-12 were due, worse than
+without it, and the owner, watching, still saw the screen shake. `esp_lcd`'s
+bounce buffers could not keep up even at idle: 322 late fills where the pass
+line was none, so the write test was never run. v7.3.0 therefore removes the
+writes at their source. Logos (24 slots) and routes (192 callsigns) are held
+in RAM only and fetched again after a reboot, one at a time as aircraft
+appear. The map cache is the one writer left, and it writes only when a range
+has to be fetched: a first install, a new range or a new location. A policy
+rule, `fatfs-owner`, now refuses FATFS calls outside the map cache's code. The RC3
+soak had logged 16 logo and 9 route-cache zero-pixel stalls in 21 hours; the
+RC5 24-hour soak logged none of either.
+
+**First installs found two more.** The release's first install on an erased
+board, RC5, turned up two problems that a configured panel never meets.
+
+- *The map was fetched for nowhere.* As soon as Wi-Fi joined, the map
+  scheduler fetched and cached lat 0 / lon 0 at four ranges while the owner
+  was typing the location on the numpad, then wiped them and fetched all four
+  again for the real location during the password and feeder steps: eight
+  writes of about 750 KB and a wipe, and 72 map stalls of up to 232 ms in
+  `/api/stalls`. The owner: "the screen glitches, I cannot type". Now nothing
+  is fetched or written until the first run is done. On RC6 and RC7 the
+  console showed no map fetch, write or wipe before `[firstrun] done`, and
+  the map was on screen 13-16 s after it.
+- *A Wi-Fi rejoin could reboot the panel.* After a wrong network and then the
+  right one, it asserted in lwIP (`udp_remove ... Required to lock TCPIP core
+  functionality!`) and restarted. The core clears lwIP's DNS cache from the
+  calling task, without the TCPIP core lock, whenever the IP state has
+  changed since the last lookup, and with another lookup still pending that
+  removes a socket from under lwIP (rule 42). It was there in v7.2.6 too; the
+  soaks never saw it because the panel never rejoined during one. The clear
+  is now redirected when the core is compiled, to a wrapper that takes the
+  lock, and a release ELF that can still reach the bare call fails the build. On RC6 a
+  clear with a lookup in flight happened once and the panel carried on; RC7
+  rejoined 11 times without a reset. Making the window happen on purpose
+  needs a network that never answers `adsb.local`, so the item is recorded
+  as inconclusive and the fix rests on the ELF check. That check then
+  stopped one build in six or seven for nothing, on byte patterns that only
+  look like a call; it now decodes the real instruction stream.
+
+**And a router restart left it offline.** On RC3 the panel dropped off the
+network while other work changed the Wi-Fi, and stayed off for about six
+hours, until it was power-cycled. On RC6 a router restart did it again, with
+the screen still live: offline for 4.5 minutes until the owner rejoined it by
+hand. The core retries only after some disconnect reasons, and AUTH_FAIL,
+which a phone hotspot or a router still booting returns, is not one of them
+(rule 43). The panel now rejoins its stored network itself, 30 s after the
+drop, then after 60 and 120 s and every 3 minutes, never while the Wi-Fi
+screen holds the radio, and a routine rejoin writes nothing to NVS. Every disconnect
+is logged with its reason, and the web console, MQTT and NTP now start on a
+boot that began offline, which on RC6 they never did. On RC7 a phone hotspot
+was switched off and on five times: AUTH_FAIL came back every time, and the
+panel rejoined unaided every time, 34-48 s after each drop. A power cut with
+the hotspot off gave attempts at 30, 90 and 210 s, and the panel was back
+12 s after the hotspot.
+
+**The callsigns sat too far from their aircraft.** The feeder pads callsigns
+to eight characters, and a label hung on the left of its blip is
+right-aligned, so the padding showed as a 16 px gap. Callsigns are trimmed at
+parse now. `/api/state` serves them unpadded too, which a script reading it
+may notice.
+
+**And the heap had a hole in it.** The RC7 24-hour soak passed every line
+except one: the lowest free internal RAM fell to 744 B, then 560 B and
+524 B, about once every 6-12 hours, each time beside a route's TLS fetch.
+Steady free is about 152 KB, so for an instant about 151 KB more than usual
+was in use. Nothing measured could name it (rule 21), so the release was
+held and the firmware was given a trap: a 1 ms sampler that captures the
+heap, the tasks and the TLS session at the bottom of a dip, and an IRAM hook
+on every failed allocation (rule 44). Both ship, and print nothing personal.
+On the RC8 soak the trap caught four dips, the lowest 2,700 B, and no
+allocation failed. It also lost one capture: three dips came inside about
+2 s and it had one slot, so it now keeps rings of eight.
+
+A bench diagnostic then walked the heap block by block and named the
+pieces: 12,800 B for each live network task's stack, 2 × 17,408 B of mbedTLS
+record buffers for each TLS session, and a variable number of 2,432 B blocks.
+Stacks and TLS records were about 70% of a deep drop. RC9 moved the six task
+stacks to PSRAM and capped the network tasks at two alive at once. The route
+fetch's footprint fell by 13 K, from a 68.2 K median to 55.2 K: the stack it
+no longer held. And the
+owner saw the whole screen wiggle on the cloud feed: map, cards and text. In
+a blind A/B, RC9 wiggled in both of its cloud sessions and RC8 in neither,
+although RC8 repainted more, and neither showed the zero-pixel stall that
+`/api/stalls` can see. The only new traffic on the PSRAM bus was the stacks,
+so by the rule written before the test they were reverted, not tuned
+(rule 45). RC10 keeps the cap, the reaper that deletes finished tasks from
+the loop, and TLS handshake and header deadlines on every fetch but the
+local feeder's.
+
+What was left is a cliff. Inside about one TLS session in 360, free memory
+falls by 49-76 K for under 10 ms: on a 45-minute cloud diagnostic it went
+from about 61 K to 1,340 B and was back above 46 K about 5 ms later. It is on
+RC7, RC8 and RC10 alike. The block sizes named it: 2,432 B is a Wi-Fi
+dynamic receive buffer with CSI on, one per received frame, up to 32 at once,
+and one walked burst held 31 of them. Ordinary LAN multicast arrives in
+bursts that fill them. RC11 initialises the Wi-Fi driver itself, before the
+core does, with 24 buffers and CSI off, which makes each one 1,728 B, so the
+pool tops out at about 44 K with its companions instead of about 80 K
+(rule 46). On the bench overnight, 16 buffers dropped about 100 multicast
+frames an hour; 24 dropped about 11, all of them harmless group traffic, and
+never ran short of memory.
+
+**What RC11 showed.** Before the soak, an owner-approved flood test on the
+owner's own network sent mDNS multicast at 25 to 400 packets a second, alone,
+beside up to eight idle TCP connections to the console, and the connections
+alone. No step failed. Some were inconclusive only because no TLS session
+happened to start in them, or because the flood's arrival could not be shown.
+There was no reboot, no failed allocation and no Wi-Fi drop, the feeder kept
+its 30 polls a minute, the lowest free memory was 34,692 B, and in the first
+eleven steps not one of 2,622 pings to the gateway was lost. At 400 packets a
+second the pool spent 977 ms at its limit in a step whose line was 1,000 ms. The idle connections could not hold buffers at all: the request
+gate refused 6,901 of 6,901 with 414 at their first segment, which closes the
+security review's R2-1. A slow-request variant of it, R2-1b, could not be
+tested in the session and is below. The shake check, 20 minutes on the local
+feed, logged 121 stalls over 40 ms, all of them LVGL repaints; none of the 32
+still listed had flushed zero pixels, and the owner saw no shake. Then the soak: 28.5 hours on one boot, no reboot, no Wi-Fi
+reconnect, no failed allocation, no heap dip and no shed fetch. The lowest
+free memory was 25,988 B, against 2,700 B on RC8 and 744 B on RC7, and the
+Wi-Fi pool dropped 18.8 frames an hour with nothing lost for want of memory.
+The host suite ends at 585 tests and a second binary of 44, under ASan and
+UBSan.
+
+**Known limitations.** These are what a user of v7.3.0 can run into, and
+the reviews asked for each to be named in the release notes:
+
+- *adsb.lol can rate-limit the cloud fallback.* After about an hour of
+  continuous fallback at the 8 s cadence it answered HTTP 429, and it was
+  still refusing about five hours after the panel had stopped asking. The
+  backoff handles it without harm, up to its 5-minute cap, but the cloud view
+  goes dark until adsb.lol lets the panel back in. Planned for v7.4: a slower
+  cloud cadence, and honouring `Retry-After`.
+- *A local feeder that dribbles its response headers holds a network task.*
+  The local feeder's plain-HTTP fetch is the one fetch without a header
+  deadline, so a feeder (or a host on the LAN path to it) that sends its
+  headers slowly enough keeps the feeder task, and 13,168 B of internal RAM,
+  for good: the feed stops until a reboot. `/metrics` and the console
+  report it after 5 minutes (`airradar_net_task_stuck_total`,
+  `airradar_net_tasks_stuck`). Security review L-5, accepted at LOW for this
+  release. The plan for v7.4 is a header deadline armed on each request over
+  the reused socket, as the map tiles already have.
+- **[PLACEHOLDER: R2-1b. The owner decides this wording after the test that
+  runs outside this session. Do not publish this item as it stands, and do
+  not describe it as tested.]** The security review's provisional LOW: a LAN
+  client that sends a valid request line in many small segments might hold
+  Wi-Fi receive buffers for as long as the console waits for the rest of the
+  head. It is untested, and the v7.3.0 tag waits for that test.
+- *A multicast flood is tested only as far as it was run.* mDNS floods of up
+  to 400 packets a second, beside eight idle console connections, cost the
+  panel no service on one access point.
+  A heavier flood, or a network configured differently, is untested.
+- *Fetching a map range still shakes the screen while it is written.* After
+  a first install or a location change, the four ranges are written one
+  after another, about 80 s of shaking on the main screen. Only that write
+  is left (above).
+- *The first update from v7.2.6 is the unprotected one.* Until the new image
+  confirms itself, a reset brings back the previous one, and v7.2.6 accepts
+  any image. Keep the panel powered until it has been on Wi-Fi for about
+  15 s (two minutes if it cannot join); if it comes back on v7.2.6, upload
+  v7.3.0 again.
+- *The TLS-session heap cliff is capped, not shown gone.* The Wi-Fi pool
+  bound caps its likeliest cause, but the check on the cloud feed, where the
+  cliff was measured, could not run because adsb.lol was refusing the panel.
+  No allocation failed in any soak, and the low point is reported rather than
+  guaranteed. The 30,000 B floor waits for v7.4.
 
 **Accepted, or still open.** None of these blocks the release, and each is
 written down so it is a decision rather than a surprise:
@@ -542,8 +751,11 @@ written down so it is a decision rather than a surprise:
   10 s.
 - Four connections can fill the console's slots.
 - A request head longer than one TCP segment is refused.
-- HTTPClient's header phase has no overall deadline.
-- A route that adsbdb answered with 404 is cached with no expiry.
+- HTTPClient's header phase has a deadline on every fetch now except the
+  local feeder's (above).
+- A route that adsbdb answered with 404 is not asked again until the next
+  reboot, now that the route table lives in RAM.
+- While the Wi-Fi screen is open, the panel does not rejoin on its own.
 - A corrupted cache partition stays unmounted until it is erased by hand.
 - Without a password the read-only console stays open, but it no longer
   gives away home: no home lat/lon and no `/screen.bmp` (R2-S6), and since
