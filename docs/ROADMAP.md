@@ -288,6 +288,14 @@ down; none blocks the release.
   and wants its map image and credit split out
   (code review C-L10). The vendored
   `third_party/tjpgd/ar_tjpgd.c` is 1,129 lines and kept whole on purpose.
+- **Release provenance and downgrades (release security review, INFO-1
+  and INFO-2).** `tools/release-build.sh` does not refuse a dirty tree and
+  its log records no commit or library versions, so a release is proved
+  component by component but not tied to a SHA: make it print
+  `git rev-parse HEAD`, refuse uncommitted changes and record the library
+  versions. And the OTA signature binds the key, not the version, so any
+  signed image installs over a later one; harmless while v7.3.0 is the only
+  signed release, it needs a version check once a second one exists.
 - **History rewrite.** Real captures and personal values remain in old commits.
   The `git filter-repo` plan, its verification and the GitHub purge request are
   written up. It runs only after v7.3.0 has merged and soaked, and only with the
