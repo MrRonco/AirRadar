@@ -30,13 +30,28 @@
     <p class="sub">Requires desktop <b>Chrome</b> or <b>Edge</b>. Connect the board by USB-C first.</p>
 
     <div class="beta">
-      <b>v7.2.6</b>
-      <p>A <b>12/24-hour clock</b> toggle, and two touch fixes. The range
-      stepper's left arrow stepped the wrong way &mdash; both chevrons went up,
-      so the only way to a shorter range was all the way round. And the
-      <b>?</b> now sits properly beside the cog instead of stranded away from
-      it, with the two touch zones no longer overlapping each other or the card
-      below. Carries every earlier v7.2 fix.</p>
+      <b>v7.3.0</b>
+      <p>The <b>security release</b>. Changing what the panel runs or where it
+      connects now needs a Web &amp; API password, set on the touchscreen.
+      Updates must be signed, and a broken one rolls back by itself. The map
+      moves to <b>Esri</b>, keyless, and the cloud fallback to <b>adsb.lol</b>.
+      Settings has tabs.</p>
+      <p>Logos and routes are kept in RAM, so they no longer shake the screen:
+      the map cache, written only when a range has to be fetched (a first
+      install, a new range or a new location), is the one flash write left. The panel rejoins its Wi-Fi by itself after a router
+      restart, and the Wi-Fi driver's receive buffers are capped at about
+      44&nbsp;KB, where a burst of network chatter could take nearly 80&nbsp;KB.
+      The release candidate ran 28.5 hours on one boot with no reboot and no
+      failed allocation.</p>
+      <p>After an update over the network, <b>keep the panel powered until it
+      has been back on Wi-Fi for about 15 seconds</b> (two minutes if it cannot
+      join): until it has confirmed the new image, a power cut brings back the
+      previous one. If a first update from v7.2.6 comes back on v7.2.6, upload
+      v7.3.0 again.</p>
+      <p>Known limit: adsb.lol can rate-limit the cloud fallback after about an
+      hour of continuous use, and the cloud view then goes dark until it lets
+      the panel back in. The rest are in the
+      <a href="https://github.com/MrRonco/AirRadar/blob/main/docs/HISTORY.md">release history</a>.</p>
     </div>
 
     <div class="wipe" role="note">
@@ -73,7 +88,7 @@
       <dd><code id="sha-ota">see the linked file</code></dd>
     </dl>
 
-    <div class="foot">v7.2.6 · <a href="https://github.com/MrRonco/AirRadar">github.com/MrRonco/AirRadar</a> · by Franco Raso</div>
+    <div class="foot">v7.3.0 ·<a href="https://github.com/MrRonco/AirRadar">github.com/MrRonco/AirRadar</a> · by Franco Raso</div>
   </div>
 </body>
 </html>
