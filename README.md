@@ -9,7 +9,7 @@ own receiver and it draws the sky above your house on a 7-inch panel.
 
 [![firmware](https://img.shields.io/badge/firmware-v7.3.0-6fc7d8?style=flat-square)](docs/HISTORY.md) [![platform](https://img.shields.io/badge/ESP32--S3-16MB%20%2F%208MB%20PSRAM-9b8ce0?style=flat-square)](docs/HARDWARE.md) [![ui](https://img.shields.io/badge/LVGL-8.3.11-ffc061?style=flat-square)](https://lvgl.io) [![data](https://img.shields.io/badge/aircraft%20data-no%20API%20key-6fc7d8?style=flat-square)](#data-sources) [![install](https://img.shields.io/badge/install-one--click%20web%20flasher-9b8ce0?style=flat-square)](https://mrronco.github.io/AirRadar/flasher/) [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-ffc061?style=flat-square)](LICENSE) [![coffee](https://img.shields.io/badge/buy%20me%20a%20coffee-mrronco-9b8ce0?style=flat-square&logo=buymeacoffee&logoColor=white)](https://www.buymeacoffee.com/mrronco)
 
-<img src="docs/img/panel.png" width="820" alt="AirRadar main screen: a dark base map under a coverage disc ringed by a graduated bearing bezel, twenty aircraft around London Heathrow with their callsigns, low arrivals in amber clustered near the centre, a coasting callsign prefixed with a tilde, a full hour of traffic history as a sparkline in the left card, and a Qantas 787-9 pinned in the right-hand card with its Perth to London route and a live instrument grid">
+<img src="docs/img/panel.png" width="800" alt="AirRadar main screen: a dark base map under a coverage disc ringed by a graduated bearing bezel, twenty aircraft around London Heathrow with their callsigns, low arrivals in amber clustered near the centre, a coasting callsign prefixed with a tilde, a full hour of traffic history as a sparkline in the left card, and a Qantas 787-9 pinned in the right-hand card with its Perth to London route and a live instrument grid">
 
 <sub>Rendered by the firmware's own UI code in the <a href="desktop/README.md">desktop harness</a>,
 on synthetic traffic around a public demo location (London Heathrow) — a capture off a real panel
@@ -25,7 +25,25 @@ slot, and the count wins whenever there is one. The disc is ringed by a bearing 
 every 10°. The ground is the harness's synthetic stand-in for the map. On the panel it is real
 cartography: Esri World Dark Gray Base, see <a href="#data-sources">Data sources</a>.</sub>
 
+**[Quick start](#quick-start) · [Screens](#screens) · [Hardware](#hardware) · [Install](#install) · [Web console](#the-web-console) · [Data sources](#data-sources) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works)**
+
 </div>
+
+---
+
+## Quick start
+
+1. **Get the board:** a Waveshare ESP32-S3-Touch-LCD-7 ([details and where to buy](#hardware)).
+2. **Install:** open the [web flasher](https://mrronco.github.io/AirRadar/flasher/) in
+   desktop Chrome or Edge, plug in USB-C and press **Install**. It is for a first install
+   only, because it erases the settings.
+3. **Set it up on the panel:** Wi-Fi, then your location, then, optionally, a Web & API
+   password and your feeder's `aircraft.json` URL ([First boot](#first-boot)). No feeder?
+   It shows the sky from adsb.lol instead.
+4. **Set a Web & API password** (Settings › Network) before you use the console at
+   `http://airradar.local/` for updates or network changes. Later updates are the
+   signed `airradar-ota.bin` from [Releases](https://github.com/MrRonco/AirRadar/releases),
+   installed over the network ([Updating](#updating-an-installed-device)).
 
 ---
 
@@ -37,8 +55,8 @@ polls so the picture stays smooth, and enriches what it sees from a handful of k
 public APIs — airline, route, airframe, weather.
 
 It is a finished appliance, not a demo sketch. Provisioning, network config, OTA
-updates, a web console, Home Assistant integration and persistent caches all live on
-the device. The only things you supply are Wi-Fi, coordinates and a Web & API password.
+updates, a web console, Home Assistant integration and a persistent map cache all live
+on the device. The only things you supply are Wi-Fi, coordinates and a Web & API password.
 
 | | |
 |---|---|
@@ -50,6 +68,7 @@ the device. The only things you supply are Wi-Fi, coordinates and a Web & API pa
 | **Says what is coming toward you** | `NEAREST` is not just a distance. Closing traffic reads `9 KM IN 3 MIN`; anything on its way out reads `OUTBOUND`. Computed from data already on the wire — no network, no extra fetch. |
 | **Remembers the last hour** | A sparkline of aircraft-in-range per minute, so "is this busy or quiet?" has an answer. 60 bytes of RAM, repainted once a minute, nothing written to flash. |
 | **Says when it does not know** | Coasted positions are marked, a departed pin stops reporting `LIVE`, an unsynced clock says `SYNCING` rather than a plausible time, and a capped track list says `OF 57`. |
+| **Locked down by default** | Nothing that changes what the device runs or where it connects works from the network until you set a password on the panel, and until then the console does not say where the panel is. Firmware updates must be signed, and roll back on their own if the new version fails to start. Feed, route, tile and logo data is validated before it is used. |
 | **Runs headless too** | JSON API, Prometheus metrics, live screenshot endpoint, MQTT with Home Assistant auto-discovery, and signed OTA firmware updates over the network. |
 
 ---
@@ -220,10 +239,17 @@ curl -u admin -F "update=@airradar-ota.bin" http://airradar.local/update
 
 ### Home Assistant
 
-Enable MQTT in Integrations and AirRadar publishes retained discovery configs, so six
-sensors — aircraft in range, aircraft heard, feed rate, source, nearest aircraft and
-nearest distance — plus an **emergency squawk** binary sensor in the `safety` device
-class appear in Home Assistant with no YAML.
+Point AirRadar at your MQTT broker as `mqtt://user:pass@host:1883` (`user:pass@` and
+the port are optional; 1883 is the default). On the panel that is Settings › Network:
+the **Home Assistant** switch turns it on, and a long press on the row edits the URI.
+In the console, once a password is set, it is the *Integrations & firmware* section.
+It is plain MQTT, with no TLS, so keep the broker on your LAN.
+
+AirRadar then publishes retained discovery configs, so six sensors — aircraft in
+range, aircraft heard, feed rate, source, nearest aircraft and nearest distance — plus
+an **emergency squawk** binary sensor in the `safety` device class appear in Home
+Assistant with no YAML. The console password does not apply to MQTT: the nearest
+aircraft and its distance are published either way.
 
 ---
 
@@ -508,6 +534,26 @@ back in. A slower cloud cadence and support for `Retry-After` are planned for v7
 > **A map cached by an earlier version is not shown.** The first Esri fetch for each
 > range overwrites it in place. Until then the scope draws on the plain dark ground.
 > Nothing is deleted or written at upgrade.
+
+---
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Black screen or a boot loop after a build of your own | PSRAM must be **OPI** (`PSRAM=opi` in the FQBN). |
+| The flasher says *No serial data received* | Flip the board's **UART slide switch** and try again. |
+| Touch does nothing | This board sample latches the GT911 at 0x14: set `TOUCH_I2C_ADDR` in `firmware/AirRadar/src/hal/hal_display.cpp` and flash that build over USB. |
+| The Overview status reads `CLOUD · …`, not `LOCAL` or your feeder's name | The panel cannot reach your feeder. Check the feeder URL (Settings › Network › Feeder): on an adsb.im Pi, tar1090 is on port **8080** at `/data/aircraft.json`, and port 80 is its config app. A feeder on another VLAN needs a firewall pass rule to that port. `POST /api/probe` (needs the password) runs the fetch from the device and says which it is. |
+| `FEED · <reason>` in amber | The feeder answered, but its body could not be read. `airradar_feed_last_parse_error` in `/metrics` names the reason. |
+| The cloud view goes dark after about an hour | adsb.lol is rate-limiting the panel (**HTTP 429**, `airradar_cloud_last_failure{reason="http_status"}`). The panel backs off by itself ([Data sources](#data-sources)); your own feeder avoids it. |
+| No map, only a plain dark ground | `airradar_map_status{reason="..."}` in `/metrics` says why ([reference](docs/WEB_CONSOLE.md#metrics)). |
+| A *WEB CONSOLE OPEN* banner, and the console refuses changes | Set a Web & API password on the panel: Settings › Network › Web password. |
+| `/update` answers 403, 409 or 500 | 403: no password is set yet. 409: the last update is still on probation, so retry in a minute. 500: the image is not the signed `airradar-ota.bin` (a build of your own goes on over USB). |
+| `airradar_dns_redirect_missing 1`, or reboots on a Wi-Fi rejoin, after a build of your own | It was built from a stale build folder without the DNS fix. Rebuild with `--clean` ([From source](#from-source)). |
+| The caches never mount (`airradar_fs_ok` reads 0) | Erase the cache region only, as [`firmware/BUILD.md`](firmware/BUILD.md) §E.7 says; settings are kept. |
+
+More for the feeder and network side is in [`docs/HARDWARE.md`](docs/HARDWARE.md#network-example-setup--adapt-to-yours).
 
 ---
 
