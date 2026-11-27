@@ -20,6 +20,20 @@ name, the bare label or its IP); `Sec-Fetch-Site` must not say `cross-site` or
 present, must match that Host exactly. An origin check alone proves only that a
 requester agrees with itself, which under DNS rebinding it always does.
 
+**The console is plain HTTP.** The device's web server has no TLS, so every request
+and response crosses your network readable by anyone who can watch it: Basic auth is
+an encoding, not encryption, and the `admin` password travels with every request,
+just as home position and traffic travel in the responses once you are logged in.
+Use the console only on a network you trust, and do not reuse the password anywhere
+else. Someone who captures it can do whatever the console can: read the home
+position, the traffic list and `/screen.bmp`, change any setting, Wi-Fi and network
+included, and upload to `/update`. What it does not give them: `/update` still
+installs only images signed with the release key, so a captured password cannot put
+unsigned firmware on the panel; the stored Wi-Fi password and the `user:pass` of the
+feeder and MQTT URLs are never served back; and the touchscreen is never locked, so
+you can always set a new password there. MQTT is plain too (see the README's Home
+Assistant section).
+
 **Set a password.** A new device has none. Until one is set:
 
 - `/update`, `/forget`, `/wifi`, `/net`, `/integrations` and `/api/probe` answer
@@ -56,8 +70,12 @@ MQTT is not affected.
 **What stays visible without a password,** because the console and Home Assistant
 need it: the aircraft counts (in `/api/state` and `/metrics`), the weather at home
 (temperature, wind and conditions), the radar's range, the time zone, the source
-name and the device's own diagnostics. None of these is a position, but they are not
-nothing either. The time zone names a region. A very patient client could record the
+name and the device's own diagnostics. `GET /api/config` and the console page also
+show the Wi-Fi network name (SSID), the static-address settings, the feeder URL and
+the MQTT broker address (both URLs without their `user:pass`), so that the forms can
+show what is stored. None of these is a position, but they are not nothing either.
+The time zone names a region, and an SSID can be looked up in public Wi-Fi location
+databases. A very patient client could record the
 in-range count over days and match its steps against public flight tracks, or match
 the weather against a public forecast grid, and narrow your location to roughly a
 weather-model cell. If that matters to you, set a password: then every route needs it.

@@ -2,7 +2,9 @@
 
 AirRadar is maintained by one person, so the most useful contributions are
 bug reports with the details the issue form asks for, and small, focused
-changes. For anything larger, open an issue first so we can agree on the
+changes. Whatever you post, issues included, is public: leave out panel
+photos and captures, serial logs, coordinates, IP addresses, network names
+and your feeder's URL. For anything larger, open an issue first so we can agree on the
 approach before you spend time on it. Security problems go through
 [`SECURITY.md`](SECURITY.md), never a public issue.
 

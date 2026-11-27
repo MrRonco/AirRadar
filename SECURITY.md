@@ -51,7 +51,14 @@ serves.
 
 Already known and written down, so not new findings unless you can go
 further than the write-up: the items under "Open from the v7.3.0 review" in
-[`docs/ROADMAP.md`](docs/ROADMAP.md) and the known limitations under v7.3.0
-in [`docs/HISTORY.md`](docs/HISTORY.md). Among them: fetches use TLS without
-certificate checks, settings in flash are not encrypted (anyone with the
-board and a USB cable can read them), and the feeder on your LAN is trusted.
+[`docs/ROADMAP.md`](docs/ROADMAP.md), and these:
+
+- the web console is plain HTTP, so the Web & API password and everything
+  the console shows cross the LAN unencrypted
+  ([`docs/WEB_CONSOLE.md`](docs/WEB_CONSOLE.md#access-and-the-web--api-password));
+- without a password, the console still shows the Wi-Fi network name, the
+  address settings and the feeder and MQTT hosts;
+- fetches use TLS without certificate checks;
+- settings in flash are not encrypted, so anyone with the board and a USB
+  cable can read them;
+- the feeder on your LAN is trusted.

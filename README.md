@@ -68,7 +68,7 @@ on the device. The only things you supply are Wi-Fi, coordinates and a Web & API
 | **Says what is coming toward you** | `NEAREST` is not just a distance. Closing traffic reads `9 KM IN 3 MIN`; anything on its way out reads `OUTBOUND`. Computed from data already on the wire — no network, no extra fetch. |
 | **Remembers the last hour** | A sparkline of aircraft-in-range per minute, so "is this busy or quiet?" has an answer. 60 bytes of RAM, repainted once a minute, nothing written to flash. |
 | **Says when it does not know** | Coasted positions are marked, a departed pin stops reporting `LIVE`, an unsynced clock says `SYNCING` rather than a plausible time, and a capped track list says `OF 57`. |
-| **Locked down by default** | Nothing that changes what the device runs or where it connects works from the network until you set a password on the panel, and until then the console does not say where the panel is. Firmware updates must be signed, and roll back on their own if the new version fails to start. Feed, route, tile and logo data is validated before it is used. |
+| **Locked down by default** | Nothing that changes what the device runs or where it connects works from the network until you set a password on the panel, and until then the console serves no position. The console is plain HTTP, so the password guards it from other devices on a network you trust, not from someone watching that network ([details](docs/WEB_CONSOLE.md#access-and-the-web--api-password)). Firmware updates must be signed, so even a stolen password cannot install anything else, and they roll back on their own if the new version fails to start. Feed, route, tile and logo data is validated before it is used. |
 | **Runs headless too** | JSON API, Prometheus metrics, live screenshot endpoint, MQTT with Home Assistant auto-discovery, and signed OTA firmware updates over the network. |
 
 ---
@@ -189,8 +189,12 @@ password is set. In short:
   password), 8–64 printable ASCII characters, so whoever reaches the console first
   cannot lock you out.
 - **Without a password, it serves no position:** no home coordinates, no traffic list,
-  no `/screen.bmp`. Counts, the weather, the time zone and diagnostics stay visible, and
-  the reference says how much even those could narrow down where the panel is.
+  no `/screen.bmp`. Counts, the weather, the time zone, the Wi-Fi network name, the
+  address settings, the feeder URL and diagnostics stay visible, and the reference says
+  how much even those could narrow down where the panel is.
+- **It is plain HTTP, with no TLS.** The password crosses your network readable by
+  anyone watching it, so use the console only on a network you trust and do not reuse
+  the password. Even with it, `/update` installs only signed images.
 - **Failed logins back off:** a sixth wrong password from one address starts a lockout
   (**429**) of 30 s, doubling up to 15 min, and settings changes without a password are
   spaced out.

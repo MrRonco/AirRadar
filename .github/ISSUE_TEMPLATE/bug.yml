@@ -7,9 +7,11 @@ body:
       value: |
         **Before you post: this issue is public, and an ADS-B panel can give away where it is.**
         Do **not** include photos or screenshots of your panel, `/screen.bmp` captures,
-        `/api/state` output, your coordinates or location, IP addresses, network names
-        (SSIDs), host names or your feeder's URL. A capture with the clock on it is enough
-        to find a receiver. Replace such values with made-up ones (`airradar.local`,
+        `/api/state` or `/api/config` output, serial or console logs, your coordinates or
+        location, IP addresses, network names (SSIDs), host names or your feeder's URL.
+        Serial logs carry addresses, URLs and heap dumps; quote only the lines you need,
+        with those values replaced. A capture with the clock on it is enough to find a
+        receiver. Replace such values with made-up ones (`airradar.local`,
         `<feeder-ip>`, `<my-ssid>`).
 
         A security problem goes through private reporting instead: see `SECURITY.md`.
@@ -58,12 +60,14 @@ body:
     id: what
     attributes:
       label: What happened, and what did you expect?
+      description: No locations, addresses, network names or pasted logs; see the note at the top.
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
       label: Steps to reproduce
+      description: Use made-up values for any address, URL or network name.
       placeholder: |
         1.
         2.
