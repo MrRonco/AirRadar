@@ -168,7 +168,7 @@ TEST(wifi_rxpool_each_way_the_setting_can_fail_to_take_is_named) {
   CHECK_EQ((int)judge(m), (int)WRX_LAYOUT);
 }
 
-TEST(wifi_rxpool_verdict_names_match_the_readme) {
+TEST(wifi_rxpool_verdict_names_match_the_docs) {
   // airradar_wifi_rx_state{state=...}: docs/WEB_CONSOLE.md lists these spellings.
   CHECK_EQ(wifiRxVerdictName(WRX_HOLDS), "bound");
   CHECK_EQ(wifiRxVerdictName(WRX_DYN), "dyn");

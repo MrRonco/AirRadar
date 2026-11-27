@@ -1,13 +1,15 @@
 // R3-C4 (web half). /metrics prints airradar_feed_last_parse_error{reason=...}
-// from feedParseErrName(), and the README lists the reasons. Three of them
-// and "ok" were never executed by a test, so a typo in a label -- which a
-// Prometheus alert or a person matching on README text would silently miss
-// -- could not fail. Every value, against the README's spelling.
+// from feedParseErrName(), and the /metrics table in docs/WEB_CONSOLE.md (the
+// README's until v7.3.0) lists the reasons. Three of them and "ok" were never
+// executed by a test, so a typo in a label -- which a Prometheus alert or a
+// person matching on the documented text would silently miss -- could not
+// fail. Every value, against the documented spelling. (These first two tests
+// compare literals; they read no file.)
 #include "minitest.h"
 #include "logic/feed_policy.h"
 #include "logic/cloud_gate.h"
 
-TEST(metrics_feed_error_names_match_the_readme) {
+TEST(metrics_feed_error_names_match_the_docs) {
   CHECK_EQ(feedParseErrName(FPE_OK), "ok");
   CHECK_EQ(feedParseErrName(FPE_TRUNCATED), "truncated");
   CHECK_EQ(feedParseErrName(FPE_BAD_ELEMENT), "bad_element");
@@ -18,8 +20,8 @@ TEST(metrics_feed_error_names_match_the_readme) {
 }
 
 // Review M4: airradar_cloud_last_failure{reason=...} from cloudFailName(),
-// against the README's spelling. An out-of-range value reads "none".
-TEST(metrics_cloud_failure_names_match_the_readme) {
+// against the documented spelling. An out-of-range value reads "none".
+TEST(metrics_cloud_failure_names_match_the_docs) {
   CHECK_EQ(cloudFailName(CF_NONE), "none");
   CHECK_EQ(cloudFailName(CF_TRANSPORT), "transport");
   CHECK_EQ(cloudFailName(CF_HTTP_STATUS), "http_status");
@@ -46,11 +48,11 @@ static std::string slurp(const char* path) {
   return ss.str();
 }
 
-TEST(metrics_net_task_series_match_the_readme) {
+TEST(metrics_net_task_series_match_the_docs) {
   const std::string web = slurp("../../firmware/AirRadar/src/svc/web.cpp");
-  const std::string readme = slurp("../../docs/WEB_CONSOLE.md");
+  const std::string doc = slurp("../../docs/WEB_CONSOLE.md");
   CHECK(web.size() > 1000);
-  CHECK(readme.size() > 1000);   // the file exists and is not a stub
+  CHECK(doc.size() > 1000);   // the file exists and is not a stub
   struct Series { const char* name; const char* type; };
   const Series want[] = {
     {"airradar_net_tasks_started_total", "counter"},
@@ -69,7 +71,7 @@ TEST(metrics_net_task_series_match_the_readme) {
       minitest::fail(__FILE__, __LINE__, "web.cpp: no TYPE line for " + n);
     if (web.find("\"" + n + " %lu\\n\"") == std::string::npos)
       minitest::fail(__FILE__, __LINE__, "web.cpp: no sample line for " + n);
-    if (readme.find("| `" + n + "` |") == std::string::npos)
+    if (doc.find("| `" + n + "` |") == std::string::npos)
       minitest::fail(__FILE__, __LINE__, "docs/WEB_CONSOLE.md: no row for " + n);
   }
   // Nothing else under the prefix.
@@ -91,9 +93,9 @@ TEST(metrics_net_task_series_match_the_readme) {
 // its reason a fixed set of six (code review L2), each state's label checked
 // against that table's spelling of every verdict.
 #include "logic/wifi_rxpool.h"
-TEST(metrics_wifi_rx_series_match_the_readme) {
+TEST(metrics_wifi_rx_series_match_the_docs) {
   const std::string web = slurp("../../firmware/AirRadar/src/svc/web.cpp");
-  const std::string readme = slurp("../../docs/WEB_CONSOLE.md");
+  const std::string doc = slurp("../../docs/WEB_CONSOLE.md");
   struct Series { const char* name; const char* type; const char* fmt; };
   const Series want[] = {
     {"airradar_wifi_rx_bound", "gauge", " %d\\n"},
@@ -111,7 +113,7 @@ TEST(metrics_wifi_rx_series_match_the_readme) {
       minitest::fail(__FILE__, __LINE__, "web.cpp: no TYPE line for " + n);
     if (web.find("\"" + n + m.fmt + "\"") == std::string::npos)
       minitest::fail(__FILE__, __LINE__, "web.cpp: no sample line for " + n);
-    if (readme.find("| `" + n + "` |") == std::string::npos)
+    if (doc.find("| `" + n + "` |") == std::string::npos)
       minitest::fail(__FILE__, __LINE__, "docs/WEB_CONSOLE.md: no row for " + n);
   }
   for (size_t at = web.find("airradar_wifi_rx_"); at != std::string::npos;
@@ -126,7 +128,7 @@ TEST(metrics_wifi_rx_series_match_the_readme) {
   const WifiRxVerdict vs[] = {WRX_HOLDS, WRX_DYN, WRX_CSI, WRX_LEN, WRX_LAYOUT, WRX_UNREAD};
   for (WifiRxVerdict v : vs) {
     const std::string tok = std::string("`") + wifiRxVerdictName(v) + "`";
-    if (readme.find(tok) == std::string::npos)
+    if (doc.find(tok) == std::string::npos)
       minitest::fail(__FILE__, __LINE__, "docs/WEB_CONSOLE.md: no state " + tok);
   }
 }
