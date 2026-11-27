@@ -583,8 +583,10 @@ bounce buffers could not keep up even at idle: 322 late fills where the pass
 line was none, so the write test was never run. v7.3.0 therefore removes the
 writes at their source. Logos (24 slots) and routes (192 callsigns) are held
 in RAM only and fetched again after a reboot, one at a time as aircraft
-appear. The map cache is the one writer left, and it writes only when a range
-has to be fetched: a first install, a new range or a new location. A policy
+appear. The map cache is the one recurring writer left, and it writes only
+when a range has to be fetched: a first install, a new range or a new
+location. Saving a setting (NVS) and installing an update still write flash,
+once each, when they happen. A policy
 rule, `fatfs-owner`, now refuses FATFS calls outside the map cache's code. The RC3
 soak had logged 16 logo and 9 route-cache zero-pixel stalls in 21 hours; the
 RC5 24-hour soak logged none of either.

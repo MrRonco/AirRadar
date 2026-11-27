@@ -762,7 +762,8 @@ fixed overhead rather than bytes, so chunking makes small writes *worse*;
 frequency is the only lever. Logo and route saves were spread out — measured
 over 7.6 hours, from roughly one shake a minute to one an hour — and v7.3.0 removes
 them: logos and routes are RAM only, so the map cache, written after a range or
-location change, is the one flash writer left.
+location change, is the one recurring flash write left. Saving a setting (NVS) and
+installing an update still write flash, once each.
 
 **Corrected in v7.2.5: a viewing distance nobody had measured.** Two design reviews
 and six source comments reasoned from "read from 1–3 metres, ambient" — a figure this
