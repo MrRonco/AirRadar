@@ -457,19 +457,21 @@ HIGH, some at HEAD and some only in old commits.
 everything that changes what the device runs, where it connects or who can log
 in is refused until one is set, and the first password can only be set on the
 touchscreen. A web route that could set it would let whoever found the
-console first lock the owner out. Read-only pages, `/save` and pinning an
-aircraft stay open, as before. OTA gets both fixes now, rollback and signing,
+console first lock the owner out. Read-only pages and `/save` stay open.
+(Pinning an aircraft stayed open too at first; later review rounds put it,
+the traffic list and `/screen.bmp` behind the password, R2-S6 and R3-S3.) OTA gets both fixes now, rollback and signing,
 rather than one per release. History is to be rewritten, but only after this
 release has merged and soaked, and only with the owner's go-ahead.
 
 **What changed.** The work ran as three parallel packages in separate
 worktrees, each test-first: every fix began with a test that failed against
 v7.2.6. The decisions moved into a new host-testable layer, `src/logic/`,
-which ends at 263 host tests (241 on the logic layer, 22 linking the real
-`core/` and stream code) over 31 files, each above 96% line coverage, under ASan
-and UBSan.
+which held 263 host tests (241 on the logic layer, 22 linking the real
+`core/` and stream code) over 31 files when these packages merged, each above
+96% line coverage, under ASan and UBSan. By RC11 it was 585 + 44 tests over 52
+files (see "What RC11 showed").
 
-- *The console.* A panel banner, WEB CONSOLE OPEN · SET A PASSWORD IN SETTINGS,
+- *The console.* A panel banner, WEB CONSOLE OPEN · SETTINGS › NETWORK,
   stays up until a password exists, and passwords are 8–64 characters. Failed
   logins back off per address, from 30 s to 15 minutes; the touchscreen is
   never locked out. Every upstream string is escaped, the page runs under a
