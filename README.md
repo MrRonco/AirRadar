@@ -188,9 +188,9 @@ password is set. In short:
 - **The first password can only be set on the touchscreen** (Settings → NETWORK → Web
   password), 8–64 printable ASCII characters, so whoever reaches the console first
   cannot lock you out.
-- **Without a password, nothing it serves says where the panel is:** no home position,
-  no traffic list, no `/screen.bmp`. Counts, the weather and diagnostics stay visible,
-  and the reference says what even those could give away.
+- **Without a password, it serves no position:** no home coordinates, no traffic list,
+  no `/screen.bmp`. Counts, the weather, the time zone and diagnostics stay visible, and
+  the reference says how much even those could narrow down where the panel is.
 - **Failed logins back off:** a sixth wrong password from one address starts a lockout
   (**429**) of 30 s, doubling up to 15 min, and settings changes without a password are
   spaced out.
