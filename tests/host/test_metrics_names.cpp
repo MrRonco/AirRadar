@@ -32,7 +32,8 @@ TEST(metrics_cloud_failure_names_match_the_readme) {
 
 // Code review round 1, M4: the network-task series (rule 45). Their names are
 // literals in svc/web.cpp, which no host test links, so they are read from
-// the source: each is printed with its TYPE line and listed in the README,
+// the source: each is printed with its TYPE line and listed in the
+// /metrics table (docs/WEB_CONSOLE.md since v7.3.0; it was in the README),
 // and web.cpp prints no airradar_net_ series that is not here (a typo would
 // be a new name a Prometheus alert silently misses). Run from tests/host.
 #include <fstream>
@@ -47,9 +48,9 @@ static std::string slurp(const char* path) {
 
 TEST(metrics_net_task_series_match_the_readme) {
   const std::string web = slurp("../../firmware/AirRadar/src/svc/web.cpp");
-  const std::string readme = slurp("../../README.md");
+  const std::string readme = slurp("../../docs/WEB_CONSOLE.md");
   CHECK(web.size() > 1000);
-  CHECK(readme.size() > 1000);
+  CHECK(readme.size() > 1000);   // the file exists and is not a stub
   struct Series { const char* name; const char* type; };
   const Series want[] = {
     {"airradar_net_tasks_started_total", "counter"},
@@ -69,7 +70,7 @@ TEST(metrics_net_task_series_match_the_readme) {
     if (web.find("\"" + n + " %lu\\n\"") == std::string::npos)
       minitest::fail(__FILE__, __LINE__, "web.cpp: no sample line for " + n);
     if (readme.find("| `" + n + "` |") == std::string::npos)
-      minitest::fail(__FILE__, __LINE__, "README.md: no row for " + n);
+      minitest::fail(__FILE__, __LINE__, "docs/WEB_CONSOLE.md: no row for " + n);
   }
   // Nothing else under the prefix.
   for (size_t at = web.find("airradar_net_"); at != std::string::npos;
@@ -84,14 +85,15 @@ TEST(metrics_net_task_series_match_the_readme) {
 }
 
 // Rule 46: the Wi-Fi RX pool series. As above, read from the source: each
-// printed with its TYPE line and its sample format, listed in the README,
+// printed with its TYPE line and its sample format, listed in the /metrics
+// table in docs/WEB_CONSOLE.md,
 // and nothing else under the prefix. The bound is one unlabelled series and
 // its reason a fixed set of six (code review L2), each state's label checked
-// against the README's spelling of every verdict.
+// against that table's spelling of every verdict.
 #include "logic/wifi_rxpool.h"
 TEST(metrics_wifi_rx_series_match_the_readme) {
   const std::string web = slurp("../../firmware/AirRadar/src/svc/web.cpp");
-  const std::string readme = slurp("../../README.md");
+  const std::string readme = slurp("../../docs/WEB_CONSOLE.md");
   struct Series { const char* name; const char* type; const char* fmt; };
   const Series want[] = {
     {"airradar_wifi_rx_bound", "gauge", " %d\\n"},
@@ -110,7 +112,7 @@ TEST(metrics_wifi_rx_series_match_the_readme) {
     if (web.find("\"" + n + m.fmt + "\"") == std::string::npos)
       minitest::fail(__FILE__, __LINE__, "web.cpp: no sample line for " + n);
     if (readme.find("| `" + n + "` |") == std::string::npos)
-      minitest::fail(__FILE__, __LINE__, "README.md: no row for " + n);
+      minitest::fail(__FILE__, __LINE__, "docs/WEB_CONSOLE.md: no row for " + n);
   }
   for (size_t at = web.find("airradar_wifi_rx_"); at != std::string::npos;
        at = web.find("airradar_wifi_rx_", at + 1)) {
@@ -125,6 +127,6 @@ TEST(metrics_wifi_rx_series_match_the_readme) {
   for (WifiRxVerdict v : vs) {
     const std::string tok = std::string("`") + wifiRxVerdictName(v) + "`";
     if (readme.find(tok) == std::string::npos)
-      minitest::fail(__FILE__, __LINE__, "README.md: no state " + tok);
+      minitest::fail(__FILE__, __LINE__, "docs/WEB_CONSOLE.md: no state " + tok);
   }
 }

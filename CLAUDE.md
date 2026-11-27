@@ -11,7 +11,8 @@ that keep the renderer from fighting the panel DMA.
 
 | Looking for | Go to |
 |---|---|
-| What the project is, install, API reference | [`README.md`](README.md) |
+| What the project is, install, endpoint list | [`README.md`](README.md) |
+| Console access model, request bounds, `/metrics` series | [`docs/WEB_CONSOLE.md`](docs/WEB_CONSOLE.md) |
 | Exact build, FQBN, `lv_conf.h` placement | [`firmware/BUILD.md`](firmware/BUILD.md) |
 | Pin map, panel timings, GT911 reset sequence | [`docs/HARDWARE.md`](docs/HARDWARE.md) |
 | v7 module tree and the port's findings | [`docs/V7_PORT.md`](docs/V7_PORT.md) |

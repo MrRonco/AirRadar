@@ -760,8 +760,8 @@ written down so it is a decision rather than a surprise:
 - Without a password the read-only console stays open, but it no longer
   gives away home: no home lat/lon and no `/screen.bmp` (R2-S6), and since
   round 3 no traffic list either, only counts, and no `/api/select` (R3-S3).
-  The feeder URL needs a password too (R2-S4). All of it is stated in the
-  README.
+  The feeder URL needs a password too (R2-S4). All of it is stated in
+  [`WEB_CONSOLE.md`](WEB_CONSOLE.md).
 - Airline names lose accented letters, which the panel's fonts could never
   draw anyway.
 - The history rewrite is planned and waits for the owner.

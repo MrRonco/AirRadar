@@ -99,7 +99,9 @@ Base tiles (CARTO until v7.3.0). All keyless.
   a `url=` query string until v7.3.0, POST-only since) and `/api/stalls`
   (note 13). `/api/heapwalk` (note 12) is compiled in only with `AR_DIAG`,
   never in a release. HTTP Basic auth when a **Web & API password** is set;
-  the name was corrected in v7.2.5 because it never locked the panel.
+  the name was corrected in v7.2.5 because it never locked the panel. The
+  access model and every `/metrics` series are in
+  [`WEB_CONSOLE.md`](WEB_CONSOLE.md).
 * MQTT: Home Assistant discovery (sensors + emergency binary_sensor), LWT
   availability, 5 s state publish.
 
