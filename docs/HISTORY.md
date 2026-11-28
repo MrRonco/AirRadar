@@ -720,20 +720,25 @@ the reviews asked for each to be named in the release notes:
   `airradar_net_tasks_stuck`). Security review L-5, accepted at LOW for this
   release. The plan for v7.4 is a header deadline armed on each request over
   the reused socket, as the map tiles already have.
-- **[PLACEHOLDER: R2-1b. The owner decides this wording after the test that
-  runs outside this session. Do not publish this item as it stands, and do
-  not describe it as tested.]** The security review's provisional LOW: a LAN
-  client that sends a valid request line in many small segments might hold
-  Wi-Fi receive buffers for as long as the console waits for the rest of the
-  head. It is untested, and the v7.3.0 tag waits for that test.
+- *A slow request on the LAN might hold Wi-Fi receive buffers (R2-1b, LOW,
+  not tested).* A client on your LAN that sends a valid request line and then
+  dribbles the rest of its request head in many small segments might hold
+  some of the Wi-Fi driver's receive buffers for as long as the console waits
+  for that head. With enough of them it might pin the receive pool and slow
+  the feeder until it stops sending. It needs access to your LAN, but no
+  password. The form the security review first named, idle connections
+  (R2-1), was tested and refused at the first segment (above); this variant
+  was not tested for v7.3.0, and the owner chose to ship with it as a known
+  limit. A test is planned for v7.4.
 - *A multicast flood is tested only as far as it was run.* mDNS floods of up
   to 400 packets a second, beside eight idle console connections, cost the
-  panel no service on one access point.
-  A heavier flood, or a network configured differently, is untested.
+  panel no service on one home access point. The results depend on the
+  access point's multicast settings, so they hold for the network tested; a
+  heavier flood, or a network configured differently, is untested.
 - *Fetching a map range still shakes the screen while it is written.* After
   a first install or a location change, the four ranges are written one
-  after another, about 80 s of shaking on the main screen. Only that write
-  is left (above).
+  after another, about 80 s of shaking on the main screen. It is the one
+  recurring flash write left (above).
 - *The first update from v7.2.6 is the unprotected one.* Until the new image
   confirms itself, a reset brings back the previous one, and v7.2.6 accepts
   any image. Keep the panel powered until it has been on Wi-Fi for about

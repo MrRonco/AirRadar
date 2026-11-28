@@ -288,6 +288,18 @@ down; none blocks the release.
   and wants its map image and credit split out
   (code review C-L10). The vendored
   `third_party/tjpgd/ar_tjpgd.c` is 1,129 lines and kept whole on purpose.
+- **v7.4: test R2-1b, the slow-request variant of the flood finding.** A
+  LAN client that sends a valid request line and then dribbles the rest of
+  its head in small segments might hold Wi-Fi receive buffers while the
+  console waits for the head, and with enough of them pin the pool and slow
+  the feeder. Rated LOW and provisional by the security review; v7.3.0
+  ships with it untested (owner decision, 2026-11-28; HIL record 34 (h)).
+  The test runs under the flood test's existing review rules: predictions
+  written first, the security reviewer's review of the tool change, the
+  owner's OK and the existing caps. A confirmed result makes it MEDIUM.
+  Candidate levers if it is confirmed: a shorter deadline while the head is
+  incomplete, fewer request slots, or refusing a slot that has queued many
+  segments for few bytes.
 - **Release provenance and downgrades (release security review, INFO-1
   and INFO-2).** `tools/release-build.sh` does not refuse a dirty tree and
   its log records no commit or library versions, so a release is proved

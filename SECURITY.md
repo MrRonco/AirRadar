@@ -61,4 +61,8 @@ further than the write-up: the items under "Open from the v7.3.0 review" in
 - fetches use TLS without certificate checks;
 - settings in flash are not encrypted, so anyone with the board and a USB
   cable can read them;
-- the feeder on your LAN is trusted.
+- the feeder on your LAN is trusted;
+- a client on the LAN that sends its request head slowly, in many small
+  segments, might hold Wi-Fi receive buffers and slow the feed (R2-1b, LOW,
+  not tested in v7.3.0; see the known limitations in
+  [`docs/HISTORY.md`](docs/HISTORY.md)).
