@@ -17,3 +17,21 @@ void feederKick();
 // uppercased, e.g. "myfeeder.lan" -> "MYFEEDER").
 // Writes into g_localSrcName. Call at boot and when feedUrl changes.
 void feederUpdateSrcName();
+
+// Feed bodies that arrived (HTTP 200) but could not be used, since boot, and
+// the reason for the last one: "element_too_big", "truncated",
+// "no_aircraft_array", ... ("ok" if none yet). A failing LOCAL body is never
+// retried against the cloud (C7: the cloud query carries the home position),
+// so this is how the owner can tell "feed too large" from "feeder down".
+// For /metrics (WP-A). Safe from loop context.
+uint32_t feederParseFailures();
+const char* feederLastParseError();
+
+// Cloud fallback attempts that failed, since boot, and why the last one did:
+// "transport", "http_status", "framing_refused", "body_framing",
+// "body_budget" or "parse" ("none" if none yet). Counted in exactly one
+// place (logic/cloud_gate). Cloud parse failures are counted here and NOT in
+// feederParseFailures(), which stays the local feeder's. Safe from loop
+// context.
+uint32_t feederCloudFailures();
+const char* feederCloudLastFailure();

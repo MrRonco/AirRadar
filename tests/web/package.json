@@ -1,0 +1,13 @@
+{
+  "name": "airradar-web-tests",
+  "private": true,
+  "description": "Browser tests for the web flasher (docs/TESTING.md 4.9).",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "test": "node flasher.test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.0"
+  }
+}

@@ -26,5 +26,7 @@ docs/mockups/
 docs/V6_PLAN.md
 docs/V6_1_PLAN.md
 
-# Tile cache for firmware/tools/tintpreview.py
+# Tile cache for firmware/tools/tintpreview.py, and Python's bytecode (it
+# embeds the absolute source path)
 firmware/tools/.tilecache/
+__pycache__/

@@ -15,6 +15,7 @@
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include "../core/tracks.h"
+#include "../logic/mqtt_text.h"
 
 // ---------- file-local constants ----------
 static const uint16_t kDefaultPort       = 1883;
@@ -61,10 +62,13 @@ static bool mqttParseUri(const String& uri) {
     Serial.println("[mqtt] no broker URI configured");
     return false;
   }
+  // Logs carry scheme://host:port only. The configured URI may hold
+  // user:pass@, and v7.2.6 printed it whole on exactly these errors (C12).
+  char safe[96];
+  mqttUriForLog(uri.c_str(), safe, sizeof(safe));
   static const char* kScheme = "mqtt://";
   if (!uri.startsWith(kScheme)) {
-    Serial.printf("[mqtt] unsupported scheme in \"%s\" - only mqtt:// is supported\n",
-                  uri.c_str());
+    Serial.printf("[mqtt] unsupported scheme in \"%s\" - only mqtt:// is supported\n", safe);
     return false;
   }
   String rest = uri.substring(strlen(kScheme));
@@ -89,7 +93,7 @@ static bool mqttParseUri(const String& uri) {
   if (colon >= 0) {
     long p = rest.substring(colon + 1).toInt();
     if (p < 1 || p > 65535) {
-      Serial.printf("[mqtt] invalid port in \"%s\"\n", uri.c_str());
+      Serial.printf("[mqtt] invalid port in \"%s\"\n", safe);
       return false;
     }
     s_port = (uint16_t)p;
@@ -191,15 +195,19 @@ static void mqttPublishStates(uint32_t nowMs) {
   if (g_feedMsgRate >= 0.0f) snprintf(buf, sizeof(buf), "%.1f", g_feedMsgRate);
   else                       snprintf(buf, sizeof(buf), "-1");
   mqttPublishState("feed_rate", buf);
-  mqttPublishState("source", mqttSourceName(nowMs));
+  // Payloads Home Assistant displays hold [A-Za-z0-9 ._-] only: the source
+  // name comes from the configured feeder URL, the callsign off the ADS-B
+  // wire (logic/mqtt_text). Topics are fixed strings and carry neither.
+  char src[24];
+  if (!mqttSafeText(mqttSourceName(nowMs), src, sizeof(src))) strlcpy(src, "LOCAL", sizeof(src));
+  mqttPublishState("source", src);
 
   Track* nr = tracksNearest();
   if (nr) {
     char name[16];
-    const char* fl = nr->flight;
-    while (*fl == ' ') fl++;                       // callsigns are space-padded
-    snprintf(name, sizeof(name), "%s", *fl ? fl : nr->hex);
-    for (int i = (int)strlen(name) - 1; i >= 0 && name[i] == ' '; i--) name[i] = '\0';
+    if (!mqttSafeText(nr->flight, name, sizeof(name)) &&
+        !mqttSafeText(nr->hex, name, sizeof(name)))
+      strlcpy(name, "unknown", sizeof(name));
     mqttPublishState("nearest", name);
     snprintf(buf, sizeof(buf), "%.1f",
              haversineKm(g_set.homeLat, g_set.homeLon, nr->lat, nr->lon));

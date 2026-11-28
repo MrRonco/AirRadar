@@ -30,6 +30,11 @@ uint32_t millis(void);
 #include <algorithm>
 #include <chrono>
 
+// Flash strings are ordinary pointers on the ESP32 too (core/stall.cpp, R4-S2).
+#ifndef F
+#define F(s) (s)
+#endif
+
 // ---------- String ----------
 // Arduino's String over std::string. Only the methods the firmware actually
 // calls are here — the compiler will tell you if that set grows.
@@ -133,6 +138,9 @@ typedef void (*TaskFunction_t)(void*);
 inline int xTaskCreatePinnedToCore(TaskFunction_t, const char*, uint32_t, void*,
                                    unsigned, TaskHandle_t*, int) { return pdFAIL; }
 inline void vTaskDelete(TaskHandle_t) {}
+// The TLS gate records its holder for the heap trap (rule 44); one thread here.
+inline TaskHandle_t xTaskGetCurrentTaskHandle() { return nullptr; }
+inline const char* pcTaskGetName(TaskHandle_t) { return "loopTask"; }
 
 // ---------- time-of-day ----------
 // The real getLocalTime() blocks until NTP has produced a sane time. Here the

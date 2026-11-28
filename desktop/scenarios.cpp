@@ -11,6 +11,12 @@
 // live at the extremes: "-3072" fpm is 5 tabular digits, "-40" plus a unit is
 // the widest the weather row ever gets, and an empty sky is the state most
 // screens are never tested in.
+//
+// The traffic is invented around desktop/demo_home.h (London Heathrow) so it
+// is plausible there -- transatlantic heavies, European short-haul, a light
+// aircraft -- and it is placed by bearing and distance, never copied off a
+// feeder. A real capture's callsigns, distances and time are enough to find
+// the receiver; these are not anyone's receiver.
 #include <cstring>
 #include <cmath>
 #include "Arduino.h"
@@ -68,6 +74,8 @@ const char* scenarioName(int n) {
     case SCN_COASTING:  return "all coasting / stale feed";
     case SCN_NOTIME:    return "no NTP yet";
     case SCN_LEFTRING:  return "pinned target has left the range ring";
+    case SCN_SHOWCASE:  return "showcase (busy sky, for published images)";
+    case SCN_CLOUD:     return "cloud fallback (adsb.lol, healthy)";
     default:            return "?";
   }
 }
@@ -103,9 +111,9 @@ void scenarioApply(int n) {
       break;
 
     case SCN_EMERGENCY:
-      put(0, "c04a11", "ACA337", "AIR CANADA", "A320", "C-FCQX", 34000, 431, 273, 64,  70, 109, "7600", "YUL", "YEG");
-      put(1, "a1b2c3", "UAL770", "UNITED AIRLINES INC", "B739", "N37502", 40000, 452, 190, 0, 200, 178);
-      put(2, "c01234", "JZA434", "Jazz Aviation LP", "CRJ9", "C-GJZQ", 21000, 388, 95, -900, 320, 88);
+      put(0, "c04a11", "ACA337", "AIR CANADA", "B77W", "C-FSYN", 34000, 431, 273, 64,  70, 109, "7600", "YYZ", "LHR");
+      put(1, "a1b2c3", "UAL770", "UNITED AIRLINES INC", "B763", "N37502", 40000, 452, 190, 0, 200, 178);
+      put(2, "4ca123", "EIN434", "Aer Lingus", "A320", "EI-SYN", 21000, 388, 95, -900, 320, 88);
       strlcpy(g_selHex, "c04a11", sizeof(g_selHex));
       g_heardCount = 3;
       break;
@@ -121,16 +129,16 @@ void scenarioApply(int n) {
       break;
 
     case SCN_CROWDED: {
-      static const char* ops[6] = {"AIR CANADA", "WESTJET", "Porter Airlines",
-                                   "UNITED AIRLINES INC", "Jazz Aviation LP", ""};
+      static const char* ops[6] = {"BRITISH AIRWAYS", "easyJet", "Ryanair",
+                                   "UNITED AIRLINES INC", "Aer Lingus", ""};
       // AR_MAX_TRACKS aircraft, not 30 -- the interesting case is the table
       // exactly full, because that is when the feeder starts discarding and
       // the CAPPED disclosure has to appear.
       for (int i = 0; i < AR_MAX_TRACKS; i++) {
         char hex[8], fl[12];
-        snprintf(hex, sizeof(hex), "c0%04x", i);
-        snprintf(fl, sizeof(fl), "%s%03d", (i % 3 == 0) ? "ACA" : (i % 3 == 1) ? "WJA" : "POE", i);
-        put(i, hex, fl, ops[i % 6], "A320", "C-FABC",
+        snprintf(hex, sizeof(hex), "40%04x", i);
+        snprintf(fl, sizeof(fl), "%s%03d", (i % 3 == 0) ? "BAW" : (i % 3 == 1) ? "EZY" : "RYR", i);
+        put(i, hex, fl, ops[i % 6], "A320", "G-SYNA",
             3000 + i * 1400, 260 + i * 6, (float)(i * 12 % 360),
             (i % 5 - 2) * 700, (float)(i * 12 % 360), 15.0f + i * 7.5f);
       }
@@ -140,8 +148,8 @@ void scenarioApply(int n) {
     }
 
     case SCN_COASTING:
-      put(0, "c04a11", "ACA184", "AIR CANADA", "A321", "C-GJWO", 33000, 472, 137, 0, 60, 147);
-      put(1, "a1b2c3", "DAL298", "DELTA AIR LINES INC", "B738", "N3746H", 37000, 445, 250, 0, 240, 96);
+      put(0, "406a11", "BAW184", "BRITISH AIRWAYS", "A321", "G-SYNB", 33000, 472, 137, 0, 60, 147);
+      put(1, "a1b2c3", "DAL298", "DELTA AIR LINES INC", "A332", "N3746H", 37000, 445, 250, 0, 240, 96);
       // Older than AR_STALE_TRACK_MS: both should render translucent and the
       // Overview should show a COASTING count.
       g_tracks[0].lastApiMs = millis() - 40000;
@@ -158,11 +166,11 @@ void scenarioApply(int n) {
       // The pinned aircraft is OUTSIDE the ring. tracksFindByHex() has no
       // range test but the scope loop does, so the card stays populated while
       // the disc shows no blip -- the two halves of the instrument disagreeing.
-      put(0, "c04a11", "ACA184", "AIR CANADA", "A321", "C-GJWO", 33000, 472, 137, 0,
-          60, 268, "1200", "YVR", "YYZ");                    // 268 km, ring is 250
-      put(1, "a1b2c3", "DAL298", "DELTA AIR LINES INC", "B738", "N3746H",
-          37000, 445, 250, -640, 240, 96, "1200", "ATL", "SEA");
-      strlcpy(g_selHex, "c04a11", sizeof(g_selHex));         // pinned, out of range
+      put(0, "406a11", "BAW184", "BRITISH AIRWAYS", "A321", "G-SYNB", 33000, 472, 137, 0,
+          60, 268, "1200", "LHR", "CPH");                    // 268 km, ring is 250
+      put(1, "a1b2c3", "DAL298", "DELTA AIR LINES INC", "A332",
+          "N3746H", 37000, 445, 250, -640, 240, 96, "1200", "AMS", "ATL");
+      strlcpy(g_selHex, "406a11", sizeof(g_selHex));         // pinned, out of range
       g_heardCount = 2;
       break;
 
@@ -173,16 +181,81 @@ void scenarioApply(int n) {
       g_heardCount = 0;
       break;
 
+    case SCN_SHOWCASE: {
+      // What the README leads with: a busy afternoon, declutter under load, a
+      // few coasting marks and a long-haul arrival pinned so the right card is
+      // full. Bearings follow the real geography loosely -- holding stacks
+      // NE/SE/SW, departures west, transatlantic tracks NW, Gatwick south.
+      struct S { const char *hex, *fl, *op, *ty, *reg; int alt; float gs, trk;
+                 int vs; float brg, km; const char *o, *d; };
+      static const S sky[] = {
+        {"7c4a21", "QFA9",   "QANTAS AIRWAYS",      "B789", "VH-SYN", 14000, 318, 292, -1600, 118,  64, "PER", "LHR"},
+        {"406a1b", "BAW12K", "BRITISH AIRWAYS",     "A388", "G-SYNC",  9000, 255, 268, 2400,  262,  31, "LHR", "LAX"},
+        {"4007f3", "VIR3N",  "VIRGIN ATLANTIC",     "A35K", "G-SYND", 24000, 410, 300, 1800,  292,  88, "LHR", "JFK"},
+        {"896180", "UAE1",   "EMIRATES",            "A388", "A6-SYN",  7000, 220,  95,  -700,  48,  27, "DXB", "LHR"},
+        {"3c6a12", "DLH4TL", "Lufthansa",           "A20N", "D-ASYN", 11000, 280, 285, -1100, 102, 46, "FRA", "LHR"},
+        {"484f2a", "KLM1001","KLM",                 "E190", "PH-SYN",  8000, 240, 250,  -800,  74, 33, "AMS", "LHR"},
+        {"39a4d1", "AFR1680","AIR FRANCE",          "A320", "F-HSYN", 36000, 450, 340,     0, 160, 120, "CDG", "DUB"},
+        {"4ca7b1", "EIN162", "Aer Lingus",          "A321", "EI-SYN",  6000, 210,  85,  -900, 236, 25, "DUB", "LHR"},
+        {"c04a11", "ACA858", "AIR CANADA",          "B77W", "C-FSYN", 38000, 488, 110,  -200, 300, 190, "YVR", "LHR"},
+        {"a1b2c3", "AAL106", "AMERICAN AIRLINES",   "B77W", "N7SYN",  35000, 470, 118,     0, 284, 228, "JFK", "LHR"},
+        {"ab12cd", "UAL901", "UNITED AIRLINES INC", "B763", "N6SYN",  34000, 462, 112,  -400, 312, 176, "IAD", "LHR"},
+        {"4b1803", "SWR3MV", "SWISS",               "A221", "HB-SYN", 26000, 390, 128,  1900,  132, 95, "LHR", "ZRH"},
+        {"406b44", "EZY81RP","easyJet",             "A320", "G-SYNE",  4000, 220, 190,  2100, 178, 41, "LGW", "PMI"},
+        {"4d2219", "RYR4KZ", "Ryanair",             "B38M", "EI-SYM", 31000, 444,  58,     0,  24, 70, "STN", "CPH"},
+        {"471f8b", "QTR7",   "QATAR AIRWAYS",       "B77W", "A7-SYN", 17000, 330, 296, -1500,  98, 140, "DOH", "LHR"},
+        {"43ea87", "GSYNA",  "",                    "C172", "G-SYNA",  2400, 104, 290,   300, 205, 14, "",    ""},
+        {"4b1a91", "THY1ZA", "TURKISH AIRLINES",    "A333", "TC-SYN", 37000, 470, 120,     0,  60, 205, "LHR", "IST"},
+        {"461f2e", "FIN7AX", "Finnair",             "A359", "OH-SYN", 39000, 495,  48,     0,  20, 236, "LHR", "HEL"},
+        {"4ac9e1", "SAS1504","SAS",                 "A20N", "SE-SYN", 33000, 452, 232,  -900,  52, 170, "CPH", "LHR"},
+        {"4951d2", "TAP1366","TAP AIR PORTUGAL",    "A21N", "CS-SYN", 30000, 438, 205,  -300, 196, 182, "LHR", "LIS"},
+      };
+      const int n = (int)(sizeof(sky) / sizeof(sky[0]));
+      for (int i = 0; i < n; i++)
+        put(i, sky[i].hex, sky[i].fl, sky[i].op, sky[i].ty, sky[i].reg, sky[i].alt,
+            sky[i].gs, sky[i].trk, sky[i].vs, sky[i].brg, sky[i].km, "1200",
+            sky[i].o, sky[i].d);
+      strlcpy(g_tracks[0].squawk, "4721", sizeof(g_tracks[0].squawk));
+      strlcpy(g_tracks[0].year, "2018", sizeof(g_tracks[0].year));
+      strlcpy(g_tracks[0].desc, "BOEING 787-9", sizeof(g_tracks[0].desc));
+      // Three out at the edge of coverage have not been heard for a while, so
+      // they coast -- the tilde marks are part of what the image has to show.
+      g_tracks[10].lastApiMs = millis() - 31000;
+      g_tracks[17].lastApiMs = millis() - 26000;
+      g_tracks[19].lastApiMs = millis() - 44000;
+      strlcpy(g_selHex, "7c4a21", sizeof(g_selHex));
+      g_heardCount = 23;
+      g_feedMsgRate = 61.0f;
+      g_wx.tempC = 14.0f; g_wx.windKmh = 19.0f; g_wx.windDirDeg = 240; g_wx.wmoCode = 2;
+      break;
+    }
+
+    case SCN_CLOUD:
+      // The feeder is unreachable and adsb.lol answers: fresh traffic, no
+      // STALE, no feeder rate (that is the local feeder's own stats). The
+      // state the ODbL credit exists for -- scenario 6 is cloud too, but
+      // stale, so it shows the credit beside a STALE status line.
+      put(0, "c04a11", "ACA184", "AIR CANADA", "B789", "C-FSYN", 33000, 472, 137, 0,   60, 147, "1200", "LHR", "YYZ");
+      put(1, "a1b2c3", "DAL298", "DELTA AIR LINES INC", "A332", "N3746H", 37000, 445, 250, -640, 240, 96, "1200", "AMS", "ATL");
+      put(2, "3c6a12", "DLH239", "Lufthansa", "A20N", "D-ASYN", 21000, 388, 95, 1200, 320, 52, "1200", "LHR", "FRA");
+      put(3, "484f2a", "KLM264", "KLM", "E195", "PH-SYN", 39000, 484, 110, -64, 285, 168);
+      strlcpy(g_selHex, "c04a11", sizeof(g_selHex));
+      g_feedIsLocal = false;
+      g_feedMsgRate = -1.0f;
+      g_lastGoodApply = millis() - 3000;       // "CLOUD · 3s"
+      g_heardCount = 4;
+      break;
+
     case SCN_TYPICAL:
     default:
-      put(0, "c04a11", "ACA184", "AIR CANADA", "A321", "C-GJWO", 33000, 472, 137, 0,   60, 147, "1200", "YVR", "YYZ");
-      put(1, "a1b2c3", "DAL298", "DELTA AIR LINES INC", "B738", "N3746H", 37000, 445, 250, -640, 240, 96, "1200", "ATL", "SEA");
-      put(2, "c01234", "JZA239", "Jazz Aviation LP", "CRJ9", "C-GJZQ", 21000, 388, 95, 1200, 320, 52);
-      put(3, "4ca7b1", "EIN122", "Aer Lingus", "A333", "EI-EDY", 37000, 505, 275, 0,  15, 205);
-      put(4, "c06f2a", "POE264", "Porter Airlines Inc.", "E195", "C-GKQN", 39000, 484, 110, -64, 285, 168);
+      put(0, "c04a11", "ACA184", "AIR CANADA", "B789", "C-FSYN", 33000, 472, 137, 0,   60, 147, "1200", "LHR", "YYZ");
+      put(1, "a1b2c3", "DAL298", "DELTA AIR LINES INC", "A332", "N3746H", 37000, 445, 250, -640, 240, 96, "1200", "AMS", "ATL");
+      put(2, "3c6a12", "DLH239", "Lufthansa", "A20N", "D-ASYN", 21000, 388, 95, 1200, 320, 52, "1200", "LHR", "FRA");
+      put(3, "4ca7b1", "EIN122", "Aer Lingus", "A333", "EI-SYN", 37000, 505, 275, 0,  15, 205, "1200", "DUB", "JFK");
+      put(4, "484f2a", "KLM264", "KLM", "E195", "PH-SYN", 39000, 484, 110, -64, 285, 168);
       // Inbound: track 290 against a bearing of 130 is closing at cos(160) of
       // its ground speed, so this exercises the approach readout.
-      put(5, "a99887", "N512BA", "", "C172", "N512BA", 4200, 104, 290, 300, 130, 23);
+      put(5, "43ea87", "GSYNA", "", "C172", "G-SYNA", 4200, 104, 290, 300, 130, 23);
       strlcpy(g_selHex, "c04a11", sizeof(g_selHex));
       g_heardCount = 8;
       break;

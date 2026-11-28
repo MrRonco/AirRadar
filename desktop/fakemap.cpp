@@ -16,16 +16,26 @@
 // CALIBRATED, not invented -- and this cost a wrong answer to find. The first
 // version was a smooth value-noise field scaled to 0..150, which put its mean
 // input luminance at 76. Real CARTO dark_nolabels tiles measure a mean of
-// **19**, with a strongly BIMODAL distribution: water at 9, land at 38, and a
-// maximum of 41 across a whole z8 mosaic. The harness was therefore showing a
+// **19**, with a strongly BIMODAL distribution: LAND at 9 (57% of pixels),
+// WATER at 38 (21%), and a maximum of 41 across a whole z8 mosaic. (Until
+// v7.3.0 this comment, the constants below and CLAUDE.md had land and water
+// swapped, so the harness drew water darker than land -- the opposite of
+// the panel, under CARTO and under Esri's toned ground alike.) The harness was therefore showing a
 // ground four times brighter than the panel's, and a smooth gradient where the
 // real thing is two flat tones with a fine feature network on top. Anything
 // judged against it -- "is the map too loud", "can I still see it" -- was
 // being judged against the wrong picture.
 //
-// The constants below are measured off a 5x3 z8 dark_nolabels mosaic at the
-// synthetic home. Re-measure if AR_TILE_STYLE ever changes again.
+// Since v7.3.0 the constants below are Esri World Dark Gray Base AFTER its
+// tone (config.h AR_TILE_TONE_*), measured with tintpreview.py at the London
+// demo home, range 100, z8, whole 5x3 mosaic: land 12 (56% of pixels),
+// water 45 (40%), roads and borders BELOW land (0-8, 2.9%), mean 25.1,
+// max 60. Same polarity as CARTO's, other levels.
+//
+// fakeMapLoadRaw() is the other way in: a real ground rendered by
+// firmware/tools/tintpreview.py --rgb565, for images that will be published.
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include "Arduino.h"
@@ -44,18 +54,22 @@ static const int   TINT_R_PCT = 32,  TINT_R_ADD = 7;
 static const int   TINT_G_PCT = 62,  TINT_G_ADD = 14;
 static const int   TINT_B_PCT = 105, TINT_B_ADD = 26;
 
-// Measured off a 5x3 z8 dark_nolabels mosaic: mean 19, median 13, p25 9,
-// p75 38, max 41.
-static const float LUM_WATER   = 9.0f;
-static const float LUM_LAND    = 38.0f;
-static const float LUM_FEATURE = 5.0f;
-static const float LAND_EDGE0  = 0.47f;   // noise value where the coast starts
-static const float LAND_EDGE1  = 0.55f;   //  ... and where it is fully land
+// Esri, toned, London z8 (above): land 12, water 45; the feature network
+// darkens land by up to 4 (the tone sends Esri's light roads below its land).
+// The coast edges are the noise field's 40th and 44th percentiles, so the
+// ground is 40% water, 56% land and a 4% coastline blend, as measured.
+static const float LUM_WATER   = 45.0f;
+static const float LUM_LAND    = 12.0f;
+static const float LUM_FEATURE = -4.0f;   // on land only
+static const float LAND_EDGE0  = 0.474f;  // noise value where the coast starts
+static const float LAND_EDGE1  = 0.488f;  //  ... and where it is fully land
 
 static uint16_t*    s_buf = nullptr;
 static lv_img_dsc_t s_dsc;
 static uint32_t     s_gen = 0;
 static int          s_lumNum = 11, s_lumDen = 10;   // TINT_LUM_NUM/DEN under test
+static uint16_t*    s_raw = nullptr;   // a loaded real ground, kept so a rebuild
+                                        //  re-engraves the bezel on the same map
 
 // Deterministic value noise — same field every run, so a layout change is the
 // only thing that can differ between two screenshots.
@@ -89,15 +103,22 @@ void fakeMapBuild() {
     s_dsc.data      = (const uint8_t*)s_buf;
   }
   const int   cx = MAP_W / 2, cy = MAP_H / 2;
+  if (s_raw) {
+    memcpy(s_buf, s_raw, (size_t)MAP_W * MAP_H * 2);
+    bezelRasterise(s_buf, MAP_W, MAP_H, cx, cy, SCOPE_R);
+    s_gen++;
+    return;
+  }
   const float rIn = (float)(SCOPE_R - MAP_DIM_FEATHER);
   const float rOut = (float)(SCOPE_R + MAP_DIM_FEATHER);
 
   for (int y = 0; y < MAP_H; y++) {
     for (int x = 0; x < MAP_W; x++) {
       // Two octaves decide WHERE the coastline is; they do not set brightness.
-      // CARTO's dark tiles are not a continuous field, they are two flat tones
-      // with a thin feature network drawn over them, so the noise is
-      // thresholded into water/land with a soft edge rather than used directly.
+      // The provider's dark tiles (CARTO's, and Esri's after its tone) are not
+      // a continuous field, they are two flat tones with a thin feature
+      // network drawn over them, so the noise is thresholded into water/land
+      // with a soft edge rather than used directly.
       float n = vnoise(x / 96.0f, y / 96.0f, 7u) * 0.68f +
                 vnoise(x / 31.0f, y / 31.0f, 19u) * 0.32f;
       float land = (n - LAND_EDGE0) / (LAND_EDGE1 - LAND_EDGE0);
@@ -107,7 +128,7 @@ void fakeMapBuild() {
       // the resample aliases against on the device, so it has to be present.
       const float feat = vnoise(x / 6.5f, y / 6.5f, 31u);
       int lum = (int)(LUM_WATER + (LUM_LAND - LUM_WATER) * land
-                      + feat * LUM_FEATURE);
+                      + feat * LUM_FEATURE * land);
       lum = lum * s_lumNum / s_lumDen;             // the knob under test
       if (lum > 255) lum = 255;
 
@@ -135,6 +156,30 @@ void fakeMapBuild() {
   s_gen++;
 }
 
+// Loads an 800x480 little-endian RGB565 dump. The tint and the coverage lens
+// are already in it (tintpreview.py runs maptiles.cpp's arithmetic); only the
+// bezel is added here, which is the same order the map task uses on the device.
+bool fakeMapLoadRaw(const char* path) {
+  const size_t bytes = (size_t)MAP_W * MAP_H * 2;
+  FILE* f = fopen(path, "rb");
+  if (!f) { fprintf(stderr, "--map: cannot open %s\n", path); return false; }
+  uint16_t* raw = (uint16_t*)malloc(bytes);
+  const size_t got = raw ? fread(raw, 1, bytes, f) : 0;
+  const bool extra = fgetc(f) != EOF;
+  fclose(f);
+  if (got != bytes || extra) {
+    fprintf(stderr, "--map: %s is not a %dx%d RGB565 dump (%zu bytes)\n",
+            path, MAP_W, MAP_H, got);
+    free(raw);
+    return false;
+  }
+  free(s_raw);
+  s_raw = raw;
+  fakeMapBuild();
+  return s_buf != nullptr;
+}
+
 uint16_t*           fakeMapBuf()   { return s_buf; }
 const lv_img_dsc_t* fakeMapImage() { return s_buf ? &s_dsc : nullptr; }
+
 uint32_t            fakeMapGen()   { return s_gen; }

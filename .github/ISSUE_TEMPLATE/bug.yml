@@ -1,0 +1,90 @@
+name: Bug report
+description: Something on the panel, the web console or the flasher does not work as described.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Before you post: this issue is public, and an ADS-B panel can give away where it is.**
+        Do **not** include photos or screenshots of your panel, `/screen.bmp` captures,
+        `/api/state` or `/api/config` output, serial or console logs, your coordinates or
+        location, IP addresses, network names (SSIDs), host names or your feeder's URL.
+        Serial logs carry addresses, URLs and heap dumps; quote only the lines you need,
+        with those values replaced. A capture with the clock on it is enough to find a
+        receiver. Replace such values with made-up ones (`airradar.local`,
+        `<feeder-ip>`, `<my-ssid>`).
+
+        A security problem goes through private reporting instead: see `SECURITY.md`.
+  - type: input
+    id: version
+    attributes:
+      label: Firmware version
+      description: Settings › System on the panel, or the web console's footer.
+      placeholder: "7.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How was it installed?
+      options:
+        - Web flasher (first install)
+        - Signed update (airradar-ota.bin) from a release
+        - A build of my own, over USB
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Aircraft source while it happened
+      description: The Overview card's status row reads LOCAL (or your feeder's name), or CLOUD.
+      options:
+        - My own feeder (local)
+        - adsb.lol fallback (cloud)
+        - Both, it switched
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: feeder
+    attributes:
+      label: Feeder software
+      description: For example readsb/tar1090 on adsb.im, PiAware, dump1090-fa. No URLs or addresses.
+  - type: input
+    id: board
+    attributes:
+      label: Board
+      description: The Waveshare ESP32-S3-Touch-LCD-7 revision printed on the board, if you know it.
+      placeholder: "Rev 1.2"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: No locations, addresses, network names or pasted logs; see the note at the top.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use made-up values for any address, URL or network name.
+      placeholder: |
+        1.
+        2.
+  - type: textarea
+    id: metrics
+    attributes:
+      label: Relevant /metrics lines
+      description: |
+        Only the series that bear on the problem, for example `airradar_map_status`,
+        `airradar_feed_last_parse_error`, `airradar_cloud_last_failure` or the
+        `airradar_wifi_*` and `airradar_heap_*` lines. Never the whole page next to
+        `/api/state`, and never anything with a position in it.
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I have removed locations, coordinates, panel photos and screenshots, IP addresses, network names and host names from this report.
+          required: true

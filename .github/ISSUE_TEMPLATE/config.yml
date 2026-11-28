@@ -1,0 +1,8 @@
+# Blank issues stay enabled: this form is for bugs only, and a blank issue is
+# the one way to ask a question or suggest a feature. It shows none of the
+# form's privacy note, so CONTRIBUTING.md repeats it.
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/MrRonco/AirRadar/security/advisories/new
+    about: Privately, through GitHub's vulnerability reporting. Never in a public issue.

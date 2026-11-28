@@ -42,9 +42,13 @@ extern "C" time_t ar_harness_time(time_t* t) {
 }
 
 static const std::chrono::steady_clock::time_point kT0 = std::chrono::steady_clock::now();
+// A check can jump the clock forward (a 15 s connect timeout without waiting
+// 15 s). Every millis() reader sees the jump, LVGL included.
+static uint32_t s_skewMs = 0;
+void harnessAdvanceMs(uint32_t ms) { s_skewMs += ms; }
 extern "C" uint32_t millis(void) {
   using namespace std::chrono;
-  return (uint32_t)duration_cast<milliseconds>(steady_clock::now() - kT0).count();
+  return s_skewMs + (uint32_t)duration_cast<milliseconds>(steady_clock::now() - kT0).count();
 }
 
 int SerialShim::printf(const char* f, ...) {
@@ -65,7 +69,6 @@ size_t strlcpy(char* dst, const char* src, size_t cap) {
 }
 
 // ---------- network + flash modules: no-ops ----------
-void logosBegin() {}
 void logosLoop(uint32_t) {}
 void logosRequest(const char*) {}
 LogoState logosGet(const char*, const lv_img_dsc_t** out) { if (out) *out = nullptr; return LOGO_MISS; }
@@ -86,19 +89,19 @@ void feederKick() {}
 void feederUpdateSrcName() {}
 
 void enrichLoop(uint32_t) {}
-void enrichRequestRoute(const char*, const char*) {}
+RouteReq enrichRequestRoute(const char*, const char*) { return RREQ_DONE; }
 void enrichRouteWalk(uint32_t) {}
 void enrichRouteCacheBegin() {}
-void enrichRouteCacheFlush(uint32_t) {}
 bool enrichApplyRoute() { return false; }
 void enrichKickWeather() {}
 
 // The base map is synthetic but present — see fakemap.cpp for why that matters.
-void mapBegin() { fakeMapBuild(); }
-void mapLoop(uint32_t) {}
+void mapBegin(bool) { fakeMapBuild(); }
+void mapLoop(uint32_t, bool) {}
 void mapRequestRefresh() { fakeMapBuild(); }
 const lv_img_dsc_t* mapImage() { return fakeMapImage(); }
 uint32_t mapGeneration() { return fakeMapGen(); }
+MapCredit mapImageCredit() { return fakeMapImage() ? MAPCR_PROVIDER : MAPCR_NONE; }
 uint16_t* mapCleanBuf() { return fakeMapBuf(); }
 uint16_t* mapShowBuf(bool) { return nullptr; }
 void mapPublishShow(const lv_area_t*) {}

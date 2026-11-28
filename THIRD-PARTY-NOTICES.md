@@ -17,6 +17,7 @@ Full licence texts are in [`LICENSES/`](LICENSES/).
 |---|---|---|
 | [LVGL](https://lvgl.io) 8.3.11 | MIT | [`MIT-LVGL.txt`](LICENSES/MIT-LVGL.txt) |
 | [LovyanGFX](https://github.com/lovyan03/LovyanGFX) 1.2.25 | BSD-2-Clause (FreeBSD) | [`BSD-2-Clause-LovyanGFX.txt`](LICENSES/BSD-2-Clause-LovyanGFX.txt) |
+| [TJpgDec](http://elm-chan.org/fsw/tjpgd/00index.html) R0.01c by ChaN, as modified for LovyanGFX 1.2.25, vendored and patched in `firmware/AirRadar/src/third_party/tjpgd/` (decodes the base-map tiles) | ChaN's TJpgDec licence (permissive; retain the notice) + BSD-2-Clause for the LovyanGFX changes | [`TJpgDec-ChaN.txt`](LICENSES/TJpgDec-ChaN.txt) |
 | [ArduinoJson](https://arduinojson.org) 6.21.6 | MIT | [`MIT-ArduinoJson.txt`](LICENSES/MIT-ArduinoJson.txt) |
 | [PubSubClient](https://github.com/knolleary/pubsubclient) 2.8 | MIT | [`MIT-PubSubClient.txt`](LICENSES/MIT-PubSubClient.txt) |
 | [arduino-esp32](https://github.com/espressif/arduino-esp32) core 3.3.10 | LGPL-2.1-or-later | [`LGPL-2.1.txt`](LICENSES/LGPL-2.1.txt) |
@@ -36,9 +37,39 @@ relink AirRadar against a modified core is in
 
 ---
 
+## Web flasher (served from GitHub Pages)
+
+[`flasher/vendor/esp-web-tools-10.4.0/`](flasher/vendor/esp-web-tools-10.4.0/) is
+the unmodified `dist/web` tree of the npm package
+[`esp-web-tools`](https://github.com/esphome/esp-web-tools) **10.4.0** (npm
+integrity `sha512-3pwkeFFm5Fj7UQo8SJNYK5RXrtNCpq6X9QoI6bMT4GBZWgrJqjn0YvM9ihG74BtMoSFYXfmDtkehuxe50PTMPQ==`),
+vendored so the page that holds Web Serial access to a visitor's board runs no
+code from a third-party origin. `SHA256SUMS` in that folder pins every file, and
+`tools/policy-check.sh` fails if one changes. The bundle is minified and
+carries no notices of its own, so its contents are listed here, with the
+version ranges `esp-web-tools` 10.4.0 declares:
+
+| Component | Licence | Text |
+|---|---|---|
+| esp-web-tools 10.4.0 (ESPHome / Nabu Casa) | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt), and `LICENSE` beside the bundle |
+| esptool-js ^0.6.0 (Espressif), including its stub flasher images | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
+| improv-wifi-serial-sdk 2.8.0 | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
+| @material/web ^2.2.0 (Google LLC) | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
+| lit ^3.2.1, lit-html, lit-element, @lit/reactive-element, @lit/context (Google LLC) | BSD-3-Clause | [`BSD-3-Clause-Lit.txt`](LICENSES/BSD-3-Clause-Lit.txt) |
+| pako ^2.1.0 | MIT AND Zlib | [`MIT-Zlib-pako.txt`](LICENSES/MIT-Zlib-pako.txt) |
+| atob-lite ^2.0.0 | MIT | [`MIT-atob-lite.txt`](LICENSES/MIT-atob-lite.txt) |
+| tslib ^2.8.1 (Microsoft) | 0BSD | [`0BSD-tslib.txt`](LICENSES/0BSD-tslib.txt) |
+
+To update it, take a release at least 14 days old, check the tarball against
+the npm integrity value, copy `package/dist/web/*.js` and `package/LICENSE` into
+a new `esp-web-tools-<version>/` folder, regenerate `SHA256SUMS`, and re-run the
+flasher test described in [`flasher/README.md`](flasher/README.md).
+
+---
+
 ## Fonts
 
-The `font_*.c` files under `firmware/AirRadar/src/ui/` are glyph data generated
+The `font_*.c` files under `firmware/AirRadar/src/assets/` are glyph data generated
 with `lv_font_conv` from the upstream fonts below. **Those generated files remain
 under the SIL Open Font License 1.1, not GPL-3.0** — OFL clause 5 requires the
 font software to be distributed entirely under the OFL. The GPL covers the rest of
@@ -59,12 +90,36 @@ remain OFL.
 
 ## Map data and imagery
 
-Base map tiles are fetched at runtime from **CARTO** and rendered on-device. Map
-images committed to this repository under `docs/` are derived rasters of those
-tiles.
+Base map tiles are fetched at runtime from **Esri World Dark Gray Base**
+([`server.arcgisonline.com`](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer))
+and rendered on-device; nothing from it is stored in this repository. The
+images under `docs/` use the desktop harness's synthetic ground, not map
+tiles. (Before v7.3.0 they came from CARTO; the firmware no longer fetches,
+draws or credits CARTO tiles, and a map cached by an earlier version is
+never shown.)
 
-> Base map © [CARTO](https://carto.com/attributions) ·
-> Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors
+> Base map: Esri, HERE, Garmin, ©
+> [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, and the
+> GIS user community
+
+That is the layer's own copyright text, whole. The web console shows it in
+its footer, and the panel shows it in Settings › System › About with
+"OpenStreetMap data: ODbL" beneath it. Under the scope, whenever an Esri map
+is drawn, the panel shows the short form "Esri · (c) OpenStreetMap" on one
+line ("(c)": the panel's font has no copyright sign). Both providers' terms
+allow that split:
+
+- Esri's attribution guidance for static maps asks for "Esri" on or near the
+  map, unobstructed (at minimum the word "Esri" where space is limited), and
+  lets the data-source names live in an accessible UI or another accessible
+  place such as a credits page
+  ([developers.arcgis.com](https://developers.arcgis.com/documentation/esri-and-data-attribution/static-maps/)).
+- The OSMF Attribution Guidelines accept "© OpenStreetMap" in a corner of the
+  map, readable without interaction, provided the ODbL can be found
+  ([osmfoundation.org](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines)).
+
+Neither sets a size; legibility is what counts, and the panel is read from
+under a metre.
 
 OpenStreetMap data is licensed under the
 [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/). If you
@@ -81,7 +136,7 @@ in this repository, but each has its own terms:
 | Service | Used for |
 |---|---|
 | Your own readsb / tar1090 feeder | Aircraft positions (primary) |
-| [airplanes.live](https://airplanes.live) | Aircraft positions (fallback) |
+| [adsb.lol](https://www.adsb.lol) | Aircraft positions (fallback). Contains information from adsb.lol, which is made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/). AirRadar displays it and stores none of it |
 | [adsbdb](https://www.adsbdb.com) | Airline names and routes |
 | [Open-Meteo](https://open-meteo.com) | Weather |
 | open-notify | ISS position |

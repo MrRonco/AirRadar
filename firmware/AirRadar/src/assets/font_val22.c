@@ -5,7 +5,7 @@
 /*******************************************************************************
  * Size: 22 px
  * Bpp: 4
- * Opts: --font tnum/Inter-Medium-tnum.ttf --size 22 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h -r 0x20-0x7E,0xB0,0xB7 -o /Users/user/Documents/Development/Claude/AirRadar/firmware/AirRadar/src/assets/font_val22.c
+ * Opts: --font tnum/Inter-Medium-tnum.ttf --size 22 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h -r 0x20-0x7E,0xB0,0xB7 -o firmware/AirRadar/src/assets/font_val22.c
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

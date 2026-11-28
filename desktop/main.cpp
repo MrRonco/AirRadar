@@ -20,6 +20,7 @@
 #include <lvgl.h>
 #include "Arduino.h"
 #include "scenarios.h"
+#include "checks.h"
 #include "../firmware/AirRadar/src/config.h"
 #include "../firmware/AirRadar/src/core/state.h"
 #include "../firmware/AirRadar/src/core/units.h"
@@ -27,6 +28,11 @@
 #include "../firmware/AirRadar/src/ui/ui.h"
 #include "../firmware/AirRadar/src/net/maptiles.h"
 #include "fakemap.h"
+#include "check_credit.h"
+#include "check_cloud_credit.h"
+#include "check_ota_notice.h"
+#include "check_disc_raise.h"
+#include "demo_home.h"
 
 static SDL_Window*   s_win = nullptr;
 static SDL_Renderer* s_ren = nullptr;
@@ -37,7 +43,44 @@ static int           s_scenario = SCN_TYPICAL;
 // LVGL hands us RGB565 (LV_COLOR_DEPTH 16, LV_COLOR_16_SWAP 0), which is
 // exactly what the panel takes, so no conversion — the same bytes the device
 // would push to its framebuffer land here.
+// Flushed-pixel counter and bounding box, so a check can ask what a call
+// actually repainted -- the harness analogue of /api/stalls' px and bbox.
+static long     s_flushPx = 0;
+static lv_area_t s_flushBox;
+static void flushReset() {
+  s_flushPx = 0;
+  s_flushBox.x1 = s_flushBox.y1 = 32767;
+  s_flushBox.x2 = s_flushBox.y2 = -1;
+}
+
+// The same count, narrowed to one box a check names (HarnessFb::watch).
+static lv_area_t s_watchBox = {0, 0, -1, -1};
+static long      s_watchPx = 0;
+static int       s_watchAreas = -1;   // see HarnessFb::areas
+static void watchBox(const lv_area_t& a) { s_watchBox = a; s_watchPx = 0; s_watchAreas = -1; }
+static long watchedPx() { return s_watchPx; }
+static int watchedAreas() { return s_watchAreas; }
+
+// The invalidated areas of the refresh now flushing, joined ones excluded.
+// Read in flush_cb because lv_refr clears the list once the refresh ends.
+static int pendingAreas() {
+  const lv_disp_t* d = lv_disp_get_default();
+  int n = 0;
+  for (int i = 0; i < d->inv_p; i++)
+    if (!d->inv_area_joined[i]) n++;
+  return n;
+}
+
 static void flush_cb(lv_disp_drv_t* drv, const lv_area_t* a, lv_color_t* px) {
+  s_flushPx += (long)(a->x2 - a->x1 + 1) * (a->y2 - a->y1 + 1);
+  if (s_watchAreas < 0) s_watchAreas = pendingAreas();
+  lv_area_t in;
+  if (_lv_area_intersect(&in, a, &s_watchBox))
+    s_watchPx += (long)(in.x2 - in.x1 + 1) * (in.y2 - in.y1 + 1);
+  if (a->x1 < s_flushBox.x1) s_flushBox.x1 = a->x1;
+  if (a->y1 < s_flushBox.y1) s_flushBox.y1 = a->y1;
+  if (a->x2 > s_flushBox.x2) s_flushBox.x2 = a->x2;
+  if (a->y2 > s_flushBox.y2) s_flushBox.y2 = a->y2;
   for (int y = a->y1; y <= a->y2; y++) {
     const int w = a->x2 - a->x1 + 1;
     memcpy(&s_fb[y * SCR_W + a->x1], &px[(y - a->y1) * w], (size_t)w * 2);
@@ -92,6 +135,41 @@ static bool writeBmp(const char* path) {
   return true;
 }
 
+// The whole screen, now: what a check needs between two states.
+static void redrawAll() {
+  lv_obj_invalidate(lv_scr_act());
+  lv_refr_now(nullptr);
+}
+
+// What act() repainted, for the checks (check_util.h): the pixels flushed,
+// their bounding box, and how many areas act() invalidated before the
+// refresh joined them (rule 20 counts those against LV_INV_BUF_SIZE).
+long harnessFlushOf(void (*act)(), lv_area_t* box, int* areas) {
+  lv_refr_now(nullptr);
+  flushReset();
+  act();
+  if (areas) *areas = lv_disp_get_default()->inv_p;
+  lv_refr_now(nullptr);
+  if (box) *box = s_flushBox;
+  return s_flushPx;
+}
+
+// The settings tab whose label reads NAME, case-insensitively, tapped.
+static bool openTab(const char* name) {
+  lv_obj_t* root = uiScreenRoot(SCR_SETTINGS);
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(root); i++) {
+    lv_obj_t* t = lv_obj_get_child(root, i);
+    if (lv_obj_get_width(t) != SET_TAB_W || lv_obj_get_height(t) != SET_TAB_H) continue;
+    lv_obj_t* l = lv_obj_get_child(t, 0);
+    if (l && lv_obj_check_type(l, &lv_label_class) && !strcasecmp(lv_label_get_text(l), name)) {
+      lv_event_send(t, LV_EVENT_CLICKED, nullptr);
+      for (int k = 0; k < 4; k++) { lv_timer_handler(); SDL_Delay(10); }
+      return true;
+    }
+  }
+  return false;
+}
+
 static void banner() {
   printf("\nAirRadar UI harness — %dx%d\n", SCR_W, SCR_H);
   printf("  1..%d  scenario      SPACE  next scenario\n", SCN_COUNT);
@@ -105,7 +183,11 @@ int main(int argc, char** argv) {
   const char* screen = "main";
   int tintNum = 0;
   bool imperial = false;
-  int  scrollY = 0;              // 0 = leave fakemap.cpp's own default alone
+  const char* tabName = nullptr;
+  const char* mapFile = nullptr;
+  const char* check = nullptr;
+  const char* firstRun = nullptr;
+  bool openConsole = false;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if (!strcmp(argv[i], "--scenario") && i + 1 < argc) s_scenario = atoi(argv[++i]);
@@ -118,12 +200,30 @@ int main(int argc, char** argv) {
     // rather than a keypress: every unit-bearing reading has to be checked for
     // width at once, and "155 MI" is not the same size as "250 KM".
     else if (!strcmp(argv[i], "--imperial")) imperial = true;
-    // --scroll N pushes the settings columns down before the shot. Without it
-    // the harness can only ever review the top 352 px of a screen that is
-    // ~630 px tall, which is how two new rows got added without anyone being
-    // able to look at them.
-    else if (!strcmp(argv[i], "--scroll") && i + 1 < argc) scrollY = atoi(argv[++i]);
+    // --tab NAME opens a settings tab (radar, display, network, system) by
+    // tapping it, the way a finger would. It replaced --scroll: the pages do
+    // not scroll, so a tab is the unit of review.
+    else if (!strcmp(argv[i], "--tab") && i + 1 < argc) tabName = argv[++i];
+    // --map FILE swaps the synthetic ground for a real one: an 800x480
+    // little-endian RGB565 dump written by firmware/tools/tintpreview.py
+    // --rgb565, i.e. real provider tiles through maptiles.cpp's tone, tint and lens.
+    // For publishable images, where a made-up coastline would undersell what
+    // the panel actually draws; keep the synthetic ground for layout work.
+    else if (!strcmp(argv[i], "--map") && i + 1 < argc) mapFile = argv[++i];
+    // --open-console renders the device as it ships: no Web & API password,
+    // so the "WEB CONSOLE OPEN" banner shows above the disc. Off by default
+    // because that banner is a warning about one device's configuration, and
+    // it does not belong on every published image of the product.
+    else if (!strcmp(argv[i], "--open-console")) openConsole = true;
+    // --check NAME drives the real screens through a behaviour sequence and
+    // exits non-zero on a failed expectation (checks.cpp). Headless.
+    else if (!strcmp(argv[i], "--check") && i + 1 < argc) check = argv[++i];
+    // --firstrun STEP renders a first-run screen (wifi, wifipass, location,
+    // password, feeder), reached from an erased state through the real
+    // handlers rather than by poking the screen into place.
+    else if (!strcmp(argv[i], "--firstrun") && i + 1 < argc) firstRun = argv[++i];
   }
+  if (check && !shot) shot = "";        // headless: no window for a check
 
   if (SDL_Init(shot ? 0 : SDL_INIT_VIDEO) != 0) {
     fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
@@ -149,21 +249,45 @@ int main(int argc, char** argv) {
 
   // Real firmware, from here down.
   settingsLoad();
-  // Deliberately a round, obviously-synthetic location. Preferences is an
-  // in-memory map here, so nothing real is ever loaded: no SSID, no feeder
-  // host, no device IP. A harness screenshot is publishable as-is, which the
-  // device's own /screen.bmp is not — every settings capture off the panel has
-  // to be redacted by hand.
-  g_set.homeLat = 51.4700; g_set.homeLon = -0.4543;
+  // A public, well-known place -- London Heathrow's reference point -- and
+  // never anywhere near a real installation. Preferences is an in-memory map
+  // here, so nothing real is ever loaded: no SSID, no feeder host, no device
+  // IP. A harness screenshot is publishable as-is, which the device's own
+  // /screen.bmp is not: its clock, traffic and distances are enough to
+  // trilaterate the receiver from public ADS-B history. The README images are
+  // rendered here for that reason, and tools/policy-check.sh fails if this
+  // ever moves off AR_DEMO_LAT/LON in desktop/demo_home.h.
+  g_set.homeLat = AR_DEMO_LAT; g_set.homeLon = AR_DEMO_LON;
   g_set.rangeKm = 250;
+  // A configured device has a Web & API password, and with one set the panel
+  // shows no "web console open" banner. Only its presence is ever read (the
+  // banner and the settings row test the length), so the value is a
+  // placeholder that never leaves this process. Set before uiInit() so the
+  // settings row is built reading "set", not "off".
+  if (!openConsole) g_set.panelPass = "placeholder";
   g_wifiUp = true;
   themeInit();
-  mapBegin();          // same order as the firmware's setup()
+  mapBegin(true);      // same order as the firmware's setup(); a configured device
   if (tintNum > 0) fakeMapSetTint(tintNum, 10);
+  if (mapFile && !fakeMapLoadRaw(mapFile)) return 1;
   if (imperial) g_set.units = AR_UNITS_IMPERIAL;
   uiInit();
   scenarioApply(s_scenario);
   uiTick(millis());
+  if (check && !strcmp(check, "cloudcredit")) {
+    const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx, watchedAreas};
+    return checkCloudCredit(h) ? 0 : 1;
+  }
+  if (check && !strcmp(check, "otanotice")) {
+    const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx, watchedAreas};
+    return checkOtaNotice(h) ? 0 : 1;
+  }
+  if (check && !strcmp(check, "discraise")) {
+    const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx, watchedAreas};
+    return checkDiscRaise(h) ? 0 : 1;
+  }
+  if (check) return runCheck(check) ? 0 : 1;
+  if (firstRun && !runFirstRunTo(firstRun)) return 1;
 
   if (shot) {
     if (!strcmp(screen, "settings")) uiShow(SCR_SETTINGS);
@@ -177,21 +301,33 @@ int main(int argc, char** argv) {
                  tzIndexOf(g_set.tz.c_str()), nullptr);
     }
     for (int i = 0; i < 8; i++) { lv_timer_handler(); SDL_Delay(20); }
-    if (scrollY) {
-      lv_obj_t* root = uiScreenRoot(g_screen);
-      for (uint32_t i = 0; i < lv_obj_get_child_cnt(root); i++) {
-        lv_obj_t* c = lv_obj_get_child(root, i);
-        // Only things with content BELOW the fold. LVGL flags plain labels
-        // scrollable too, and scrolling those just walked the page title off
-        // the top of the diagnostic.
-        if (lv_obj_has_flag(c, LV_OBJ_FLAG_SCROLLABLE) &&
-            lv_obj_get_scroll_bottom(c) > 0)
-          lv_obj_scroll_by(c, 0, -scrollY, LV_ANIM_OFF);
-      }
-      for (int i = 0; i < 4; i++) { lv_timer_handler(); SDL_Delay(10); }
+    if (tabName && !openTab(tabName)) {
+      fprintf(stderr, "no settings tab %s\n", tabName);
+      return 1;
     }
     uiTick(millis());
     lv_timer_handler();
+    // --screen update runs the notice's contract (check_ota_notice.cpp),
+    // then leaves the notice up for the screenshot.
+    if (!strcmp(screen, "update")) {
+      const HarnessFb h = {s_fb, redrawAll, watchBox, watchedPx, watchedAreas};
+      if (!checkOtaNotice(h)) {
+        fprintf(stderr, "update notice check FAILED\n");
+        return 1;
+      }
+      uiUpdateNotice(true);
+    }
+    if (!strcmp(screen, "credit") && !checkCredit(s_fb, redrawAll)) {
+      fprintf(stderr, "credit check FAILED\n");
+      return 1;
+    }
+    // --screen map writes the base-map layer alone -- ground, tint, coverage
+    // lens and the bezel engraved into it -- with no LVGL chrome on top.
+    if (!strcmp(screen, "map")) {
+      const uint16_t* m = fakeMapBuf();
+      if (!m) { fprintf(stderr, "no map buffer\n"); return 1; }
+      memcpy(s_fb, m, sizeof(s_fb));
+    }
     const bool ok = writeBmp(shot);
     printf("%s %s (%s / %s)\n", ok ? "wrote" : "FAILED", shot, screen, scenarioName(s_scenario));
     return ok ? 0 : 1;

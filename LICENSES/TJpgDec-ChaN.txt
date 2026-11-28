@@ -1,0 +1,19 @@
+TJpgDec - Tiny JPEG Decompressor R0.01c                     (C)ChaN, 2019
+-----------------------------------------------------------------------------
+The TJpgDec is a generic JPEG decompressor module for tiny embedded systems.
+This is a free software that opened for education, research and commercial
+ developments under license policy of following terms.
+
+ Copyright (C) 2019, ChaN, all right reserved.
+
+* The TJpgDec module is a free software and there is NO WARRANTY.
+* No restriction on use. You can use, modify and redistribute it for
+  personal, non-profit or commercial products UNDER YOUR RESPONSIBILITY.
+* Redistributions of source code must retain the above copyright notice.
+
+-----------------------------------------------------------------------------
+original source is here : http://elm-chan.org/fsw/tjpgd/00index.html
+
+Modified for LGFX by lovyan03, 2020 (LovyanGFX, BSD-2-Clause:
+BSD-2-Clause-LovyanGFX.txt). Further modified for AirRadar, 2026: see the
+patch list at the top of firmware/AirRadar/src/third_party/tjpgd/ar_tjpgd.c.

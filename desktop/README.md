@@ -36,8 +36,8 @@ Here a scenario is a keypress and nothing can be bricked.
 
 | | |
 |---|---|
-| `1`–`8` | pick a scenario |
-| `space` | next scenario |
+| `1`–`9` | pick a scenario |
+| `space` | next scenario (the only way to reach 10) |
 | `m` / `g` / `/` | main · settings · legend |
 | `s` | write `shot.bmp` |
 | `q` | quit |
@@ -51,14 +51,63 @@ Mouse is touch. Clicking the range chevrons, the gear and the `?` all work.
 ./airradar-ui --shot out.bmp --screen settings     # or legend, or tz
 ./airradar-ui --shot out.bmp --scenario 3
 ./airradar-ui --shot out.bmp --imperial            # the other unit system
-./airradar-ui --shot out.bmp --screen settings --scroll 170
-make shots                                         # every scenario -> shots/
+./airradar-ui --shot out.bmp --screen settings --tab network   # or radar, display, system
+./airradar-ui --shot out.bmp --screen map          # the base-map layer alone
+./airradar-ui --shot out.bmp --screen update       # OTA notice; runs --check otanotice first
+./airradar-ui --shot out.bmp --screen credit --scenario 8   # map credit; checks its one-line box
+./airradar-ui --shot out.bmp --map ground.rgb565   # a real ground instead
+./airradar-ui --shot out.bmp --open-console        # no Web & API password
+./airradar-ui --shot out.bmp --firstrun location   # a first-run step (below)
+./airradar-ui --check wifi                         # a behaviour check (below)
+make shots                                         # every scenario, plus every check -> shots/
+make checks                                        # the checks alone
 ```
 
-`--scroll` exists because the settings columns are ~630 px of content in a
-352 px viewport: without it the harness can only ever review the top third of
-that screen, which is how two new rows once got added with nobody able to look
-at them. `--imperial` flips the whole unit system in one go, which is the only
+`--check NAME` drives the real screens through a sequence, pressing the same
+buttons and sending the same keyboard events a finger does, and exits
+non-zero on any failed expectation:
+
+| check | sequence |
+|---|---|
+| `wifi` | wrong password, connect timeout, three RESCANs, right password (CLAUDE.md rule 39); then, from settings, closing during a connect to another network, and a stale "connected" after `begin()` (review S-M1, S-L3) |
+| `coords` | malformed and out-of-range coordinate pairs, then a good one (rule 30) |
+| `firstrun` | an erased panel through every step, every close, SKIP and keyboard key; then Wi-Fi without a location, a forgotten network with a password, and a configured device (rule 40), plus layout positions whose right value is arithmetic (rules 26, 27); every other screen refused; a Wi-Fi connect that completes late; an empty scan and a hidden network by name |
+| `feeder` | a stored feeder URL with `user:pass`, on the settings row and the first run's step: never shown, kept when saved unchanged (review S-L4) |
+| `keys` | every settings key is `SET_KEY_W` wide, one line high, and neither dotted nor wrapped; all 26 are found |
+| `refuse` | each text editor refuses a bad value in place, keeps the editor open, and clears a refused password from its field |
+| `tabs` | the four settings tabs: 128 x 52 at x 184/312/440/568; each shows its two cards inside x 24..775, y 84..463, and no other; nothing scrolls; the selected tab marked by its bar and by colour; no row overflows its card's 334 px; nothing below the pages; WEB ACCESS and ABOUT values; ABOUT's whole base-map credit wrapped to two 13 px lines and its ODbL line to one, inside the card; a switch flushes at most 312,384 px over at most 8 areas, a re-tap 0 px (rule 8); the tab kept across a close and an editor's return |
+| `banner` | the open-console banner reads WEB CONSOLE OPEN · SETTINGS › NETWORK and every codepoint is in its font |
+| `otanotice` | the OTA notice: showing it flushes the whole screen, 384,000 px, inside the call, from 1 invalidated area; the card is 384 x 150 at 208,165-591,314, a box worked out from the constants and font line heights; every pixel outside that box is exactly black, also over a toast; the card's padding is C_SURF and the title's and body's rows each hold at least 200 px of ink; showing it again flushes 0 px; hiding it flushes 0 px inside the call and the next refresh restores the previous frame byte for byte |
+| `discraise` | nothing in the scope changes z-order at runtime (CLAUDE.md rule 19): the scope's children are, bottom to top, exactly 9 chrome objects, the rose N E S W, all 40 blip holders, the three range numerals and the ISS, and stay those objects in that order; one new aircraft, three in one poll, the ISS appearing, a new aircraft while it is shown and a pool filled to 40 one per tick never store an invalidated area holding the disc, 183,23-616,456, never flush 188,356 px and never flush a bbox covering the disc; as many holders shown as aircraft drawn and the rest hidden; 0 px inside the disc with nothing changing, at 6 and at 40 aircraft (rule 8); with the pool full, a replaced aircraft waits one tick (39, then 40 shown), as before |
+| `cloudcredit` | adsb.lol's ODbL credit: hidden on the local feeder, shown on the cloud at the box computed from `config.h` (12,7-179,19), its ink inside it, 3:1 contrast, 20 px clear of the open-console banner; then rule 8 -- ticks with the source held flush 0 px in that box, and each flip repaints it once |
+
+`--firstrun STEP` renders one first-run screen: `wifi`, `wifiempty` (a scan
+that found nothing), `ssid` (OTHER's network-name editor), `wifipass`,
+`location`, `password` or `feeder`. It starts from an erased state and gets
+there through the real handlers, the same path as the `firstrun` check, so
+the picture is what a finger produces. `make shots` writes all seven as
+`shots/firstrun-*.bmp`.
+
+The station underneath is a model, not a radio: `shim/WiFi.h` reproduces the
+three core behaviours rule 39 depends on (auto-reconnect retrying a wrong
+password, a scan refused while connecting, `scanComplete()` then answering
+FAILED), written from the 3.3.10 sources. It also remembers the AP it is
+associated with (`SSID()`), can hold the old link's "connected" for a moment
+after `begin()` (`staleLink`), and can report an empty scan (`aps`). A check
+passing here says the UI
+issues the right calls in the right order; the panel still has to show that
+the core behaves as modelled, so every check has a HIL item.
+
+The harness runs as a *configured* device: its fake state has a Web & API
+password, so the main screen shows no "WEB CONSOLE OPEN" banner. That banner
+is a warning about one device's setup, and it would otherwise sit above the
+disc in every published image. `--open-console` renders the state a device
+ships in, banner included, so the banner itself can still be reviewed.
+
+`--tab NAME` opens a settings tab by tapping it. The settings screen is four
+tabs of two cards each and nothing scrolls, so four shots review all of it;
+`--tab` replaced `--scroll`, which existed because the old two columns were
+~630 px of content in a 352 px viewport. `--imperial` flips the whole unit system in one go, which is the only
 way to check that every unit-bearing reading still fits — "155 MI" is not the
 same width as "250 KM".
 
@@ -80,6 +129,8 @@ Each one is an edge, not a pretty picture — layout bugs live at the extremes.
 | 6 | coasting / stale | translucent glyphs, COASTING count, CLOUD fallback dot |
 | 7 | no NTP | `SYNCING` in the clock's own place, rather than a plausible-looking wrong time |
 | 8 | pinned target left the ring | the card and the disc disagreeing — no blip, but a populated Selected card |
+| 9 | showcase | not an edge: a busy sky, coasting marks and a full Selected card, for the README images |
+| 10 | cloud fallback | healthy adsb.lol traffic: `CLOUD · 3s`, no feeder rate, and the ODbL credit above the Overview card (`--scenario 9`) |
 
 Scenario 4 is the one that earns the tool. It renders in one keypress every
 value that has historically broken a layout here: the `-3072` fpm that clipped
@@ -101,7 +152,7 @@ Everything about *the panel* is absent:
 - **Not the panel's colour.** sRGB on a Mac display is not the IPS. The map
   tint constants in `maptiles.cpp` were calibrated on the real thing.
 - **Not cartography.** The ground is synthetic. Its *statistics* are now
-  calibrated against a real z8 `dark_nolabels` mosaic — water at luma 9, land
+  calibrated against a real z8 `dark_nolabels` mosaic — land at luma 9, water
   at 38, mean 19 — because the first version was a smooth field averaging 76
   and made the map look four times brighter than the device draws it. It still
   cannot show you a label, a coastline you would recognise, or what a style
@@ -125,8 +176,8 @@ firmware/lv_conf.h                └─▶ this harness      (dev only)
 The same sources feed both. What differs is only the platform underneath:
 
 - `shim/` — a small `Arduino.h` (String, Serial, millis, FreeRTOS types),
-  `Preferences.h` (NVS as an in-memory map), `WiFi.h` (a fixed station and a
-  fixed scan list), `esp_heap_caps.h`, `esp32-hal-psram.h`. Kept deliberately
+  `Preferences.h` (NVS as an in-memory map), `WiFi.h` (a fixed scan list
+  and a small model of the core's station, see `--check`), `esp_heap_caps.h`, `esp32-hal-psram.h`. Kept deliberately
   thin: if a new firmware file needs more Arduino than this, that is worth
   noticing, because the UI is supposed to talk to LVGL and `g_*` state, not to
   the platform.
@@ -139,6 +190,36 @@ The same sources feed both. What differs is only the platform underneath:
 - `main.cpp` — SDL window, LVGL display and pointer drivers, BMP writer.
 
 Because `Preferences` is in-memory and never loaded from a device, harness
-screenshots contain no SSID, no feeder host, no device IP and a round synthetic
-home location. They are publishable as-is, unlike captures off the panel, which
-have to be redacted by hand.
+screenshots contain no SSID, no feeder host and no device IP, and home is the
+demo location in `demo_home.h` (London Heathrow). The traffic is invented
+around it. They are publishable as-is; captures off the panel are not, and no
+amount of hand redaction fixes that, because the real traffic, the clock and
+the distances are enough to find the receiver.
+
+## The README images
+
+Every image under `docs/img/` comes from here, rendered without
+`--open-console`. Convert the BMPs to PNG with nothing but pixels in them (no
+text or time chunks); `tools/policy-check.sh` checks that. The clock and date
+are the render time: harmless on invented traffic, but it means a re-render
+differs in those pixels, so only replace an image whose content changed.
+
+```
+./airradar-ui --shot panel.bmp --scenario 8                          # panel.png
+./airradar-ui --shot panel-emergency.bmp --scenario 2                # panel-emergency.png
+./airradar-ui --shot legend.bmp --screen legend                      # legend.png
+./airradar-ui --shot panel-settings.bmp --screen settings --tab network   # panel-settings.png
+./airradar-ui --shot map-fullbleed.bmp --screen map                  # map-fullbleed.png
+```
+
+`web-console.png` is the console page compiled from `svc/web.cpp`'s own
+`htmlAppend*()` builders with placeholder settings, opened in a headless
+browser at `http://airradar.local/` with every request intercepted:
+`/api/state` returns scenario 8's traffic and `/screen.bmp` returns
+`panel.bmp`. Nothing is fetched from a device or the network.
+
+`--map` takes the 800x480 RGB565 dump that
+`firmware/tools/tintpreview.py --rgb565` writes, for a real ground instead of
+the synthetic one. It fetches the provider config.h names (Esri World Dark
+Gray Base since v7.3.0) and applies its tone remap; the published images
+still use the synthetic ground.

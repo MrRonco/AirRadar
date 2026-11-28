@@ -92,6 +92,11 @@ extern volatile bool g_routeResReady;
 
 // ---------- runtime flags ----------
 extern volatile bool g_fetchInProgress;    // aircraft fetch task alive
+// R2-C4: a FeedParseErr (logic/feed_policy.h) when the last local pass was
+// answered 200 with a body that could not be used, else 0 (FPE_OK). Feeder
+// task writes it, once per poll; loop reads it for the Overview status row.
+// One byte, one writer: a stale read is one poll late, never torn.
+extern volatile uint8_t g_feedUnusable;
 extern volatile bool g_routeFetching;
 extern Screen  g_screen;
 extern bool    g_wifiUp;                   // WiFi connected (loop-maintained)
@@ -110,10 +115,37 @@ extern bool    g_timeSynced;               // NTP has produced a sane time
 // eye-candy first and the feed last.
 bool tlsTryAcquire(bool essential = false);
 void tlsRelease();
-// Loop-context advisory: would an optional tlsTryAcquire() succeed right now?
-// Spawning a 12 KB-stack task only for it to discover the gate is shut burns
-// the very internal RAM the gate is protecting — check this BEFORE spawning.
+// C8 hand-over. The essential caller (the feeder's cloud pass) raises "yield
+// wanted" while it waits for a busy slot; while it is raised no optional
+// caller can take the slot (logic/tls_policy) and tlsGateOpen() is false. The
+// holder of a long session -- the map task, between tiles -- polls
+// tlsYieldRequested() and releases. The waiter must clear it when it is done,
+// whether or not it got the slot.
+void tlsSetYieldWanted(bool on);
+bool tlsYieldRequested();
+// Loop-context advisory, asked only BEFORE spawning the task that will call
+// tlsTryAcquire(): would an optional tlsTryAcquire() succeed once that task
+// exists? Spawning a 12 KB-stack task only for it to discover the gate is
+// shut burns the very internal RAM the gate is protecting (rule 11). Since
+// RC10 the stack is internal again, so the heap test counts the task's own
+// AR_NET_TASK_INTERNAL_B against both floors (review L-2).
 bool tlsGateOpen();
+// The heap half of tlsGateOpen(), for a task that needs no TLS slot (the
+// plain-HTTP ISS, review L-3): spawning it must not take internal RAM below
+// what a TLS session needs.
+bool netSpawnHeapOk();
+// Episodes of netSpawnHeapOk() refusing, counted once each however many asks
+// they span (logic/tls_policy heapShutNote): airradar_net_spawn_heap_shut_total.
+uint32_t netSpawnHeapShutTotal();
+// The latest of those verdicts was a refusal: airradar_net_spawn_heap_shut
+// (round 3, R3-L1). 0 at the end of a soak, or a shortage is still on.
+bool netSpawnHeapShutNow();
+// The task holding the TLS slot (a TaskHandle_t), or null. For diagnostics
+// only: read without the lock, so it can be a moment stale (rule 44).
+void* tlsHolderTask();
+// Its name as copied at the grant, and the grant's millis(); false (and "")
+// when the slot is free.
+bool tlsHolderName(char* out, size_t cap, uint32_t* grantMs = nullptr);
 // How many optional TLS fetches have been refused for want of internal RAM.
 // Without this, "this airline has no route" and "we are out of heap" look
 // identical from the outside. Exported by /metrics.

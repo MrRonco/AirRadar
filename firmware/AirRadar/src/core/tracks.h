@@ -9,6 +9,11 @@
 // Also updates g_heardCount / g_feedIsLocal / g_lastGoodApply and resets a
 // track's route cache when its callsign changes.
 bool tracksApplyPending();
+// Since boot: tracks displaced by a nearer newcomer (logic/track_evict, C10),
+// and reported planes refused a slot (should stay 0: the batch never exceeds
+// the table). For /metrics (WP-A).
+uint32_t tracksEvictedCount();
+uint32_t tracksDroppedCount();
 
 // Advance positions by dtSec using gs/track (between polls); drop tracks older
 // than AR_DROP_TRACK_MS (clearing selection if it was the selected one).

@@ -15,6 +15,7 @@
 #include "brandcolor.h"
 #include "../core/tracks.h"
 #include "../net/logos.h"
+#include "../logic/feed_policy.h"
 
 // ============================================================
 //  Layout constants (content coords)
@@ -839,6 +840,42 @@ static void buildRangePill(lv_obj_t* parent) {
 }
 
 // ============================================================
+//  No-password banner (review S1)
+// ============================================================
+// While no Web & API password exists the console refuses firmware, Wi-Fi,
+// network and MQTT changes -- which is invisible unless someone tries one.
+// The banner says so where the owner looks, and says where the fix is. It
+// sits above the disc, between the two card columns, so it covers nothing
+// the scope or the cards draw. Built once, hidden by a change-cached flag
+// (rule 8): the per-tick cost while nothing changes is one bool compare.
+static lv_obj_t* s_pwBanner = nullptr;
+
+static void buildPassBanner(lv_obj_t* parent) {
+  s_pwBanner = mkBox(parent);
+  lv_obj_set_style_bg_color(s_pwBanner, C_INK, 0);
+  lv_obj_set_style_bg_opa(s_pwBanner, LV_OPA_80, 0);
+  lv_obj_set_style_border_color(s_pwBanner, C_AMBER, 0);
+  lv_obj_set_style_border_opa(s_pwBanner, LV_OPA_60, 0);
+  lv_obj_set_style_border_width(s_pwBanner, 1, 0);
+  lv_obj_set_style_radius(s_pwBanner, PW_BANNER_H / 2, 0);
+  lv_obj_set_style_pad_hor(s_pwBanner, PW_BANNER_PAD, 0);
+  lv_obj_set_size(s_pwBanner, LV_SIZE_CONTENT, PW_BANNER_H);
+  lv_obj_t* l = mkLbl(s_pwBanner, F_MONO13, C_IVORY2);
+  // The path to the fix, not just "in settings": since the tabs, the Web
+  // password is one tap deeper. U+203A exists in font_micro13 only, which is
+  // this label's face; --check banner tests every glyph against it.
+  lv_label_set_text(l, "WEB CONSOLE OPEN \xC2\xB7 SETTINGS \xE2\x80\xBA NETWORK");
+  lv_obj_center(l);
+  lv_obj_align(s_pwBanner, LV_ALIGN_TOP_MID, 0, PW_BANNER_Y);
+  lv_obj_clear_flag(s_pwBanner, LV_OBJ_FLAG_CLICKABLE);   // a notice, not a control
+  lv_obj_add_flag(s_pwBanner, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void updatePassBanner() {
+  setHiddenCached(s_pwBanner, g_set.panelPass.length() > 0);
+}
+
+// ============================================================
 //  Update — Overview
 // ============================================================
 static void updateEmergencyStrip(uint32_t nowMs) {
@@ -1016,7 +1053,12 @@ static void updateOverview(uint32_t nowMs) {
     setHiddenCached(s_ovNearCpa, true);
   }
 
-  if (g_feedIsLocal && g_feedMsgRate >= 0.0f)
+  // R2-C4: the feeder answers, but with nothing usable. Without this the
+  // scope just went STALE, and the only diagnosis was /metrics.
+  const FeedParseErr unusable = (FeedParseErr)g_feedUnusable;
+  // The rate is the feeder's own stats endpoint, so it can read healthy while
+  // its aircraft feed is unusable -- and the row needs the width.
+  if (g_feedIsLocal && g_feedMsgRate >= 0.0f && unusable == FPE_OK)
     snprintf(b, sizeof(b), "%d/s", (int)(g_feedMsgRate + 0.5f));
   else
     snprintf(b, sizeof(b), "");
@@ -1030,6 +1072,11 @@ static void updateOverview(uint32_t nowMs) {
   if (!g_wifiUp) {
     snprintf(b, sizeof(b), "OFFLINE");
     sc = C_RED;
+  } else if (unusable != FPE_OK) {
+    // "FEED · NO ARRAY" is 15 characters, the row's whole width after the
+    // dot (AR_FEED_PANEL_TOKEN_MAX). Amber like STALE: data is not arriving.
+    snprintf(b, sizeof(b), "FEED · %s", feedPanelToken(unusable));
+    sc = C_AMBER;
   } else if (!g_lastGoodApply ||
              (int32_t)(nowMs - g_lastGoodApply) > (int32_t)AR_STALE_FEED_MS) {
     snprintf(b, sizeof(b), "STALE");
@@ -1590,6 +1637,7 @@ void cardsBuild(lv_obj_t* parent) {
   buildCornerBtn(parent, CORNER_SPLIT, SCR_W - CORNER_SPLIT, GEAR_X,
                  LV_SYMBOL_SETTINGS, F_SYM16, onSettingsClicked);
   buildRangePill(parent);
+  buildPassBanner(parent);
   s_built = true;
   Serial.println("[cards] built");
   cardsUpdate(millis());                       // populate initial texts
@@ -1602,4 +1650,5 @@ void cardsUpdate(uint32_t nowMs) {
   updateTimeCard();
   updateWeatherPill();
   updateRangePill();
+  updatePassBanner();
 }

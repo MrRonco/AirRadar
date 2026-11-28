@@ -48,8 +48,10 @@ static const int   LBL_W        = 72;
 static const int   LBL_H        = 14;           // one F_MONO11 line
 static const lv_opa_t SEL_RING_OPA = 210;
 // The credit has to be legible, not prominent -- it is a licence obligation,
-// not a reading. C_MUTE at this opacity sits below the range numerals.
-static const lv_opa_t ATTRIB_OPA   = 150;
+// not a reading, so it takes the meta rank: C_MUTE, at FULL opacity. At 150
+// it measured 1.48:1 against the ground under it (C-M2); desktop's
+// `--screen credit` holds every line to 3:1.
+static const lv_opa_t ATTRIB_OPA   = LV_OPA_COVER;
 static const lv_opa_t MIL_BOX_OPA  = 170;
 static const int   LBL_OFF_X    = HOLDER_SZ + 4; // label beside the jet
 static const int   LBL_OFF_Y    = 10;
@@ -148,7 +150,7 @@ static const float kRsvY[kRsvN] = { (float)(SCOPE_R - RING_LBL_FULL_OFF),
 struct Blip {
   bool      used;
   char      hex[8];
-  lv_obj_t* holder;     // animated container; nullptr until first use
+  lv_obj_t* holder;     // animated container; all created once, in scopeBuild
   lv_obj_t* glow;
   lv_obj_t* jet;
   lv_obj_t* lbl;
@@ -171,17 +173,19 @@ static Blip s_blips[AR_MAX_TRACKS];
 
 static lv_obj_t* s_clip         = nullptr;   // circular clip container
 static lv_obj_t* s_mapImg       = nullptr;
-static lv_obj_t* s_attrib       = nullptr;   // CARTO/OSM credit, map layer only
-static bool      s_issRaisePending = false;  // z-order fix deferred out of blipBuild
-// B10. Blips are created LAZILY, so every newly seen aircraft lands above the
-// range numerals and can sit on one -- the selection ring bisecting "250" was
-// the observed case, and the 250 km ring is where cloud-radius traffic first
-// appears, so it is the most likely one to be sat on. The numerals are the
-// scale; chrome that explains the picture has to stay on top of the picture.
-// Raised on the same deferred one-shot the ISS already uses, never inside
-// blipCreateObjects -- lv_obj_move_foreground() invalidates the WHOLE parent
-// and the parent here is the 424 px disc (rule 19).
-static bool      s_numRaisePending = true;
+static lv_obj_t* s_attrib       = nullptr;   // tile provider credit, map layer only
+// Z-order inside s_clip is fixed at build and NEVER changes at runtime:
+// chrome, rose, the whole blip pool, the range numerals, the ISS. B10: the
+// numerals are the scale, and chrome that explains the picture has to stay on
+// top of the picture -- the selection ring bisecting "250" was the observed
+// case. Rule 19: every lv_obj_move_foreground / lv_obj_move_to_index ends in
+// lv_obj_invalidate(PARENT), and the parent here is the 424 px disc, so a
+// runtime raise is a 434 x 434 = 188,356 px repaint. The pool used to be
+// created lazily, which put each new holder ABOVE the numerals and the ISS and
+// needed a deferred raise after every new pool high: that was the random
+// whole-disc refresh in /api/stalls. Creating all AR_MAX_TRACKS holders in
+// scopeBuild, between the rose and the numerals, makes the order right from
+// the first frame and leaves nothing to reorder.
 static lv_obj_t* s_rangeLblMid  = nullptr;
 static lv_obj_t* s_rangeLblIn   = nullptr;
 static lv_obj_t* s_rangeLblFull = nullptr;
@@ -205,6 +209,17 @@ static inline void setHidden(lv_obj_t* o, bool hide) {
   if (hide == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;   // no-op write
   if (hide) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
   else      lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+// The map credit: one line, centred in the gutter below the disc and in the
+// gap between the cards' boxes (x 180-619, whose middle is the screen's
+// today -- computed, not assumed). Called once, at build: the text is fixed.
+static void attribPlace() {
+  const int gutterTop = SCOPE_Y0 + SCOPE_D;
+  const int h = lv_font_get_line_height(F_MONO11);
+  const int gapX1 = CARD_L_X + CARD_W, gapX2 = CARD_R_X;     // [180, 620)
+  lv_obj_align(s_attrib, LV_ALIGN_TOP_MID, (gapX1 + gapX2 - SCR_W) / 2,
+               gutterTop + (SCR_H - gutterTop - h) / 2);
 }
 
 // Plain lv_objs are clickable+scrollable by default; decorations must not
@@ -298,22 +313,12 @@ static void blipCreateObjects(Blip& b) {
   lv_obj_set_pos(b.lbl, HOLDER_CX + LBL_GAP, CLUSTER_PAD + LBL_OFF_Y);
   lv_obj_set_size(b.lbl, LBL_W, LBL_H);        // fixed box: no SIZE_CONTENT growth
   lv_label_set_long_mode(b.lbl, LV_LABEL_LONG_CLIP);
-
-  // ISS must stay the topmost scope layer even after a late holder is created,
-  // but DO NOT reorder here. lv_obj_move_foreground -> lv_obj_move_to_index
-  // ends with lv_obj_invalidate(PARENT), and the parent is s_clip -- the whole
-  // 424x424 disc. Doing it per blip meant every newly seen aircraft repainted
-  // the entire scope plus, via the count/nearest change, the Overview card:
-  // ~200,000 px, 52% of the screen, ~120 ms. That was the intermittent glitch.
-  // Defer it instead; scopeUpdateIss performs one raise, and only when the ISS
-  // is actually on screen, which is a few passes a day rather than every time
-  // a new aircraft appears.
-  s_issRaisePending = true;
-  s_numRaisePending = true;
+  // Never reorder here or anywhere after build (see the z-order note above).
 }
 
 // Find the slot already bound to hex, else bind the first free one.
 // Returns slot index or -1 when the pool is full. isNew = freshly bound.
+// Every slot's objects already exist (scopeBuild), hidden until blipPlace.
 static int blipAcquire(const char* hex, bool& isNew) {
   int freeSlot = -1;
   for (int i = 0; i < AR_MAX_TRACKS; i++) {
@@ -325,7 +330,6 @@ static int blipAcquire(const char* hex, bool& isNew) {
   }
   if (freeSlot < 0) return -1;
   Blip& b = s_blips[freeSlot];
-  if (!b.holder) blipCreateObjects(b);
   b.used = true;
   snprintf(b.hex, sizeof(b.hex), "%s", hex);
   isNew = true;
@@ -619,6 +623,23 @@ static void scopeBuildIss() {
   lv_obj_add_flag(s_issLbl, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void scopeBuildRose() {
+  // S1: the compass rose. "N" used to hang alone ABOVE the disc, an orphan
+  // with no siblings and no scale -- the panel could show you that something
+  // was north-east but never that it was on 038. It joins the three others
+  // INSIDE the ring now, on the crosshair, at one radius: four marks reading
+  // as one system with the engraved bearing scale (ui/bezel.cpp) rather than
+  // one mark reading as a leftover. There is no room outside the disc anyway
+  // -- the cards leave 4 px on each flank.
+  static const char* kRose[4] = {"N", "E", "S", "W"};
+  static const int   kRoseDX[4] = {0, 1, 0, -1};
+  static const int   kRoseDY[4] = {-1, 0, 1, 0};
+  for (int i = 0; i < 4; i++) {
+    lv_obj_t* l = makeMicroLabel(s_clip, kRose[i], C_DIM);
+    lv_obj_align(l, LV_ALIGN_CENTER, kRoseDX[i] * ROSE_R, kRoseDY[i] * ROSE_R);
+  }
+}
+
 void scopeBuild(lv_obj_t* parent) {
   memset(s_blips, 0, sizeof(s_blips));
   s_lastMapGen = 0;
@@ -632,20 +653,24 @@ void scopeBuild(lv_obj_t* parent) {
   lv_obj_add_flag(s_mapImg, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_background(s_mapImg);
 
-  // B5. AR_TILE_ATTRIB has existed in config.h since the map landed and a
+  // B5. The tile credit had existed in config.h since the map landed and a
   // full-source grep found only its own definition -- it was never drawn.
-  // CARTO's free basemap terms ask for visible attribution and this project
-  // ships a public one-click installer, so that is a licence problem rather
-  // than a design one.
+  // The tile provider's terms ask for visible attribution (Esri's since
+  // v7.3.0, CARTO's before) and this project ships a public one-click
+  // installer, so that is a licence problem rather than a design one.
   //
-  // It goes in the gutter below the disc, which measured empty on all thirteen
-  // captures: the disc bottom is SCOPE_Y0 + SCOPE_D and the cards either side
-  // stop short of the centre. One static label, no per-frame cost, and the
-  // string is already 7-bit ASCII so no font work.
-  s_attrib = makeMicroLabel(parent, AR_TILE_ATTRIB, C_MUTE);
+  // It goes in the 28-row gutter below the disc (rows 452-479), between the
+  // cards' boxes (x 12-179 and 620-787). v7.3.0: the short credit, one line
+  // (AR_TILE_ATTRIB_SHORT, 24 columns at 8 px): a 192 x 13 box at x 304-495,
+  // rows 459-471 -- 124 px clear of each card. Esri's whole copyrightText is
+  // in Settings > System > About (config.h has why that is allowed).
+  // desktop's `--screen credit` checks exactly those numbers, computed from
+  // config.h. One static label, no per-frame cost, change-cached visibility;
+  // "(c)" because font_micro13 has no copyright sign, U+00B7 because it does.
+  s_attrib = makeMicroLabel(parent, AR_TILE_ATTRIB_SHORT, C_MUTE);
   lv_obj_set_style_text_opa(s_attrib, ATTRIB_OPA, 0);
-  lv_obj_align(s_attrib, LV_ALIGN_TOP_MID, 0,
-               SCOPE_Y0 + SCOPE_D + (SCR_H - (SCOPE_Y0 + SCOPE_D) - 16) / 2);
+  lv_obj_set_style_text_align(s_attrib, LV_TEXT_ALIGN_CENTER, 0);
+  attribPlace();
   lv_obj_add_flag(s_attrib, LV_OBJ_FLAG_HIDDEN);
 
   s_clip = lv_obj_create(parent);
@@ -662,25 +687,15 @@ void scopeBuild(lv_obj_t* parent) {
   lv_obj_add_event_cb(s_clip, scopeEventCb, LV_EVENT_CLICKED, nullptr);
   lv_obj_add_event_cb(s_clip, scopeEventCb, LV_EVENT_GESTURE, nullptr);
 
+  // Bottom to top, and final (see the z-order note at the top): chrome, rose,
+  // the whole blip pool (hidden), numerals, ISS. 40 x 6 objects in PSRAM,
+  // the state a shipped panel reached anyway at a 40-aircraft high.
   scopeBuildRingsAndCross();
+  scopeBuildRose();
+  for (int i = 0; i < AR_MAX_TRACKS; i++) blipCreateObjects(s_blips[i]);
   scopeBuildRangeLabels();
   scopeUpdateRangeLabels();
   scopeBuildIss();
-
-  // S1: the compass rose. "N" used to hang alone ABOVE the disc, an orphan
-  // with no siblings and no scale -- the panel could show you that something
-  // was north-east but never that it was on 038. It joins the three others
-  // INSIDE the ring now, on the crosshair, at one radius: four marks reading
-  // as one system with the engraved bearing scale (ui/bezel.cpp) rather than
-  // one mark reading as a leftover. There is no room outside the disc anyway
-  // -- the cards leave 4 px on each flank.
-  static const char* kRose[4] = {"N", "E", "S", "W"};
-  static const int   kRoseDX[4] = {0, 1, 0, -1};
-  static const int   kRoseDY[4] = {-1, 0, 1, 0};
-  for (int i = 0; i < 4; i++) {
-    lv_obj_t* l = makeMicroLabel(s_clip, kRose[i], C_DIM);
-    lv_obj_align(l, LV_ALIGN_CENTER, kRoseDX[i] * ROSE_R, kRoseDY[i] * ROSE_R);
-  }
 }
 
 // ============================================================
@@ -705,25 +720,12 @@ static void scopeUpdateIss() {
   }
   setHidden(s_issImg, !show);
   setHidden(s_issLbl, !show);
-  // Restore z-order at most once per update, and only while visible -- raising
-  // a hidden object costs a full-disc invalidate and buys nothing.
-  if (show && s_issRaisePending) {
-    lv_obj_move_foreground(s_issImg);
-    lv_obj_move_foreground(s_issLbl);
-    s_issRaisePending = false;
-  }
+  // Already the top of s_clip since build; no raise (rule 19).
 }
 
 void scopeUpdate(uint32_t nowMs) {
   if (!s_clip) return;
   scopeUpdateRangeLabels();
-
-  if (s_numRaisePending) {
-    s_numRaisePending = false;
-    lv_obj_move_foreground(s_rangeLblFull);
-    lv_obj_move_foreground(s_rangeLblMid);
-    lv_obj_move_foreground(s_rangeLblIn);
-  }
 
   bool seen[AR_MAX_TRACKS] = {false};
 
@@ -869,5 +871,10 @@ void scopeApplyMapImage() {
   bool haveImg = (lv_img_get_src(s_mapImg) != nullptr);
   const bool mapShown = g_set.mapEn && haveImg;
   setHidden(s_mapImg, !mapShown);
-  if (s_attrib) setHidden(s_attrib, !mapShown);   // credit the tiles, not the app
+  if (!s_attrib) return;
+  // Credit whoever made the pixels on screen (C-L1). Only verified pixels of
+  // the configured provider are ever drawn, so the text is fixed at build and
+  // only the visibility follows the map -- change-cached (rule 8).
+  const MapCredit credit = mapShown ? mapImageCredit() : MAPCR_NONE;
+  setHidden(s_attrib, credit == MAPCR_NONE);
 }
