@@ -41,7 +41,8 @@ cartography: Esri World Dark Gray Base, see <a href="#data-sources">Data sources
    password and your feeder's `aircraft.json` URL ([First boot](#first-boot)). No feeder?
    It shows the sky from adsb.lol instead.
 4. **Set a Web & API password** (Settings › Network) before you use the console at
-   `http://airradar.local/` for updates or network changes. Later updates are the
+   `http://airradar.local/` for updates or network changes. The console is plain HTTP,
+   so use it only on a network you trust ([why](#access-and-the-web--api-password)). Later updates are the
    signed `airradar-ota.bin` from [Releases](https://github.com/MrRonco/AirRadar/releases),
    installed over the network ([Updating](#updating-an-installed-device)).
 
