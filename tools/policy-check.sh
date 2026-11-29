@@ -25,22 +25,28 @@
 #                   covered too
 #   flasher-csp     flasher/index.html or the root index.html without a CSP
 #                   meta tag, or a CSP that allows inline or eval'd script
-#   pages-scope     a tracked top-level path that GitHub Pages would publish: Pages
-#                   serves the repo root except what _config.yml's exclude list
-#                   names, so a path must be in that list or be one of the few
-#                   that are served on purpose (flasher/, LICENSE, LICENSES/,
-#                   index.html). Also: _config.yml missing, its exclude not a
-#                   block list, any key but exclude (include: wins over
-#                   exclude), a served path excluded, flasher/README.md not
-#                   excluded, .nojekyll, .well-known or .htaccess, an
-#                   underscore path other than _config.yml, and Markdown or a
-#                   file with front matter under a served path (rendered with
-#                   a theme that loads a CDN script). Other dot-files are
-#                   not published and are skipped. NOT caught: a Pages source
-#                   or Actions deploy changed in the repo settings, a symlink,
-#                   a glob in exclude (only exact names count), generated or
-#                   untracked files, a file of another type that a plugin
-#                   converts, and front matter after a byte-order mark
+#   pages-scope     what GitHub Pages would publish. Pages serves the repo root
+#                   except what _config.yml's exclude list names, so this is an
+#                   ALLOWLIST: it accepts only what is known to be good and fails
+#                   the rest. (1) _config.yml has one shape: after blank and
+#                   comment lines, the first line is `exclude:` and every other
+#                   line is `  - plain/path`; a second key, a quoted key, an
+#                   inline list, `---`, a tab, an anchor or a quoted item fails.
+#                   (2) Every tracked top-level path is excluded or one of the
+#                   four served on purpose (flasher/, LICENSE, LICENSES/,
+#                   index.html); a served path is never excluded; flasher/README.md
+#                   is excluded. (3) .nojekyll, .well-known, .htaccess and
+#                   underscore paths other than _config.yml fail; other dot paths
+#                   are not published and are skipped. (4) Under a served path
+#                   only .html .css .js .json .bin .sha256 .png .txt .map (lower
+#                   case) and the names LICENSE and SHA256SUMS are accepted, and
+#                   no file may start with `---` (a byte-order mark is skipped).
+#                   NOT seen: the Pages source or an Actions deploy set in the
+#                   repo settings, symlinks, a file that is not tracked or is
+#                   generated at build time, what a file's bytes do once served
+#                   (an allowed .html or .js is not inspected here; flasher-cdn
+#                   and the CSP cover those), and a change to the allowlists in
+#                   this function itself, which review holds
 #   flasher-vendor  a vendored file missing from, or differing from, SHA256SUMS
 #   flasher-hash    flasher/*.bin.sha256 not matching the image beside it
 #   bin-strings     a host path (or private identifier) in flasher/*.bin
@@ -176,28 +182,30 @@ pages_scope_verdict() {
   python3 - "$1" <<'PY'
 import re, subprocess, sys
 SERVED = {"flasher", "LICENSE", "LICENSES", "index.html"}
+# What may sit under a served path: file types known to be inert when copied
+# as they are, and the two extensionless names the vendored bundle carries.
+# Anything else fails, which covers every Markdown spelling Jekyll knows or adds.
+ALLOWED_EXT = {".html", ".css", ".js", ".json", ".bin", ".sha256", ".png", ".txt", ".map"}
+ALLOWED_NAMES = {"LICENSE", "SHA256SUMS"}
 cfg = sys.argv[1]
 try:
-    lines = open(cfg, encoding="utf-8").read().splitlines()
+    raw = open(cfg, encoding="utf-8").read().splitlines()
 except OSError:
     print("_config.yml: missing (without it Pages publishes the whole repository)"); sys.exit()
-excl, state = [], 0          # 0 before the key, 1 inside the block, 2 after it
-for ln in lines:
-    code = ln.split("#", 1)[0].rstrip()
-    key = re.match(r"([A-Za-z_][\w-]*)\s*:", code)     # a top-level key, not a list item
-    if key and key.group(1) != "exclude":
-        # include: beats exclude in Jekyll, and others (plugins, defaults, a
-        # destination) change what is built. Only exclude is allowed.
-        print(f"_config.yml: key {key.group(1)} is not allowed (only exclude is read here)")
-    if state == 0 and re.match(r"exclude\s*:", code):
-        if code.split(":", 1)[1].strip(): print("_config.yml: exclude is not a block list"); sys.exit()
-        state = 1; continue
-    if state == 1:
-        m = re.match(r"\s+-\s+(\S.*)$", code)
-        if m: excl.append(m.group(1).strip().strip("\"'"))
-        elif code and not code[0].isspace(): state = 2
-if state == 0: print("_config.yml: no exclude list"); sys.exit()
-listed = {e.rstrip("/") for e in excl}
+# _config.yml has exactly one shape: after blank and comment lines go, the
+# first line is `exclude:` and every other line is a plain list item.
+# Anything else (a second key, a quoted key, an inline list, a document
+# separator, a tab, an anchor, a quoted item) fails, and nothing more is read.
+body = [(n, ln.rstrip()) for n, ln in enumerate(raw, 1) if ln.strip() and not ln.lstrip().startswith("#")]
+bad = []
+if not body or body[0][1] != "exclude:":
+    bad.append((body[0][0] if body else 1, "the first line must be exactly `exclude:`"))
+for n, ln in (body[1:] if not bad else []):
+    if not re.fullmatch(r"  - [A-Za-z0-9_./-]+", ln):
+        bad.append((n, "not a plain list item (`  - path`)"))
+for n, why in bad: print(f"_config.yml:{n}: {why}")
+if bad: sys.exit()
+listed = {ln[4:].rstrip("/") for _, ln in body[1:]}
 for e in sorted(listed & (SERVED | {"_config.yml"})):
     print(f"{e}: excluded, but it is what Pages serves")
 tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
@@ -215,20 +223,23 @@ for top in sorted({t.split("/", 1)[0] for t in tracked}):
         continue
     if top in SERVED or top in listed: continue
     print(f"{top}: tracked at the root, not in _config.yml's exclude list and not served on purpose")
-# Inside what is served, Jekyll renders Markdown, and any file that starts with
-# front matter, with the default theme, which loads a script from a CDN on this
-# origin. flasher/README.md is excluded, so it is skipped.
 def excluded(path):
     return any(path == e or path.startswith(e + "/") for e in listed)
 for t in tracked:
     if t.split("/", 1)[0] not in SERVED or excluded(t) or t == "flasher/README.md": continue   # the README has its own line above
-    if t.lower().endswith((".md", ".markdown")):
-        print(f"{t}: Markdown under a served path (Jekyll renders it with a theme that loads a CDN script)"); continue
+    name = t.rsplit("/", 1)[-1]
+    # Lower-case extensions only: Jekyll's own matching is not something to
+    # rely on, so .MD, .Html and the like are not on the list.
+    ext = "." + name.rsplit(".", 1)[1] if "." in name.strip(".") else ""
+    ext_ok = ext in ALLOWED_EXT or name in ALLOWED_NAMES
+    if not ext_ok:
+        print(f"{t}: file type is not on the served allowlist (Jekyll may render it)"); continue
     try:
-        with open(t, "rb") as f: head = f.read(5)
+        with open(t, "rb") as f: head = f.read(8)
     except OSError: continue
-    if head.startswith((b"---\n", b"---\r\n")):
-        print(f"{t}: front matter under a served path (Jekyll renders it)")
+    if head.startswith(b"\xef\xbb\xbf"): head = head[3:]
+    if head.startswith(b"---"):
+        print(f"{t}: front matter (the first line starts with ---; Jekyll renders it)")
 PY
 }
 

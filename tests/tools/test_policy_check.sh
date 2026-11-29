@@ -475,15 +475,15 @@ for SH in $BASHES; do
     sh -c "cp $T/rootpage.html index.html; printf '  - index.html\\n' >> _config.yml"
   pscase "flasher/README.md left out of the list" "flasher/README.md: tracked and not excluded" \
     sh -c 'echo x > flasher/README.md; grep -v "flasher/README.md" _config.yml > c && mv c _config.yml'
-  pscase "an exclude written as a flow list" "_config.yml: exclude is not a block list" \
+  pscase "an exclude written as a flow list" "_config.yml:[0-9]*: " \
     sh -c 'printf "exclude: [README.md, tools, desktop, firmware]\n" > _config.yml'
   # The ways round the exclude list (security review M-2).
   pscase "a tracked .nojekyll" ".nojekyll: " sh -c 'touch .nojekyll'
   pscase "a tracked .well-known directory" ".well-known: " sh -c 'mkdir .well-known && echo x > .well-known/security.txt'
   pscase "a tracked .htaccess" ".htaccess: " sh -c 'echo x > .htaccess'
-  pscase "an include key" "_config.yml: key include " sh -c 'printf "include:\n  - docs\n" >> _config.yml'
-  pscase "an include key written inline" "_config.yml: key include " sh -c 'printf "include: [docs]\n" >> _config.yml'
-  pscase "any other key" "_config.yml: key title " sh -c 'printf "title: x\n" >> _config.yml'
+  pscase "an include key" "_config.yml:[0-9]*: " sh -c 'printf "include:\n  - docs\n" >> _config.yml'
+  pscase "an include key written inline" "_config.yml:[0-9]*: " sh -c 'printf "include: [docs]\n" >> _config.yml'
+  pscase "any other key" "_config.yml:[0-9]*: " sh -c 'printf "title: x\n" >> _config.yml'
   pscase "Markdown under flasher/" "flasher/NOTES.md: " sh -c 'echo x > flasher/NOTES.md'
   pscase "Markdown deeper under flasher/" "flasher/vendor/x/NOTES.markdown: " sh -c 'mkdir -p flasher/vendor/x && echo x > flasher/vendor/x/NOTES.markdown'
   pscase "Markdown under LICENSES/" "LICENSES/a.md: " sh -c 'mkdir LICENSES && echo x > LICENSES/a.md'
@@ -493,6 +493,39 @@ for SH in $BASHES; do
   pscase "an underscore directory" "_layouts: " sh -c 'mkdir _layouts && echo x > _layouts/default.html'
   pscase "plain files under the served directories" ok \
     sh -c 'printf "<p>x</p>\n" > flasher/page.html; mkdir LICENSES && echo x > LICENSES/a.txt; echo x > flasher/data.json; echo x > .gitattributes'
+  # Round 3 (M-2b): accept only what is known to be good. Served directories
+  # hold only allowlisted file types and nothing that starts with front matter;
+  # _config.yml has exactly one shape.
+  for ext in mkd mkdn mkdown MD markdown textile rst adoc; do
+    pscase "a .$ext file under flasher/" "flasher/n.$ext: " sh -c "echo x > flasher/n.$ext"
+  done
+  pscase "an unknown extension under LICENSES/" "LICENSES/a.md.txt.erb: " sh -c 'mkdir LICENSES && echo x > LICENSES/a.md.txt.erb'
+  pscase "an extensionless file that is not named" "flasher/vendor/x/README: " sh -c 'mkdir -p flasher/vendor/x && echo x > flasher/vendor/x/README'
+  pscase "front matter, trailing spaces" "flasher/p.html: front matter" sh -c 'printf -- "---  \nlayout: x\n---\n" > flasher/p.html'
+  pscase "front matter, trailing tab" "flasher/p.txt: front matter" sh -c 'printf -- "---\t\nlayout: x\n---\n" > flasher/p.txt'
+  pscase "front matter, text after the dashes" "flasher/p.css: front matter" sh -c 'printf -- "--- # x\n---\n" > flasher/p.css'
+  pscase "front matter after a byte-order mark" "flasher/p.html: front matter" sh -c 'printf -- "\357\273\277---\nlayout: x\n---\n" > flasher/p.html'
+  pscase "front matter, CRLF" "flasher/p.html: front matter" sh -c 'printf -- "---\r\nx: y\r\n---\r\n" > flasher/p.html'
+  pscase "a quoted key" "_config.yml:[0-9]*: " sh -c 'printf "\"include\": [docs]\n" >> _config.yml'
+  pscase "a single-quoted key" "_config.yml:[0-9]*: " sh -c "printf \"'include': [docs]\\n\" >> _config.yml"
+  pscase "a second exclude key" "_config.yml:[0-9]*: " sh -c 'printf "exclude: []\n" >> _config.yml'
+  pscase "an inline list" "_config.yml:[0-9]*: " sh -c 'printf "exclude: [README.md, tools, desktop, firmware]\n" > _config.yml'
+  pscase "a YAML anchor" "_config.yml:[0-9]*: " sh -c 'printf "  - &a docs\n" >> _config.yml'
+  pscase "a YAML alias" "_config.yml:[0-9]*: " sh -c 'printf "  - *a\n" >> _config.yml'
+  pscase "a document separator" "_config.yml:[0-9]*: " sh -c 'printf -- "---\n" >> _config.yml'
+  pscase "a tab-indented item" "_config.yml:[0-9]*: " sh -c 'printf "\t- docs\n" >> _config.yml'
+  pscase "a quoted item" "_config.yml:[0-9]*: " sh -c 'printf "  - \"docs\"\n" >> _config.yml'
+  pscase "a trailing comment on an item" "_config.yml:[0-9]*: " sh -c 'printf "  - docs # why\n" >> _config.yml'
+  pscase "a config that does not start with exclude" "_config.yml:[0-9]*: " sh -c 'printf "plugins: []\nexclude:\n  - README.md\n" > _config.yml'
+  ps_allowed_ok() {   # runs inside the fixture
+    mkdir -p flasher/sub LICENSES
+    for e in html css js json txt map; do echo x > "flasher/f.$e"; done
+    echo x > flasher/f.bin; shasum -a 256 flasher/f.bin > flasher/f.bin.sha256
+    python3 -c "import base64;open('flasher/f.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4//8/AwAI/AL+XJ/P2QAAAABJRU5ErkJggg=='))"
+    echo x > flasher/sub/LICENSE; echo x > flasher/sub/SHA256SUMS; echo x > LICENSES/a.txt
+    printf '\n# a comment\n\n   # an indented one\n  - CHANGELOG.md\n' >> _config.yml
+  }
+  pscase "every allowed type, the named extensionless files, comments and blanks" ok ps_allowed_ok
   pscase "a root file that is listed" ok sh -c 'echo x > NOTES.md; printf "  - NOTES.md\n" >> _config.yml'
   pscase "a listed directory with a trailing slash" ok sh -c 'mkdir docs && echo x > docs/a.md; printf "  - docs/\n" >> _config.yml'
   pscase "the served paths, a dotfile and a path listed ahead of time" ok \
