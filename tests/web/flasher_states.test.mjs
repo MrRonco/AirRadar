@@ -128,6 +128,13 @@ async function main() {
     const n = await beforeUpgrade(browser, origin, jsOn);
     check(n === 0, `before the button is upgraded (${jsOn ? "vendor script blocked" : "scripts off"}) no fallback message shows (${n})`);
   }
+  // With scripts off the visitor must be told why the button does nothing.
+  const ctxJs = await browser.newContext({ javaScriptEnabled: false });
+  const pj = await ctxJs.newPage();
+  await pj.goto(`${origin}/flasher/`);
+  const txt = (await pj.locator(".btnwrap").innerText()).replace(/\s+/g, " ");
+  check(/needs JavaScript/i.test(txt), `scripts off: the button area says the page needs JavaScript ("${txt.slice(0, 80)}")`);
+  await ctxJs.close();
   const top = await visibleMessage(browser, origin, NO_SERIAL, "unsupported", 1280);
   check(top.visible, "an unframed load is not blanked");
 
