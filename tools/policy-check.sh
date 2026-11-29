@@ -125,6 +125,23 @@ else: print("ok")
 PY
 }
 
+# remote_loads FILE -- the line of every <script> or <link> tag that points at
+# another origin (a src or href starting http:, https: or //), tags spread over
+# several lines included. A link whose rel is exactly "canonical" is a pointer
+# for crawlers, not a load, and is not reported.
+remote_loads() {
+  python3 - "$1" <<'PY'
+import re, sys
+html = open(sys.argv[1], encoding="utf-8").read()
+for m in re.finditer(r"<(script|link)\b[^>]*>", html, re.I):
+    tag = m.group(0)
+    if not re.search(r"""\b(?:src|href)\s*=\s*["']?\s*(?:https?:)?//""", tag, re.I): continue
+    rel = re.search(r"""\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", tag, re.I)
+    if m.group(1).lower() == "link" and rel and (rel.group(1) or rel.group(2) or rel.group(3) or "").strip().lower() == "canonical": continue
+    print(html.count("\n", 0, m.start()) + 1)
+PY
+}
+
 png_verdict() {
   python3 - "$@" <<'PY'
 import struct, sys
@@ -301,7 +318,7 @@ FL_OWN=$(git ls-files 'flasher/*.html' 'flasher/*.js' 'flasher/*.css' | grep -v 
 for f in $FL_OWN; do
   while IFS= read -r ln; do
     [ -n "$ln" ] && fail flasher-cdn "$f:$ln"
-  done < <(grep -niE '<(script|link)[^>]*(src|href)=["'"'"']?(https?:)?//' "$f" | cut -d: -f1)
+  done < <(remote_loads "$f")
   while IFS= read -r ln; do
     [ -n "$ln" ] && fail flasher-cdn "$f:$ln"
   done < <(grep -niE 'unpkg|jsdelivr|cdnjs|esm\.sh|skypack|googleapis|cdn\.' "$f" | cut -d: -f1)

@@ -439,6 +439,33 @@ for SH in $BASHES; do
   [ $rc -eq 0 ] && ok "$tag wifi-no-deinit allows the owner, getters, comments, strings, STA mode and longer names" ||
     bad "$tag wifi-no-deinit allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
 
+  # -- flasher-cdn: a canonical link is a pointer, not a load; every other remote
+  # script or link, on one line or across several, still fails. -------------------
+  CSPM='<meta http-equiv="Content-Security-Policy" content="default-src '"'none'"'; script-src '"'self'"'">'
+  fixdir "cdn-ok"; mkfixture "$F"
+  printf '%s\n' '<!doctype html>' "$CSPM" '<link rel="canonical" href="https://example.invalid/flasher/">' \
+    '<link href="https://example.invalid/flasher/" rel=canonical>' '<script type="module" src="./hashes.js"></script>' \
+    > "$F/flasher/index.html"
+  commit_all "$F" "canonical"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -eq 0 ] && ok "$tag flasher-cdn allows a canonical link" ||
+    bad "$tag flasher-cdn on a canonical link (rc $rc): $(grep FAIL "$T/out" | head -2)"
+  for v in '<link rel="stylesheet" href="https://example.invalid/a.css">' \
+           '<link rel="canonical" href="https://example.invalid/"><script src="https://example.invalid/a.js"></script>' \
+           '<link rel="canonical stylesheet" href="https://example.invalid/a.css">' \
+           '<script type="module"
+  src="//example.invalid/a.js"></script>' \
+           '<link rel="preload" href="http://example.invalid/a.js" as="script">'; do
+    fixdir "cdn"; mkfixture "$F"
+    printf '%s\n' '<!doctype html>' "$CSPM" "$v" > "$F/flasher/index.html"; commit_all "$F" "remote"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    if [ $rc -ne 0 ] && grep -q "FAIL \[flasher-cdn\] flasher/index.html:3" "$T/out"; then
+      ok "$tag flasher-cdn fails on: $(printf %s "$v" | head -1 | cut -c1-48)"
+    else
+      bad "$tag flasher-cdn on '$(printf %s "$v" | head -1 | cut -c1-48)' (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    fi
+  done
+
   # -- L10: an identifier inside a flasher binary must fail the gate ----------------
   fixdir "l10"; mkfixture "$F"
   mkbin "$F/flasher/fw.bin" "$ID1"
