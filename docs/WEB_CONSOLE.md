@@ -15,15 +15,15 @@ the one time you need the console urgently is the one time you are not at your d
 
 <div align="center">
 
-<img src="img/web-console.png" width="880" alt="The AirRadar web console: a status strip of five live tiles above an open diagnostics group, a traffic table with a squawk column scrolling inside a box the same height as the panel mirror beside it, and configuration forms for radar, network and integrations">
+<img src="img/web-console.png" width="880" alt="The top of the AirRadar web console: a status strip of five live tiles above an open diagnostics group, and a traffic table with a squawk column scrolling inside a box the same height as the panel mirror beside it">
 
 <sub>The console's own HTML, built from the firmware source and served locally with synthetic
 traffic at the demo location; the panel mirror shows the harness's render of the main screen. The two headline tiles are <b>IN RANGE</b> and <b>COASTING</b>, which measure the same
 population; heap and TLS counters moved into <b>DIAGNOSTICS</b>, open here. Clicking a row in the
 traffic table pins that aircraft on the panel. The traffic list is the one element on the page
 whose length is set by the sky rather than by the design, so it is bounded by the height of the
-card beside it and scrolls inside that, with its header pinned. Every value on it is a placeholder:
-the demo coordinates, documentation-range addresses and an example SSID.</sub>
+card beside it and scrolls inside that, with its header pinned. The image is the top of the page:
+the forms for radar, network and integrations follow below it. Every value on it is synthetic.</sub>
 
 </div>
 

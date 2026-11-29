@@ -103,5 +103,5 @@ from the desktop harness, which has no real network settings to redact.</sub>
 
 ## Elsewhere
 
-The first-run screens are in [INSTALL.md](INSTALL.md#first-boot), and the web
-console is in [WEB_CONSOLE.md](WEB_CONSOLE.md).
+The four first-run screens are pictured in [INSTALL.md](INSTALL.md#first-boot), and
+the web console in [WEB_CONSOLE.md](WEB_CONSOLE.md).

@@ -30,6 +30,15 @@ network is stored (the panel stores one when it connects to it) and a location i
 saved. If the power goes after the location step, the next boot goes straight to the
 main screen; the password and feeder URL are still in Settings.
 
+<div align="center">
+
+<img src="img/first-run.png" width="880" alt="The four first-run screens side by side: Wi-Fi, a list of networks with RESCAN and OTHER buttons; Coordinates, latitude and longitude fields over a numpad; Web & API password, a field over a keyboard with SKIP; Feeder URL, the default URL over a keyboard with SKIP">
+
+<sub>The four setup screens, rendered in the <a href="../desktop/README.md">desktop harness</a> from
+an erased state. The network names are the harness's own.</sub>
+
+</div>
+
 1. **Wi-Fi.** Pick your network and type its password on the touch keyboard. A wrong
    password shows *Connection failed* and the network list comes back by itself, so
    you can pick it again. A network that does not broadcast its name, or one the scan

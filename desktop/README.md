@@ -198,25 +198,50 @@ the distances are enough to find the receiver.
 
 ## The README images
 
-Every image under `docs/img/` comes from here, rendered without
-`--open-console`. Convert the BMPs to PNG with nothing but pixels in them (no
-text or time chunks); `tools/policy-check.sh` checks that. The clock and date
-are the render time: harmless on invented traffic, but it means a re-render
-differs in those pixels, so only replace an image whose content changed.
+Every image under `docs/img/`, and `flasher/social-preview.png`, comes from
+here, rendered without `--open-console`. Convert the BMPs to PNG with nothing
+but pixels in them (no text or time chunks); `tools/policy-check.sh` checks
+that for every tracked PNG. The clock and date are the render time: harmless
+on invented traffic, but it means a re-render differs in those pixels, so only
+replace an image whose content changed.
 
 ```
 ./airradar-ui --shot panel.bmp --scenario 8                          # panel.png
 ./airradar-ui --shot panel-emergency.bmp --scenario 2                # panel-emergency.png
 ./airradar-ui --shot legend.bmp --screen legend                      # legend.png
 ./airradar-ui --shot panel-settings.bmp --screen settings --tab network   # panel-settings.png
-./airradar-ui --shot map-fullbleed.bmp --screen map                  # map-fullbleed.png
+for s in wifi location password feeder; do
+  ./airradar-ui --shot firstrun-$s.bmp --firstrun $s                 # first-run.png, below
+done
 ```
 
+Where each is shown: `panel.png` is the README's hero, `panel-emergency.png`
+is in the README and [`docs/SCREENS.md`](../docs/SCREENS.md) with
+`legend.png` and `panel-settings.png`, `first-run.png` is in
+[`docs/INSTALL.md`](../docs/INSTALL.md) and `web-console.png` in
+[`docs/WEB_CONSOLE.md`](../docs/WEB_CONSOLE.md).
+
+`first-run.png` is the four first-run shots in step order, each scaled to
+400 x 240 and set side by side with a 6 px divider in the theme's `C_SURF_HI`
+(1618 x 240).
+
 `web-console.png` is the console page compiled from `svc/web.cpp`'s own
-`htmlAppend*()` builders with placeholder settings, opened in a headless
+`htmlAppend*()` builders with placeholder settings (the demo location,
+documentation-range addresses, an example network name), opened in a headless
 browser at `http://airradar.local/` with every request intercepted:
-`/api/state` returns scenario 8's traffic and `/screen.bmp` returns
-`panel.bmp`. Nothing is fetched from a device or the network.
+`/api/state` returns scenario 8's traffic, `/metrics` returns synthetic
+values and `/screen.bmp` returns `panel.bmp`. Nothing is fetched from a device
+or the network. The page is 1265 px wide with Diagnostics open and the mirror
+loaded; the published image is its top 606 px (the status strip, the
+diagnostics, the traffic table and the panel mirror), so that it still reads
+on a phone.
+
+`flasher/social-preview.png` is the link-preview card, 1280 x 640: `panel.png`
+scaled to 960 x 576 and centred on the theme's page ink (`C_INK`).
+
+The base-map layer on its own (`--screen map`) was published as
+`map-fullbleed.png` until the v7.3.0 documentation pass. It is not any more:
+the synthetic ground alone shows a visitor nothing they can use.
 
 `--map` takes the 800x480 RGB565 dump that
 `firmware/tools/tintpreview.py --rgb565` writes, for a real ground instead of
