@@ -31,6 +31,11 @@ hard edge across the geography. The tiles are Esri World Dark Gray Base, a base 
 (see [Data sources](../README.md#data-sources)): place names at this zoom are not legible across a
 room, only textural, and the scope wants a ground rather than a map.
 
+**The aircraft-data credit.** While the fallback is in use, the panel shows `ADS-B: adsb.lol, ODbL` above the
+Overview card and the web console footer carries adsb.lol's full ODbL notice. The
+credit follows the last source that supplied aircraft, so it stays up while those
+aircraft coast or go stale, and clears at the next good feeder poll.
+
 ## An emergency
 
 <div align="center">

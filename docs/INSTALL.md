@@ -7,7 +7,8 @@ The first install, the first boot and later updates. The README's
 
 Open the **[web flasher](https://mrronco.github.io/AirRadar/flasher/)** in Chrome or Edge, plug in USB-C, hit **Install**. It
 writes a merged image — bootloader, partition table and app — so there is nothing else
-to configure.
+to configure. The installer page loads nothing from other sites; GitHub, which hosts
+it, logs visitors' IP addresses.
 
 > [!TIP]
 > If the flasher reports *"No serial data received"*, flip the **UART slide switch** on

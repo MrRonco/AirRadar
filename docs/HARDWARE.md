@@ -7,7 +7,7 @@ One board. Nothing to solder, nothing to wire, no enclosure required to get star
 Everything runs on a single **Waveshare ESP32-S3-Touch-LCD-7 (Rev 1.2)** — a 7-inch
 capacitive touchscreen with the microcontroller already on the back of the panel. It
 arrives as one assembled unit — roughly US$50–70 depending on the seller at the time of
-writing. Plug in USB-C and it boots.
+writing (a market range, not one seller's price). Plug in USB-C and it boots.
 
 The vendor's page has photos of the board, its outline dimensions, the schematic
 and a labelled view of its connectors:
@@ -63,7 +63,7 @@ Honest notes, all learned the hard way:
 | Part | Notes |
 |---|---|
 | USB-C cable and a 5 V supply | Power and flashing. ~500 mA. |
-| An ADS-B receiver on your LAN | *Optional.* Without one it runs entirely on adsb.lol. A Raspberry Pi running [adsb.im](https://adsb.im) with an RTL-SDR dongle is the usual pairing. |
+| An ADS-B receiver on your LAN | Not required to start, but plan on one. Without it the panel runs on adsb.lol, which allows 500 requests a day per IP address without a key: at one request every 8 s that is about 67 minutes, and adsb.lol then answers HTTP 429 (the README's [Data sources](../README.md#data-sources)). A Raspberry Pi running [adsb.im](https://adsb.im) with an RTL-SDR dongle is the usual pairing. |
 | A stand or frame | *Optional.* The board has mounting holes; it sits fine on a desk stand. |
 
 The rest of this file is the reference for bring-up and porting.

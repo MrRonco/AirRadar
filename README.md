@@ -5,8 +5,9 @@
 **A real-time ADS-B air-traffic radar for the Waveshare 7-inch ESP32-S3 touchscreen,
 installed from your browser in one click.**
 
-No cloud account. No API key for the aircraft data. No companion app. Point it at your
-own receiver and it draws the sky above your house on a 7-inch panel.
+ADS-B is the position report that aircraft broadcast and a small USB radio receiver
+picks up. Point AirRadar at your own receiver and it draws the sky above your house.
+No cloud account. No API key for the aircraft data. No companion app.
 
 [![release](https://img.shields.io/github/v/release/MrRonco/AirRadar?style=flat-square&color=6fc7d8)](https://github.com/MrRonco/AirRadar/releases/latest) [![install](https://img.shields.io/badge/install-one--click%20web%20flasher-6a5acd?style=flat-square)](https://mrronco.github.io/AirRadar/flasher/) [![board](https://img.shields.io/badge/board-Waveshare%20ESP32--S3--Touch--LCD--7-6a5acd?style=flat-square)](docs/HARDWARE.md) [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-ffc061?style=flat-square)](LICENSE) [![coffee](https://img.shields.io/badge/buy%20me%20a%20coffee-mrronco-6a5acd?style=flat-square&logo=buymeacoffee&logoColor=white)](https://www.buymeacoffee.com/mrronco)
 
@@ -27,8 +28,9 @@ of a real panel, with its clock and distances, is enough to find the receiver, s
    desktop Chrome or Edge, plug in USB-C and press **Install**. It is for a first install
    only, because it erases the settings.
 3. **Set it up on the panel:** Wi-Fi, then your location, then, optionally, a Web & API
-   password and your feeder's `aircraft.json` URL ([First boot](docs/INSTALL.md#first-boot)). No feeder?
-   It shows the sky from adsb.lol instead.
+   password and your feeder's `aircraft.json` URL ([First boot](docs/INSTALL.md#first-boot)). The
+   feeder is the software on your receiver, such as readsb or tar1090. No feeder? It
+   shows the sky from adsb.lol instead, for about an hour a day ([why](#data-sources)).
 4. **Set a Web & API password** (Settings › Network) before you use the console at
    `http://airradar.local/` for updates or network changes. The console is plain HTTP,
    so use it only on a network you trust ([why](docs/WEB_CONSOLE.md#access-and-the-web--api-password)). Later updates are the
@@ -42,11 +44,12 @@ It polls **your own ADS-B receiver** every two seconds, dead-reckons every targe
 polls so the picture stays smooth, and enriches what it sees from a handful of keyless
 public APIs — airline, route, airframe, weather. It is a finished appliance, not a demo
 sketch: provisioning, network config, OTA updates, a web console, Home Assistant
-integration and a persistent map cache all live on the device.
+integration and a persistent map cache all live on the device. It is **not for
+navigation or safety use** ([Disclaimer](#disclaimer)).
 
 | | |
 |---|---|
-| **Feeder-first** | Reads `aircraft.json` from any readsb/tar1090 feeder (adsb.im, PiAware, dump1090-fa) at 2 s. Falls back to adsb.lol when the feeder cannot be reached, and snaps back on its own. |
+| **Feeder-first** | Reads `aircraft.json` from any readsb/tar1090 feeder (adsb.im, PiAware, dump1090-fa) at 2 s. Falls back to adsb.lol when the feeder cannot be reached, for as long as adsb.lol's daily limit allows, and snaps back on its own. |
 | **It never stops moving** | Targets are dead-reckoned from heading and ground speed between polls. Lose a report and the glyph goes translucent and *coasts* along its last vector before dropping at 60 s. |
 | **Reads at a glance** | Glyph colour encodes altitude band, glyph size encodes proximity, a white ring marks selection, a square marks military, `[brackets]` mark your watchlist. **Red is reserved for emergency squawks** — 7500, 7600, 7700 — and nothing else uses it. |
 | **Real base map** | Esri World Dark Gray Base tiles, keyless, stitched on-device into one 800×480 image behind the whole screen, dimmed outside your coverage radius so the disc still reads as the instrument. See [Data sources](#data-sources). |
@@ -62,22 +65,23 @@ integration and a persistent map cache all live on the device.
 One board. Nothing to solder, nothing to wire, no enclosure required to get started.
 Everything runs on a single **Waveshare ESP32-S3-Touch-LCD-7 (Rev 1.2)** — a 7-inch
 capacitive touchscreen with the microcontroller already on the back of the panel. It
-arrives as one assembled unit — roughly US$50–70 depending on the seller at the time of
-writing. Plug in USB-C and it boots.
+arrives as one assembled unit. Plug in USB-C and it boots. Prices vary by seller and
+change often.
 
-> **[Buy the board on Amazon →](https://link.amazon/B03ZNSVCZ)** (Amazon.ca)
+> **Paid link:** as an Amazon Associate I earn from qualifying purchases, so I receive a
+> small commission if you buy through the link below. The price you pay is the same.
 >
-> **As an Amazon Associate I earn from qualifying purchases.** That link is an affiliate
-> link: it costs you nothing extra and helps fund this project.
+> **[Buy the board on Amazon.ca →](https://link.amazon/B03ZNSVCZ)**
 >
-> <sub>Outside Canada, or if you would rather not use an affiliate link, the board is sold
-> directly by [Waveshare](https://www.waveshare.com/esp32-s3-touch-lcd-7.htm) and through
-> the usual distributors.</sub>
+> <sub>Prefer not to use a paid link, or outside Canada? The board is sold directly by
+> [Waveshare](https://www.waveshare.com/esp32-s3-touch-lcd-7.htm) and through the usual
+> distributors.</sub>
 
 - **You also need** a USB-C cable and a 5 V supply (about 500 mA). A stand is optional.
-- **An ADS-B receiver on your LAN** is optional. Without one it runs entirely on
-  adsb.lol. A Raspberry Pi running [adsb.im](https://adsb.im) with an RTL-SDR dongle is
-  the usual pairing.
+- **Plan on an ADS-B receiver on your LAN.** Without one the panel runs on adsb.lol,
+  whose 500 requests a day without a key last it about 67 minutes
+  ([why](#data-sources)). A Raspberry Pi running [adsb.im](https://adsb.im) with an
+  RTL-SDR dongle is the usual pairing.
 - **The backlight is on/off only**, so night mode turns the panel off rather than
   dimming it.
 
@@ -129,39 +133,38 @@ access model, every endpoint, Home Assistant and each `/metrics` series are in
 The aircraft data, routes, weather, logos and ISS position are all keyless and free.
 The base map needs no key either: see the note below the table.
 
-With your own feeder, the aircraft data path is your antenna to your panel. Your
-coordinates do leave the device in two places: the weather query, and the
-adsb.lol fallback, which asks for the aircraft around your position. The
-fallback runs only when your feeder cannot be reached or answers with an error. A
-feeder that answers but sends something the panel cannot read is reported on
-`/metrics` and never sent to the cloud instead.
-While the fallback is in use, the panel shows `ADS-B: adsb.lol, ODbL` above the
-Overview card and the web console footer carries adsb.lol's full ODbL notice. The
-credit follows the last source that supplied aircraft, so it stays up while those
-aircraft coast or go stale, and clears at the next good feeder poll.
+**What leaves the device.** AirRadar has no account, no telemetry and no server of its
+own, so the project receives nothing from your panel. The panel contacts these services
+directly, and the last column is what each request carries:
 
-| Source | Used for | Cadence |
-|---|---|---|
-| Your feeder (readsb/tar1090) | Aircraft — **primary** | 2 s |
-| [adsb.lol](https://www.adsb.lol) | Aircraft — fallback when the feeder is unreachable. Contains information from adsb.lol, which is made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | 8 s |
-| [adsbdb](https://www.adsbdb.com) | Airline name, origin → destination | Lazy, cached in RAM (192 callsigns) until a reboot or eviction |
-| [Open-Meteo](https://open-meteo.com) | Local conditions and wind | ~15 min |
-| [Esri World Dark Gray Base](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer) | Dark base map tiles, keyless. Credit: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community (the layer's own copyright text). The panel shows "Esri · (c) OpenStreetMap" under the scope and the whole text in Settings › System › About; the web console footer shows the whole text | Once per {lat, lon, range}, cached to flash |
-| [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) | Airline logos — *optional layer, no licence granted*; fetched from a pinned commit | On demand, cached in RAM (24 slots) until a reboot or eviction |
-| [open-notify](http://open-notify.org) | ISS overhead | 15 s |
+| Source | Used for | Cadence | What it receives |
+|---|---|---|---|
+| Your feeder (readsb/tar1090) | Aircraft — **primary** | 2 s | Nothing about you: with your own feeder, the aircraft data path is your antenna to your panel |
+| [adsb.lol](https://www.adsb.lol) | Aircraft — fallback when the feeder is unreachable. Contains information from adsb.lol, which is made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/). While it is the source, the panel shows `ADS-B: adsb.lol, ODbL` above the Overview card and the web console footer carries the full notice | 8 s | Your coordinates to four decimals (about 11 m) and your range, only while the fallback is in use |
+| [adsbdb](https://www.adsbdb.com) | Airline name, origin → destination | Lazy, cached in RAM (192 callsigns) until a reboot or eviction | The callsign of an aircraft in range |
+| [Open-Meteo](https://open-meteo.com) | Local conditions and wind | ~15 min | Your coordinates to four decimals (about 11 m) |
+| [Esri World Dark Gray Base](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer) | Dark base map tiles, keyless. Credit: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community (the layer's own copyright text). The panel shows "Esri · (c) OpenStreetMap" under the scope and the whole text in Settings › System › About; the web console footer shows the whole text | Once per {lat, lon, range}, cached to flash | Requests for the 15 map tiles around your location, which reveal your approximate area |
+| [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) | Airline logos — *on by default, no licence granted*; fetched from a pinned commit | On demand, cached in RAM (24 slots) until a reboot or eviction | The airline code of an aircraft in range; the request goes to GitHub |
+| [open-notify](http://open-notify.org) | ISS overhead | 15 s | Nothing about you |
 
-The 8 s fallback interval is **API courtesy** — adsb.lol is a free, community-run
-service, so please do not tighten it. If adsb.lol itself is failing, the panel waits
-8 s before trying again, then doubles the wait up to 5 minutes: about 17 attempts in
-the first hour of an outage, and at most 12 an hour after that. (Until v7.3.0 the
-fallback was airplanes.live, which now refuses keyless requests.) Your own feeder is
-polled at 2 s because it is yours.
+Each service also sees your public IP address. Requests to adsb.lol and Esri carry a
+User-Agent naming AirRadar, its version and this repository; the others carry the HTTP
+library's default. All but open-notify (plain HTTP) use HTTPS, which encrypts the
+request but, as built, does not verify the server's certificate. The clock comes over
+NTP from `pool.ntp.org` and `time.nist.gov`. Weather, the ISS and the base map switch
+off in Settings › Display; the **Airline logos** switch hides the logos, but v7.3.0
+still fetches them.
 
-Even at 8 s, adsb.lol rate-limits a panel that stays on the fallback: in testing for
-v7.3.0 it answered **HTTP 429** after about an hour of continuous use, and was still
-refusing about five hours after the panel had stopped asking. The backoff above
-handles that without harm, but the cloud view goes dark until adsb.lol lets the panel
-back in. A slower cloud cadence and support for `Retry-After` are planned for v7.4.
+**The adsb.lol fallback has a daily limit.** It runs only when your feeder cannot be
+reached or answers with an error; a feeder whose answer the panel cannot read is
+reported on `/metrics`, never sent to the cloud instead. adsb.lol is a free,
+community-run service that allows 500 requests a day per IP address without a key
+([its API page](https://www.adsb.lol/docs/open-data/api/), checked 2026-11-28). At one
+request every 8 s the panel uses that in about 67 minutes. adsb.lol then answers
+**HTTP 429** and the cloud view goes dark until it lets the panel back in; in testing
+it was still refusing about five hours after the panel had stopped asking. A slower
+cadence and `Retry-After` are planned for v7.4. For a radar that stays live, use your
+own receiver.
 
 > [!NOTE]
 > **v7.3.0 moved the base map from CARTO to Esri.** CARTO's raster basemaps now
@@ -180,7 +183,7 @@ back in. A slower cloud cadence and support for `Retry-After` are planned for v7
 | Touch does nothing | This board sample latches the GT911 at 0x14: set `TOUCH_I2C_ADDR` in `firmware/AirRadar/src/hal/hal_display.cpp` and flash that build over USB. |
 | The Overview status reads `CLOUD · …`, not `LOCAL` or your feeder's name | The panel cannot reach your feeder. Check the feeder URL (Settings › Network › Feeder): on an adsb.im Pi, tar1090 is on port **8080** at `/data/aircraft.json`, and port 80 is its config app. A feeder on another VLAN needs a firewall pass rule to that port. `POST /api/probe` (needs the password) runs the fetch from the device and says which it is. |
 | `FEED · <reason>` in amber | The feeder answered, but its body could not be read. `airradar_feed_last_parse_error` in `/metrics` names the reason. |
-| The cloud view goes dark after about an hour | adsb.lol is rate-limiting the panel (**HTTP 429**, `airradar_cloud_last_failure{reason="http_status"}`). The panel backs off by itself ([Data sources](#data-sources)); your own feeder avoids it. |
+| The cloud view goes dark after about an hour | The panel has used adsb.lol's 500 requests a day without a key, and adsb.lol is refusing it (**HTTP 429**, `airradar_cloud_last_failure{reason="http_status"}`). The panel backs off by itself ([Data sources](#data-sources)); your own feeder avoids it. |
 | No map, only a plain dark ground | `airradar_map_status{reason="..."}` in `/metrics` says why ([reference](docs/WEB_CONSOLE.md#metrics)). |
 | A *WEB CONSOLE OPEN* banner, and the console refuses changes | Set a Web & API password on the panel: Settings › Network › Web password. |
 | `/update` answers 403, 409 or 500 | 403: no password is set yet. 409: the last update is still on probation, so retry in a minute. 500: the image is not the signed `airradar-ota.bin` (a build of your own goes on over USB). |
@@ -191,19 +194,26 @@ More for the feeder and network side is in
 
 ## How it works
 
-`loop()` on core 1 owns everything mutable: all LVGL calls, the track array and NVS.
-Network runs as short-lived tasks on core 0 that write into pending buffers under a
-lock, so no network task ever touches a track or an LVGL object. Rendering is
-event-driven: every widget write is change-cached, because the RGB panel's DMA already
-takes most of the PSRAM bus. The architecture, the bugs that shaped it and the repo
-layout are in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**; the rules those bugs
-left behind are in [`CLAUDE.md`](CLAUDE.md).
+```mermaid
+flowchart LR
+  radio["Antenna and USB radio"] --> feeder["Your feeder<br>readsb / tar1090"]
+  feeder -- "aircraft.json, every 2 s" --> panel["AirRadar panel"]
+  lol[("adsb.lol")] -. "fallback, when the feeder cannot be reached" .-> panel
+  apis[("adsbdb · Open-Meteo · Esri · logo pack · open-notify")] -. "routes, weather, map, logos, ISS" .-> panel
+  browser["Your browser"] -- "web console and API" --> panel
+  panel -- "MQTT" --> ha["Your broker and Home Assistant"]
+```
+
+Inside the panel, one loop owns the display, the tracks and the settings, and short-lived
+network tasks hand it their results. The architecture, the bugs that shaped it and the
+repo layout are in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**; the rules those
+bugs left behind are in [`CLAUDE.md`](CLAUDE.md).
 
 ## Roadmap
 
 Next is v7.4, the platform release: [`docs/ROADMAP.md`](docs/ROADMAP.md) has it, what
-is parked and what is known to be unsolved. Each version's story is in
-[`docs/HISTORY.md`](docs/HISTORY.md).
+is parked and what is known to be unsolved. What each version changed is in
+[`CHANGELOG.md`](CHANGELOG.md), and its story in [`docs/HISTORY.md`](docs/HISTORY.md).
 
 ## Built with Claude
 
@@ -218,6 +228,14 @@ down in [`docs/V7_PORT.md`](docs/V7_PORT.md) so nobody retries it. Every rule in
 debugging session or a review finding, so start there if you are porting to similar
 hardware. Design direction, hardware decisions, priorities and the final call on every
 change were the author's.
+
+## Contributing and security
+
+Contributions are welcome: start at [`CONTRIBUTING.md`](CONTRIBUTING.md); the
+[code of conduct](CODE_OF_CONDUCT.md) applies. Report a security problem privately, as
+[`SECURITY.md`](SECURITY.md) describes, never in a public issue. v7.3.0 was reviewed by
+separate Claude Code review sessions that did not build the code, which is not a
+third-party audit: [what they found](docs/security/v7.3.0-review.md).
 
 ## Support
 
@@ -240,7 +258,7 @@ Routes from [adsbdb](https://www.adsbdb.com). Weather from
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, and the
 GIS user community
 ([World Dark Gray Base](https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer)).
-Airline logos are an optional layer fetched at runtime from
+Airline logos are a layer that is on by default, fetched at runtime from
 [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) by
 [theqkash](https://github.com/theqkash), which aggregates from
 [Jxck-S/airline-logos](https://github.com/Jxck-S/airline-logos) and
@@ -252,13 +270,41 @@ Type is [Inter](https://rsms.me/inter/) and
 Built on real hardware by [Franco Raso](https://github.com/MrRonco), with a great deal
 of measuring.
 
+## Disclaimer
+
+AirRadar is a hobby project, provided **as is, with no warranty** and no liability to
+the extent the law allows (sections 15 and 16 of the [GPL](LICENSE)).
+
+- **Not for navigation or safety use.** It shows ADS-B data as your receiver or adsb.lol
+  reports it, with gaps, delays and errors, and it estimates each position between
+  reports and for up to 60 s after the last one (the `~` callsigns). It is not certified
+  for, and must not be used for, navigation, air traffic control, collision avoidance or
+  any safety-of-life purpose. Emergency squawks on the panel and in Home Assistant are
+  informational, not an alerting service.
+- **Hardware is at your own risk.** You buy, power and mount the board yourself. Use a
+  USB supply that meets your local safety standards. If you fit a cell to the board's
+  battery header, follow the cell maker's instructions. The web installer erases the
+  board.
+- **Radio rules are yours to check.** AirRadar receives no ADS-B itself: it reads a
+  feeder you run, or adsb.lol. Receiving and passing on radio transmissions is regulated
+  in many countries, so check your local rules before you run a receiver.
+
 ## License
 
 **[GPL-3.0-or-later](LICENSE)** — Copyright © 2026 Franco Raso.
 
-Use it, modify it, build on it, sell hardware with it. The one condition: if you
-distribute a modified version, you publish your source under the same licence and keep
-the attribution. Credit is not a courtesy here, it is the licence.
+Use it, modify it, build on it, sell hardware with it. If you give anyone a copy (the
+source or a binary, changed or not), you must pass on the same freedoms. That means
+the GPL text, the copyright notices, and the complete source for what you
+distributed, under GPL-3.0-or-later. If you sell a device with it installed, the buyer
+must also be able to install their own build (GPL §6, "Installation Information").
+See [LICENSE](LICENSE) for the exact terms.
+
+AirRadar is free software: you can redistribute it and/or modify it under the terms of
+the GNU General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version. It is distributed in
+the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 Third-party components keep their own terms, listed in
 **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)** and [`LICENSES/`](LICENSES/): the
@@ -269,3 +315,9 @@ Map imagery the firmware draws is Esri World Dark Gray Base: Esri, HERE, Garmin,
 community. The web console footer and the panel's About card show that whole credit, the
 scope shows "Esri · (c) OpenStreetMap", and the credit travels with any redistribution. The images in
 `docs/img/` use the desktop harness's synthetic ground, not Esri tiles.
+
+**Trademarks.** AirRadar is an independent hobby project. It is not affiliated with,
+sponsored or endorsed by Waveshare, Espressif Systems, Esri, adsb.lol, Open-Meteo, Home
+Assistant or the Open Home Foundation, Amazon, Anthropic, or any airline. Product and
+company names, airline names, liveries and logos are trademarks of their respective
+owners and are used only to identify them. Claude is a trademark of Anthropic, PBC.

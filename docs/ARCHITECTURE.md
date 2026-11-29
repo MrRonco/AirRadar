@@ -48,6 +48,15 @@ An older version's `/lg/` and `/rt/tbl` files stay on the partition unused, beca
 deleting them would be a flash write too. To reclaim the space, erase the cache
 region as [`firmware/BUILD.md`](../firmware/BUILD.md) describes (settings are kept; the map is fetched again).
 
+**The cloud fallback.** The fallback runs only when your feeder cannot be reached or
+answers with an error. It asks adsb.lol every 8 s, and adsb.lol allows 500 requests a
+day per IP address without a key, so about 67 minutes of continuous fallback use up the
+day's allowance (the README's [Data sources](../README.md#data-sources)). If adsb.lol
+itself is failing, the panel waits 8 s before trying again, then doubles the wait up to
+5 minutes: about 17 attempts in the first hour of an outage, and at most 12 an hour
+after that. (Until v7.3.0 the fallback was airplanes.live, which now refuses keyless
+requests.) Your own feeder is polled at 2 s because it is yours.
+
 **Track lifecycle.** Fresh under 20 s draws a solid glyph. From 20–60 s it goes
 translucent and *coasts* — position extrapolated from the last known heading and speed.
 Past 60 s it drops. Selection is held by ICAO hex, so it survives every refresh and
