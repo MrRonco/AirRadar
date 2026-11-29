@@ -487,12 +487,12 @@ for SH in $BASHES; do
   pscase "Markdown under flasher/" "flasher/NOTES.md: " sh -c 'echo x > flasher/NOTES.md'
   pscase "Markdown deeper under flasher/" "flasher/vendor/x/NOTES.markdown: " sh -c 'mkdir -p flasher/vendor/x && echo x > flasher/vendor/x/NOTES.markdown'
   pscase "Markdown under LICENSES/" "LICENSES/a.md: " sh -c 'mkdir LICENSES && echo x > LICENSES/a.md'
-  pscase "front matter in an HTML file under flasher/" "flasher/page.html: front matter" sh -c 'printf -- "---\nlayout: default\n---\nx\n" > flasher/page.html'
+  pscase "front matter in a script under flasher/" "flasher/page.js: front matter" sh -c 'printf -- "---\nlayout: default\n---\nx\n" > flasher/page.js'
   pscase "front matter in a text file under LICENSES/" "LICENSES/a.txt: front matter" sh -c 'mkdir LICENSES && printf -- "---\ntitle: x\n---\nx\n" > LICENSES/a.txt'
   pscase "front matter in the root page" "index.html: front matter" sh -c 'printf -- "---\n---\n<p>x</p>\n" > index.html'
   pscase "an underscore directory" "_layouts: " sh -c 'mkdir _layouts && echo x > _layouts/default.html'
   pscase "plain files under the served directories" ok \
-    sh -c 'printf "<p>x</p>\n" > flasher/page.html; mkdir LICENSES && echo x > LICENSES/a.txt; echo x > flasher/data.json; echo x > .gitattributes'
+    sh -c 'echo x > flasher/extra.css; mkdir LICENSES && echo x > LICENSES/a.txt; echo x > flasher/data.json; echo x > .gitattributes'
   # Round 3 (M-2b): accept only what is known to be good. Served directories
   # hold only allowlisted file types and nothing that starts with front matter;
   # _config.yml has exactly one shape.
@@ -501,11 +501,11 @@ for SH in $BASHES; do
   done
   pscase "an unknown extension under LICENSES/" "LICENSES/a.md.txt.erb: " sh -c 'mkdir LICENSES && echo x > LICENSES/a.md.txt.erb'
   pscase "an extensionless file that is not named" "flasher/vendor/x/README: " sh -c 'mkdir -p flasher/vendor/x && echo x > flasher/vendor/x/README'
-  pscase "front matter, trailing spaces" "flasher/p.html: front matter" sh -c 'printf -- "---  \nlayout: x\n---\n" > flasher/p.html'
+  pscase "front matter, trailing spaces" "flasher/p.json: front matter" sh -c 'printf -- "---  \nlayout: x\n---\n" > flasher/p.json'
   pscase "front matter, trailing tab" "flasher/p.txt: front matter" sh -c 'printf -- "---\t\nlayout: x\n---\n" > flasher/p.txt'
   pscase "front matter, text after the dashes" "flasher/p.css: front matter" sh -c 'printf -- "--- # x\n---\n" > flasher/p.css'
-  pscase "front matter after a byte-order mark" "flasher/p.html: front matter" sh -c 'printf -- "\357\273\277---\nlayout: x\n---\n" > flasher/p.html'
-  pscase "front matter, CRLF" "flasher/p.html: front matter" sh -c 'printf -- "---\r\nx: y\r\n---\r\n" > flasher/p.html'
+  pscase "front matter after a byte-order mark" "flasher/p.js: front matter" sh -c 'printf -- "\357\273\277---\nlayout: x\n---\n" > flasher/p.js'
+  pscase "front matter, CRLF" "flasher/p.map: front matter" sh -c 'printf -- "---\r\nx: y\r\n---\r\n" > flasher/p.map'
   pscase "a quoted key" "_config.yml:[0-9]*: " sh -c 'printf "\"include\": [docs]\n" >> _config.yml'
   pscase "a single-quoted key" "_config.yml:[0-9]*: " sh -c "printf \"'include': [docs]\\n\" >> _config.yml"
   pscase "a second exclude key" "_config.yml:[0-9]*: " sh -c 'printf "exclude: []\n" >> _config.yml'
@@ -517,9 +517,24 @@ for SH in $BASHES; do
   pscase "a quoted item" "_config.yml:[0-9]*: " sh -c 'printf "  - \"docs\"\n" >> _config.yml'
   pscase "a trailing comment on an item" "_config.yml:[0-9]*: " sh -c 'printf "  - docs # why\n" >> _config.yml'
   pscase "a config that does not start with exclude" "_config.yml:[0-9]*: " sh -c 'printf "plugins: []\nexclude:\n  - README.md\n" > _config.yml'
+  # Round 4 (M-2c, L-3). _config.yml is printable ASCII and line feeds only:
+  # YAML keeps a non-breaking or wide space as part of a name, so an item that
+  # looks like "tools" would exclude nothing. Under LICENSES/ only .txt is
+  # served, and the only HTML pages served are the two the CSP rules check.
+  pscase "an item ending in a wide space (U+3000)" "_config.yml:[0-9]*: " sh -c 'printf "  - docs\343\200\200\n" >> _config.yml'
+  pscase "an item ending in a no-break space (U+00A0)" "_config.yml:[0-9]*: " sh -c 'printf "  - docs\302\240\n" >> _config.yml'
+  pscase "an item with a no-break space inside" "_config.yml:[0-9]*: " sh -c 'printf "  -\302\240docs\n" >> _config.yml'
+  pscase "a CRLF line ending" "_config.yml:[0-9]*: " sh -c 'printf "  - docs\r\n" >> _config.yml'
+  pscase "a non-ASCII character in a comment" "_config.yml:[0-9]*: " sh -c 'printf "# caf\303\251\n" >> _config.yml'
+  pscase "a form feed" "_config.yml:[0-9]*: " sh -c 'printf "  - docs\014\n" >> _config.yml'
+  pscase "an HTML file under LICENSES/" "LICENSES/a.html: " sh -c 'mkdir LICENSES && printf "<p>x</p>\n" > LICENSES/a.html'
+  pscase "a script under LICENSES/" "LICENSES/a.js: " sh -c 'mkdir LICENSES && echo x > LICENSES/a.js'
+  pscase "a named extensionless file under LICENSES/" "LICENSES/SHA256SUMS: " sh -c 'mkdir LICENSES && echo x > LICENSES/SHA256SUMS'
+  pscase "a second page under flasher/" "flasher/other.html: " sh -c 'printf "<p>x</p>\n" > flasher/other.html'
+  pscase "a page deeper under flasher/" "flasher/sub/index.html: " sh -c 'mkdir -p flasher/sub && printf "<p>x</p>\n" > flasher/sub/index.html'
   ps_allowed_ok() {   # runs inside the fixture
     mkdir -p flasher/sub LICENSES
-    for e in html css js json txt map; do echo x > "flasher/f.$e"; done
+    for e in css js json txt map; do echo x > "flasher/f.$e"; done
     echo x > flasher/f.bin; shasum -a 256 flasher/f.bin > flasher/f.bin.sha256
     python3 -c "import base64;open('flasher/f.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4//8/AwAI/AL+XJ/P2QAAAABJRU5ErkJggg=='))"
     echo x > flasher/sub/LICENSE; echo x > flasher/sub/SHA256SUMS; echo x > LICENSES/a.txt

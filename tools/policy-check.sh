@@ -31,7 +31,10 @@
 #                   the rest. (1) _config.yml has one shape: after blank and
 #                   comment lines, the first line is `exclude:` and every other
 #                   line is `  - plain/path`; a second key, a quoted key, an
-#                   inline list, `---`, a tab, an anchor or a quoted item fails.
+#                   inline list, `---`, a tab, an anchor or a quoted item fails,
+#                   and so does any byte that is not printable ASCII or a line
+#                   feed, comments included (YAML keeps a no-break or wide
+#                   space as part of a name).
 #                   (2) Every tracked top-level path is excluded or one of the
 #                   four served on purpose (flasher/, LICENSE, LICENSES/,
 #                   index.html); a served path is never excluded; flasher/README.md
@@ -41,6 +44,9 @@
 #                   only .html .css .js .json .bin .sha256 .png .txt .map (lower
 #                   case) and the names LICENSE and SHA256SUMS are accepted, and
 #                   no file may start with `---` (a byte-order mark is skipped).
+#                   Under LICENSES/ only .txt is accepted. The only .html
+#                   accepted anywhere are index.html and flasher/index.html,
+#                   the two pages flasher-csp and flasher-cdn check.
 #                   NOT seen: the Pages source or an Actions deploy set in the
 #                   repo settings, symlinks, a file that is not tracked or is
 #                   generated at build time, what a file's bytes do once served
@@ -187,16 +193,30 @@ SERVED = {"flasher", "LICENSE", "LICENSES", "index.html"}
 # Anything else fails, which covers every Markdown spelling Jekyll knows or adds.
 ALLOWED_EXT = {".html", ".css", ".js", ".json", ".bin", ".sha256", ".png", ".txt", ".map"}
 ALLOWED_NAMES = {"LICENSE", "SHA256SUMS"}
+# LICENSES/ holds licence texts and nothing else.
+LICENSES_EXT = {".txt"}
+# The only HTML pages served are the two that flasher-csp and flasher-cdn
+# check. Another page would be published with no CSP rule looking at it.
+SERVED_HTML = {"index.html", "flasher/index.html"}
 cfg = sys.argv[1]
 try:
-    raw = open(cfg, encoding="utf-8").read().splitlines()
+    rawb = open(cfg, "rb").read()
 except OSError:
     print("_config.yml: missing (without it Pages publishes the whole repository)"); sys.exit()
+# Printable ASCII and line feeds only, comments included. YAML keeps a
+# no-break or wide space as part of a name, so "tools" followed by one would
+# exclude nothing, and it reads other characters as line breaks that this
+# check would not. Refusing every such byte is simpler than modelling YAML.
+odd = [n for n, lb in enumerate(rawb.split(b"\n"), 1) if any(c < 0x20 or c > 0x7e for c in lb)]
+for n in odd:
+    print(f"_config.yml:{n}: a byte outside printable ASCII (a tab, a carriage return, a no-break or wide space, any non-ASCII character)")
+if odd: sys.exit()
+raw = rawb.decode("ascii").split("\n")
 # _config.yml has exactly one shape: after blank and comment lines go, the
 # first line is `exclude:` and every other line is a plain list item.
 # Anything else (a second key, a quoted key, an inline list, a document
 # separator, a tab, an anchor, a quoted item) fails, and nothing more is read.
-body = [(n, ln.rstrip()) for n, ln in enumerate(raw, 1) if ln.strip() and not ln.lstrip().startswith("#")]
+body = [(n, ln.rstrip(" ")) for n, ln in enumerate(raw, 1) if ln.strip(" ") and not ln.lstrip(" ").startswith("#")]
 bad = []
 if not body or body[0][1] != "exclude:":
     bad.append((body[0][0] if body else 1, "the first line must be exactly `exclude:`"))
@@ -231,7 +251,11 @@ for t in tracked:
     # Lower-case extensions only: Jekyll's own matching is not something to
     # rely on, so .MD, .Html and the like are not on the list.
     ext = "." + name.rsplit(".", 1)[1] if "." in name.strip(".") else ""
-    ext_ok = ext in ALLOWED_EXT or name in ALLOWED_NAMES
+    top = t.split("/", 1)[0]
+    if ext == ".html" and t not in SERVED_HTML:
+        print(f"{t}: an HTML page other than the two served on purpose (no CSP rule checks it)"); continue
+    if top == "LICENSES": ext_ok = ext in LICENSES_EXT
+    else: ext_ok = ext in ALLOWED_EXT or name in ALLOWED_NAMES
     if not ext_ok:
         print(f"{t}: file type is not on the served allowlist (Jekyll may render it)"); continue
     try:
