@@ -8,6 +8,7 @@
 // `isSupported = "serial" in navigator`, `isAllowed = window.isSecureContext`),
 // so the test sets up those two facts and checks what a visitor can SEE.
 import { chromium } from "playwright";
+import { readFile } from "node:fs/promises";
 import { ROOT, serve, reporter } from "./harness.mjs";
 
 const { failures, check } = reporter();
@@ -59,8 +60,47 @@ async function referers(browser, origin) {
   return seen.filter(([, ref]) => ref);
 }
 
+// L1: before the element is upgraded (script off, or not yet run) the slots
+// must not show, or both red messages sit beside a dead button.
+async function beforeUpgrade(browser, origin, jsOn) {
+  const ctx = await browser.newContext({ javaScriptEnabled: jsOn });
+  const page = await ctx.newPage();
+  if (jsOn) await page.route(/install-button\.js/, r => r.abort());
+  await page.goto(`${origin}/flasher/`);
+  await page.waitForTimeout(500);
+  const shown = await page.locator("esp-web-install-button .unsupported").evaluateAll(els => els.filter(e => e.offsetHeight > 0).length);
+  await ctx.close();
+  return shown;
+}
+
+// L2: the frame check relies on hashes.js running before the install button's
+// script, so the button element is gone before it is defined. The probe counts
+// attachShadow calls on esp-web-install-button, which ESP Web Tools makes the
+// moment an element in the document is upgraded. A copy with the two script
+// tags swapped proves the probe can see it.
+const PROBE = `window.__shadow = 0; const o = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (i) { if (this.localName === "esp-web-install-button") window.__shadow++; return o.call(this, i); };`;
+async function framedUpgrades(browser, origin, path) {
+  const ctx = await browser.newContext();
+  await ctx.addInitScript(PROBE);
+  const page = await ctx.newPage();
+  await page.goto(`${origin}/__frame.html?src=${path}`);
+  const frame = page.frames().find(f => f !== page.mainFrame() && f.url().includes(path));
+  await frame.waitForLoadState("load");
+  await page.waitForTimeout(700);
+  const n = await frame.evaluate(() => window.__shadow);
+  await ctx.close();
+  return n;
+}
+const SCRIPTS = /(<script type="module" src="\.\/hashes\.js"><\/script>)\s*(<script type="module" src="\.\/vendor\/[^"]*install-button\.js"><\/script>)/;
+
 async function main() {
-  const srv = await serve({ "/__frame.html": `<!doctype html><iframe src="/flasher/" width="800" height="900"></iframe>` });
+  const real = await readFile(new URL("../../flasher/index.html", import.meta.url), "utf8");
+  check(SCRIPTS.test(real), "index.html lists hashes.js directly before the install button's script");
+  const swapped = real.replace(SCRIPTS, "$2\n$1");
+  const srv = await serve({
+    "/__frame.html": `<!doctype html><iframe id=f width="800" height="900"></iframe><script>f.src = new URLSearchParams(location.search).get("src") || "/flasher/"</script>`,
+    "/flasher/swapped.html": swapped });
   const origin = `http://127.0.0.1:${srv.address().port}`;
   const browser = await chromium.launch();
 
@@ -80,6 +120,14 @@ async function main() {
 
   const fr = await framed(browser, origin);
   check(fr.button === 0 && fr.text === "", `a framed load is blank (buttons ${fr.button}, text "${fr.text.slice(0, 40)}")`);
+  const sw = await framedUpgrades(browser, origin, "/flasher/swapped.html");
+  check(sw > 0, `probe: with the scripts swapped a framed load upgrades the button (${sw} attachShadow calls)`);
+  const rl = await framedUpgrades(browser, origin, "/flasher/");
+  check(rl === 0, `a framed load never upgrades the button (${rl} attachShadow calls)`);
+  for (const jsOn of [false, true]) {
+    const n = await beforeUpgrade(browser, origin, jsOn);
+    check(n === 0, `before the button is upgraded (${jsOn ? "vendor script blocked" : "scripts off"}) no fallback message shows (${n})`);
+  }
   const top = await visibleMessage(browser, origin, NO_SERIAL, "unsupported", 1280);
   check(top.visible, "an unframed load is not blanked");
 
