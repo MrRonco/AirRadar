@@ -5,7 +5,7 @@
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
-    "test": "node flasher.test.mjs && node flasher_states.test.mjs && node flasher_layout.test.mjs"
+    "test": "node flasher.test.mjs && node flasher_states.test.mjs && node flasher_layout.test.mjs && node root_page.test.mjs"
   },
   "devDependencies": {
     "axe-core": "4.14.0",
