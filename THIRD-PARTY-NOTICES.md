@@ -21,11 +21,52 @@ Full licence texts are in [`LICENSES/`](LICENSES/).
 | [ArduinoJson](https://arduinojson.org) 6.21.6 | MIT | [`MIT-ArduinoJson.txt`](LICENSES/MIT-ArduinoJson.txt) |
 | [PubSubClient](https://github.com/knolleary/pubsubclient) 2.8 | MIT | [`MIT-PubSubClient.txt`](LICENSES/MIT-PubSubClient.txt) |
 | [arduino-esp32](https://github.com/espressif/arduino-esp32) core 3.3.10 | LGPL-2.1-or-later | [`LGPL-2.1.txt`](LICENSES/LGPL-2.1.txt) |
-| ESP-IDF, mbedTLS and related Espressif components | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
+| [ESP-IDF](https://github.com/espressif/esp-idf) v5.5.4: Espressif's own components, and its binary-only Wi-Fi, PHY and coexistence libraries | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
+| [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.5, as carried by ESP-IDF | Apache-2.0 OR GPL-2.0-or-later; taken here under Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
 
 All of the above are compatible with GPL-3.0-or-later. Note that the Apache-2.0
 components are compatible with GPL **version 3 only** — this project cannot be
 distributed under GPL-2.0.
+
+### Inside those libraries and the platform
+
+The components above bring others with them. The tables below list the ones
+found in the v7.3.0 images. They were read from the linker map of another
+build of the same source tree, whose application differs from the published
+one in 70 bytes (the build time, and the hash and checksum fields that depend
+on it), and from the text strings in
+[`flasher/airradar-ota.bin`](flasher/airradar-ota.bin). They list components,
+not files: some carry further notices in individual source files (lwIP's PPP
+sources, for one), and those are not reproduced here.
+
+Bundled inside the libraries in the first table:
+
+| Component | Where | Licence | Text |
+|---|---|---|---|
+| [pngle](https://github.com/kikuchan/pngle) (PNG decoder) | LovyanGFX 1.2.25 | MIT | [`MIT-pngle.txt`](LICENSES/MIT-pngle.txt) |
+| miniz 1.15 by Rich Geldreich (the inflate routine only) | LovyanGFX 1.2.25 | Unlicense (public domain) | [`Unlicense-miniz.txt`](LICENSES/Unlicense-miniz.txt) |
+| [printf](https://github.com/mpaland/printf) by Marco Paland | LVGL 8.3.11 | MIT | [`MIT-printf-Paland.txt`](LICENSES/MIT-printf-Paland.txt) |
+| ESPmDNS library | arduino-esp32 3.3.10 | MIT | [`MIT-ESPmDNS.txt`](LICENSES/MIT-ESPmDNS.txt) |
+
+Platform components, from ESP-IDF v5.5.4 and the compiler that built the
+images (`xtensa-esp-elf` GCC 14.2.0, crosstool-NG `esp-14.2.0_20260121`):
+
+| Component | Licence | Text |
+|---|---|---|
+| [lwIP](https://savannah.nongnu.org/projects/lwip/) (Espressif's fork), the TCP/IP stack | BSD-3-Clause | [`BSD-3-Clause-lwIP.txt`](LICENSES/BSD-3-Clause-lwIP.txt) |
+| [FreeRTOS](https://www.freertos.org) kernel V10.5.1, ESP-IDF's version | MIT | [`MIT-FreeRTOS.txt`](LICENSES/MIT-FreeRTOS.txt) |
+| [wpa_supplicant](https://w1.fi/wpa_supplicant/) | BSD-3-Clause | [`BSD-3-Clause-wpa_supplicant.txt`](LICENSES/BSD-3-Clause-wpa_supplicant.txt) |
+| FreeBSD net80211, inside Espressif's binary Wi-Fi library (Espressif's [copyright page](https://github.com/espressif/esp-idf/blob/v5.5.4/docs/en/COPYRIGHT.rst) names it) | BSD-2-Clause | [`BSD-2-Clause-net80211.txt`](LICENSES/BSD-2-Clause-net80211.txt) |
+| [FatFs](http://elm-chan.org/fsw/ff/00index_e.html) R0.15 by ChaN | FatFs licence (BSD-style, one clause) | [`FatFs-ChaN.txt`](LICENSES/FatFs-ChaN.txt) |
+| [TLSF](https://github.com/mattconte/tlsf) 3.1 by Matthew Conte, the heap allocator | BSD-3-Clause | [`BSD-3-Clause-TLSF.txt`](LICENSES/BSD-3-Clause-TLSF.txt) |
+| [cJSON](https://github.com/DaveGamble/cJSON) 1.7.19 (one function, `cJSON_Delete`) | MIT | [`MIT-cJSON.txt`](LICENSES/MIT-cJSON.txt) |
+| Xtensa HAL (Tensilica) | MIT | [`MIT-Xtensa-HAL.txt`](LICENSES/MIT-Xtensa-HAL.txt) |
+| [newlib](https://sourceware.org/newlib/), the C library (`libc`, `libm`) | The licences collected in its `COPYING.NEWLIB`; each source file names its own | [`newlib-COPYING.NEWLIB.txt`](LICENSES/newlib-COPYING.NEWLIB.txt) |
+| GCC runtime libraries (`libgcc`, `libstdc++`) | GPL-3.0-or-later WITH GCC-exception-3.1 | [`LICENSE`](LICENSE) and [`GCC-exception-3.1.txt`](LICENSES/GCC-exception-3.1.txt) |
+
+Espressif's Wi-Fi, PHY and coexistence libraries come as binaries without
+source. Their repositories state the licence: "provided under the same license
+as the parent esp-idf project - the Apache License 2.0".
 
 ### LGPL note
 
@@ -52,7 +93,8 @@ version ranges `esp-web-tools` 10.4.0 declares:
 | Component | Licence | Text |
 |---|---|---|
 | esp-web-tools 10.4.0 (ESPHome / Nabu Casa) | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt), and `LICENSE` beside the bundle |
-| esptool-js ^0.6.0 (Espressif), including its stub flasher images | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
+| esptool-js ^0.6.0 (Espressif) | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
+| esptool flasher stubs (Cesanta Software, Espressif), as bundled by esptool-js 0.6.x: the twelve `stub_flasher_*.js` files | GPL-2.0-or-later | [`GPL-2.0-or-later.txt`](LICENSES/GPL-2.0-or-later.txt) |
 | improv-wifi-serial-sdk 2.8.0 | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
 | @material/web ^2.2.0 (Google LLC) | Apache-2.0 | [`Apache-2.0.txt`](LICENSES/Apache-2.0.txt) |
 | lit ^3.2.1, lit-html, lit-element, @lit/reactive-element, @lit/context (Google LLC) | BSD-3-Clause | [`BSD-3-Clause-Lit.txt`](LICENSES/BSD-3-Clause-Lit.txt) |
@@ -60,10 +102,50 @@ version ranges `esp-web-tools` 10.4.0 declares:
 | atob-lite ^2.0.0 | MIT | [`MIT-atob-lite.txt`](LICENSES/MIT-atob-lite.txt) |
 | tslib ^2.8.1 (Microsoft) | 0BSD | [`0BSD-tslib.txt`](LICENSES/0BSD-tslib.txt) |
 
+### The flasher stubs
+
+The flasher stubs are a separate program under GPL-2.0-or-later, not part of
+ESP Web Tools' Apache-2.0 code. When an install starts, the page sends one of
+them to the board's RAM, and it does the flash writes from there. They are
+distributed here in binary form, so their licence text is in `LICENSES/` and
+their source is named below.
+
+esptool-js describes them in its
+[`src/targets/stub_flasher/README.md`](https://github.com/espressif/esptool-js/blob/v0.6.1/src/targets/stub_flasher/README.md):
+"The stub is Copyright 2016 Cesanta Software Limited, 2016-2022 Espressif
+Systems (Shanghai) Co. Ltd. and is licensed under GNU General Public License
+v2.0 or later". It gives esptool v4.6.1's
+[`flasher_stub/`](https://github.com/espressif/esptool/tree/v4.6.1/flasher_stub)
+as the source. That README is older than the stubs beside it. Compared byte
+for byte:
+
+- the twelve vendored stubs equal the JSON files of esptool-js v0.6.1 (and
+  v0.6.0). None is the esptool v4.6.1 stub: eight differ from it, and four
+  chips have no stub in that release;
+- each equals a release file of
+  [`espressif/esptool-legacy-flasher-stub`](https://github.com/espressif/esptool-legacy-flasher-stub),
+  the repository the stub's source moved to: nine at
+  [v1.3.0](https://github.com/espressif/esptool-legacy-flasher-stub/tree/v1.3.0/flasher_stub)
+  (among them `esp32s3.json`, the one this board is sent), ESP32-C5 at
+  [v1.11.1](https://github.com/espressif/esptool-legacy-flasher-stub/tree/v1.11.1/flasher_stub),
+  ESP32-P4 at
+  [v1.10.0](https://github.com/espressif/esptool-legacy-flasher-stub/tree/v1.10.0/flasher_stub)
+  and its `rc1` variant at
+  [v1.8.0](https://github.com/espressif/esptool-legacy-flasher-stub/tree/v1.8.0/flasher_stub).
+
+The source of each stub is the `flasher_stub/` directory at its tag, linked
+above. `stub_flasher.c` at each of those tags carries
+`SPDX-License-Identifier: GPL-2.0-or-later`.
+
+### Updating the bundle
+
 To update it, take a release at least 14 days old, check the tarball against
 the npm integrity value, copy `package/dist/web/*.js` and `package/LICENSE` into
 a new `esp-web-tools-<version>/` folder, regenerate `SHA256SUMS`, and re-run the
 flasher test described in [`flasher/README.md`](flasher/README.md).
+Then compare the stubs with their upstream again and correct the stub row
+above: esptool-js v0.7.1 ships different stubs, which its README says are
+"dual licensed under the Apache License Version 2.0 or the MIT license".
 
 ---
 
@@ -137,7 +219,7 @@ in this repository, but each has its own terms:
 |---|---|
 | Your own readsb / tar1090 feeder | Aircraft positions (primary) |
 | [adsb.lol](https://www.adsb.lol) | Aircraft positions (fallback). Contains information from adsb.lol, which is made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/). AirRadar displays it and stores none of it |
-| [adsbdb](https://www.adsbdb.com) | Airline names and routes |
+| [adsbdb](https://www.adsbdb.com) | Airline names and routes. adsbdb's [README](https://github.com/mrjackwills/adsbdb) says: "The flight route data is the work of David Taylor, Edinburgh and Jim Mason, Glasgow, and may not be copied, published, or incorporated into other databases without the explicit permission of David J Taylor, Edinburgh." AirRadar holds up to 192 routes in RAM until a reboot or eviction, shows them, and serves them to you in `/api/state`. If you copy them from there into a database or publish them, that condition is yours to meet |
 | [Open-Meteo](https://open-meteo.com) | Weather |
 | open-notify | ISS position |
 | [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) | Airline logo bitmaps, fetched on demand (optional layer) |

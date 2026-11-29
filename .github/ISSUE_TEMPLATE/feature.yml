@@ -1,0 +1,54 @@
+name: Feature request or question
+description: An idea for the panel, the web console or the installer, or a question about how something works.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Before you post: this issue is public, and an ADS-B panel can give away where it is.**
+        Do **not** include photos or screenshots of your panel, `/screen.bmp` captures,
+        `/api/state` or `/api/config` output, serial or console logs, your coordinates or
+        location, IP addresses, network names (SSIDs), host names or your feeder's URL.
+        Serial logs carry addresses, URLs and heap dumps; quote only the lines you need,
+        with those values replaced. A capture with the clock on it is enough to find a
+        receiver. Replace such values with made-up ones (`airradar.local`,
+        `<feeder-ip>`, `<my-ssid>`).
+
+        A security problem goes through private reporting instead: see `SECURITY.md`.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part?
+      options:
+        - The panel (screens, touch, what it shows)
+        - The web console, the API or Home Assistant
+        - The installer or updates
+        - The documentation
+        - Something else, or not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like, or what is your question?
+      description: Say what you are trying to do, not only the change you have in mind. No locations, addresses, network names or pasted logs; see the note at the top.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today, or what else you considered
+      description: Optional. Use made-up values for any address, URL or network name.
+  - type: input
+    id: version
+    attributes:
+      label: Firmware version, if it matters
+      description: Settings › System on the panel, or the web console's footer.
+      placeholder: "7.3.0"
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I have removed locations, coordinates, panel photos and screenshots, IP addresses, network names and host names from this request.
+          required: true
