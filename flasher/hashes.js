@@ -6,6 +6,14 @@
 // page serves against the GitHub release, or against a file you downloaded.
 const HEX64 = /^[0-9a-f]{64}$/;
 
+// This page holds Web Serial access, and a meta CSP cannot carry
+// frame-ancestors, so any site could frame it. Framed, it blanks itself. This
+// file is listed before the install button's script in index.html, so the
+// button is gone before its element is defined. A comparison of the two window
+// proxies is allowed across origins.
+const framed = window.top !== window.self;
+if (framed) document.documentElement.replaceChildren();
+
 async function show(file, id) {
   const el = document.getElementById(id);
   if (!el) return;
@@ -21,5 +29,7 @@ async function show(file, id) {
   }
 }
 
-show("airradar-merged.bin", "sha-merged");
-show("airradar-ota.bin", "sha-ota");
+if (!framed) {
+  show("airradar-merged.bin", "sha-merged");
+  show("airradar-ota.bin", "sha-ota");
+}

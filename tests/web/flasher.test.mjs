@@ -15,34 +15,12 @@
 //   cd tests/web && npm ci && npx playwright install chromium-headless-shell
 //   npm test
 import { chromium } from "playwright";
-import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { extname, join, normalize, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { ROOT, serve, reporter } from "./harness.mjs";
 
-const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
-  ".json": "application/json", ".bin": "application/octet-stream",
-  ".sha256": "text/plain", ".svg": "image/svg+xml" };
-
-// Pages serves the repo root, so the page lives at /flasher/ here too.
-function serve() {
-  const srv = createServer(async (req, res) => {
-    const path = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname));
-    let file = join(ROOT, path.endsWith("/") ? path + "index.html" : path);
-    if (!file.startsWith(ROOT + sep)) { res.writeHead(403).end(); return; }
-    try {
-      const body = await readFile(file);
-      res.writeHead(200, { "Content-Type": TYPES[extname(file)] || "application/octet-stream" });
-      res.end(body);
-    } catch { res.writeHead(404).end(); }
-  });
-  return new Promise(ok => srv.listen(0, "127.0.0.1", () => ok(srv)));
-}
-
-const failures = [];
-const check = (ok, what) => { console.log(`${ok ? "PASS" : "FAIL"}  ${what}`); if (!ok) failures.push(what); };
+const { failures, check } = reporter();
 
 // A port that opens and then stays silent: enough for ESP Web Tools to build
 // and show its install dialog, which is the part with the most styling.

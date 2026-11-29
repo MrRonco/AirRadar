@@ -12,75 +12,84 @@
      load or run anything; <style> elements and sheets stay 'self'.
      tests/web/flasher.test.mjs fails on any violation. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Install AirRadar</title>
+<!-- Preview tags are inert: they load nothing. social-preview.png is 1280x640;
+     nothing on this page depends on it being there. -->
+<meta name="description" content="Install AirRadar, a live ADS-B air-traffic radar, on a Waveshare ESP32-S3 7-inch touchscreen from your browser. Needs desktop Chrome or Edge and a USB-C cable.">
+<link rel="canonical" href="https://mrronco.github.io/AirRadar/flasher/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AirRadar">
+<meta property="og:title" content="Install AirRadar">
+<meta property="og:description" content="Install AirRadar, a live ADS-B air-traffic radar, on a Waveshare ESP32-S3 7-inch touchscreen from your browser. Needs desktop Chrome or Edge and a USB-C cable.">
+<meta property="og:url" content="https://mrronco.github.io/AirRadar/flasher/">
+<meta property="og:image" content="https://mrronco.github.io/AirRadar/flasher/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="AirRadar, a live air-traffic radar on a 7-inch touchscreen">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Install AirRadar">
+<meta name="twitter:description" content="Install AirRadar, a live ADS-B air-traffic radar, on a Waveshare ESP32-S3 7-inch touchscreen from your browser. Needs desktop Chrome or Edge and a USB-C cable.">
+<meta name="twitter:image" content="https://mrronco.github.io/AirRadar/flasher/social-preview.png">
+<meta name="twitter:image:alt" content="AirRadar, a live air-traffic radar on a 7-inch touchscreen">
 <!-- ESP Web Tools 10.4.0, vendored unmodified: see THIRD-PARTY-NOTICES.md -->
-<script type="module" src="./vendor/esp-web-tools-10.4.0/install-button.js"></script>
+<!-- hashes.js first: it blanks the page when framed, before the button exists. -->
 <script type="module" src="./hashes.js"></script>
+<script type="module" src="./vendor/esp-web-tools-10.4.0/install-button.js"></script>
 <link rel="stylesheet" href="./style.css">
 </head>
 <body>
   <div class="card">
+  <main>
     <div class="logo">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12l20-8-8 20-2.5-9.5z"/></svg>
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12l20-8-8 20-2.5-9.5z"/></svg>
       <b>AirRadar</b>
     </div>
     <h1>Install in one click</h1>
-    <p>Flash AirRadar to your Waveshare ESP32-S3-Touch-LCD-7 directly from this page — no IDE, no drivers to fight.</p>
+    <p>Flash AirRadar to your Waveshare ESP32-S3-Touch-LCD-7 directly from this page &mdash; no IDE to install.</p>
     <p class="sub">Requires desktop <b>Chrome</b> or <b>Edge</b>. Connect the board by USB-C first.</p>
-
-    <div class="beta">
-      <b>v7.3.0</b>
-      <p>The <b>security release</b>. Changing what the panel runs or where it
-      connects now needs a Web &amp; API password, set on the touchscreen.
-      Updates must be signed, and a broken one rolls back by itself. The map
-      moves to <b>Esri</b>, keyless, and the cloud fallback to <b>adsb.lol</b>.
-      Settings has tabs.</p>
-      <p>Logos and routes are kept in RAM, so they no longer shake the screen:
-      the map cache, written only when a range has to be fetched (a first
-      install, a new range or a new location), is the one recurring flash write
-      (saving a setting or installing an update still writes flash once). The panel rejoins its Wi-Fi by itself after a router
-      restart, and the Wi-Fi driver's receive buffers are capped at about
-      44&nbsp;KB, where a burst of network chatter could take nearly 80&nbsp;KB.
-      The release candidate ran 28.5 hours on one boot with no reboot and no
-      failed allocation.</p>
-      <p>After an update over the network, <b>keep the panel powered until it
-      has been back on Wi-Fi for about 15 seconds</b> (two minutes if it cannot
-      join): until it has confirmed the new image, a power cut brings back the
-      previous one. If a first update from v7.2.6 comes back on v7.2.6, upload
-      v7.3.0 again.</p>
-      <p>Known limit: adsb.lol can rate-limit the cloud fallback after about an
-      hour of continuous use, and the cloud view then goes dark until it lets
-      the panel back in. The rest are in the
-      <a href="https://github.com/MrRonco/AirRadar/blob/main/docs/HISTORY.md">release history</a>.</p>
-    </div>
-
-    <div class="wipe" role="note">
-      <b>Installing erases this board</b>
-      <p>This is a <b>first-install</b> image. It overwrites the whole flash,
-      including every saved setting &mdash; Wi-Fi, location, the Web &amp; API
-      password &mdash; whether or not you tick &ldquo;erase&rdquo;.</p>
-      <p>Already running AirRadar? <b>Update over the network instead</b>: the web
-      console&rsquo;s Firmware section, or <code>airradar-ota.bin</code> to
-      <code>/update</code>.</p>
-    </div>
-
-    <div class="btnwrap">
-      <esp-web-install-button manifest="./manifest.json">
-        <button slot="activate" class="fallback">⚡ Connect &amp; Install</button>
-        <span slot="unsupported" class="unsupported">Your browser can't flash over USB — use desktop Chrome or Edge.</span>
-        <span slot="not-allowed" class="unsupported">Serial access was blocked — allow it and retry.</span>
-      </esp-web-install-button>
-    </div>
 
     <div class="steps">
       <ol>
         <li>Plug the board into your computer with a USB-C data cable.</li>
         <li>Flip the onboard UART switch to the flashing position if upload fails.</li>
         <li>Click <b>Connect &amp; Install</b> and pick the <code>USB JTAG/serial</code> or <code>wchusbserial</code> port.</li>
-        <li>Wait for the flash to finish — the radar boots straight into first-run setup.</li>
       </ol>
     </div>
+
+    <div class="wipe" role="note">
+      <h2>Installing erases this board</h2>
+      <p>This is a <b>first-install</b> image. It overwrites the whole flash,
+      including every saved setting &mdash; Wi-Fi, location, the Web &amp; API
+      password &mdash; whether or not you tick &ldquo;erase&rdquo;.</p>
+      <p>Already running AirRadar? <a href="https://github.com/MrRonco/AirRadar/blob/main/docs/INSTALL.md#updating-an-installed-device"><b>Update over the network</b></a> instead: the web
+      console&rsquo;s Firmware section, or <a href="https://github.com/MrRonco/AirRadar/releases/latest"><code>airradar-ota.bin</code></a> to
+      <code>/update</code>.</p>
+    </div>
+
+    <div class="btnwrap">
+      <esp-web-install-button manifest="./manifest.json">
+        <button slot="activate" class="fallback"><span aria-hidden="true">⚡</span> Connect &amp; Install</button>
+        <span slot="unsupported" class="unsupported">This browser cannot reach USB devices. Open this page in Chrome or Edge on a desktop or laptop computer. On a phone? Come back on a computer.</span>
+        <span slot="not-allowed" class="unsupported">The browser only allows USB access on a page opened over HTTPS. Open the https:// address of this page.</span>
+      </esp-web-install-button>
+      <noscript><span class="unsupported">This page needs JavaScript to install. Turn scripts on for this page and reload it.</span></noscript>
+    </div>
+
+    <p class="next"><b>What happens next.</b> Wait for the flash to finish &mdash; the radar boots straight into first-run setup.</p>
+
+    <details class="beta">
+      <summary>What&rsquo;s new in v7.3.0</summary>
+      <p>The security release: changing what the panel runs or where it
+      connects now needs a Web &amp; API password, set on the touchscreen, and
+      updates must be signed and roll back by themselves if they fail. Known
+      limit: adsb.lol can rate-limit the cloud fallback after about an hour of
+      continuous use, and the cloud view then goes dark until it lets the panel
+      back in.</p>
+      <p>The rest, and how to update a panel that is already set up, are in the
+      <a href="https://github.com/MrRonco/AirRadar/releases/tag/v7.3.0">release notes</a>.</p>
+    </details>
 
     <dl class="hash">
       <dt>SHA-256 &middot; <a href="./airradar-merged.bin.sha256">airradar-merged.bin</a></dt>
@@ -88,8 +97,16 @@
       <dt>SHA-256 &middot; <a href="./airradar-ota.bin.sha256">airradar-ota.bin</a></dt>
       <dd><code id="sha-ota">see the linked file</code></dd>
     </dl>
+  </main>
 
-    <div class="foot">v7.3.0 · <a href="https://github.com/MrRonco/AirRadar">github.com/MrRonco/AirRadar</a> · by Franco Raso</div>
+  <footer class="foot">
+    <p>AirRadar v7.3.0 is free software under the
+    <a href="https://github.com/MrRonco/AirRadar/blob/v7.3.0/LICENSE">GNU GPL v3 or later</a>
+    and comes with <b>no warranty</b>.</p>
+    <p><a href="https://github.com/MrRonco/AirRadar/tree/v7.3.0">Source for this build</a> &middot;
+    <a href="https://github.com/MrRonco/AirRadar/blob/main/THIRD-PARTY-NOTICES.md">Third-party licences</a></p>
+    <p>v7.3.0 &middot; <a href="https://github.com/MrRonco/AirRadar">github.com/MrRonco/AirRadar</a> &middot; by Franco Raso</p>
+  </footer>
   </div>
 </body>
 </html>

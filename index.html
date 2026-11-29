@@ -1,0 +1,50 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Hand-written and served as it is: no front matter, so Jekyll copies it, and
+     no script at all. The CSP is a meta tag because Pages cannot send headers.
+     It allows this origin's stylesheet and images and nothing else.
+     tests/web/root_page.test.mjs fails on a script, an inline handler, a
+     request to another origin or a CSP violation. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AirRadar: live ADS-B radar for an ESP32-S3 touchscreen</title>
+<meta name="description" content="AirRadar is a live ADS-B air-traffic radar for the Waveshare ESP32-S3 7-inch touchscreen. Install it from your browser, or read the source on GitHub.">
+<link rel="canonical" href="https://mrronco.github.io/AirRadar/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AirRadar">
+<meta property="og:title" content="AirRadar: live ADS-B radar for an ESP32-S3 touchscreen">
+<meta property="og:description" content="AirRadar is a live ADS-B air-traffic radar for the Waveshare ESP32-S3 7-inch touchscreen. Install it from your browser, or read the source on GitHub.">
+<meta property="og:url" content="https://mrronco.github.io/AirRadar/">
+<meta property="og:image" content="https://mrronco.github.io/AirRadar/flasher/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="AirRadar, a live air-traffic radar on a 7-inch touchscreen">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="AirRadar: live ADS-B radar for an ESP32-S3 touchscreen">
+<meta name="twitter:description" content="AirRadar is a live ADS-B air-traffic radar for the Waveshare ESP32-S3 7-inch touchscreen. Install it from your browser, or read the source on GitHub.">
+<meta name="twitter:image" content="https://mrronco.github.io/AirRadar/flasher/social-preview.png">
+<meta name="twitter:image:alt" content="AirRadar, a live air-traffic radar on a 7-inch touchscreen">
+<link rel="stylesheet" href="./flasher/style.css">
+</head>
+<body>
+  <div class="card">
+  <main>
+    <div class="logo">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12l20-8-8 20-2.5-9.5z"/></svg>
+      <b>AirRadar</b>
+    </div>
+    <h1>A live air-traffic radar</h1>
+    <p>AirRadar runs on the Waveshare ESP32-S3-Touch-LCD-7 and shows nearby aircraft in real time. Installing it from the browser needs desktop Chrome or Edge.</p>
+    <p class="btnwrap"><a class="fallback" href="./flasher/">Install AirRadar</a></p>
+    <p class="links"><a href="https://github.com/MrRonco/AirRadar">Source on GitHub</a> &middot; <a href="https://github.com/MrRonco/AirRadar/releases">Releases</a></p>
+  </main>
+  <footer class="foot">
+    <p>Free software under the <a href="https://github.com/MrRonco/AirRadar/blob/v7.3.0/LICENSE">GNU GPL v3 or later</a>, with <b>no warranty</b>.</p>
+  </footer>
+  </div>
+</body>
+</html>

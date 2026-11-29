@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# What GitHub Pages publishes from this repository.
+#
+# Pages builds the repo root with Jekyll, and Jekyll publishes every file that
+# `exclude` does not name. The installer in flasher/ holds Web Serial access
+# to a visitor's board, and that permission belongs to the whole
+# mrronco.github.io origin, so nothing else may be served from it: no rendered
+# docs, no scripts from a CDN, no source tree.
+#
+# Published on purpose: flasher/, LICENSE, LICENSES/ and index.html (the small
+# page at the root). Everything else is listed below. Files that start with a
+# dot or an underscore are never published, so .github/ and this file need no
+# entry.
+#
+# This list is a denylist, so a file added at the root is published unless it
+# is added here. tools/policy-check.sh, rule pages-scope, fails when a tracked
+# top-level path is neither listed nor served on purpose. It reads this
+# `exclude` as a block list, one "- path" per line, so keep that form.
+exclude:
+  - AirRadar.ino
+  - CHANGELOG.md
+  - CITATION.cff
+  - CLAUDE.md
+  - CODE_OF_CONDUCT.md
+  - CONTRIBUTING.md
+  - GOVERNANCE.md
+  - LGFX_Waveshare_7.h
+  - README.md
+  - SECURITY.md
+  - SUPPORT.md
+  - THIRD-PARTY-NOTICES.md
+  - desktop
+  - docs
+  - firmware
+  - tests
+  - tools
+  - flasher/README.md

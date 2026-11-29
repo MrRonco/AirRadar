@@ -58,12 +58,22 @@ mkfixture() {
     echo '#define AR_DEFAULT_FEED "http://adsb.local:8080/data/aircraft.json"'
   } > "$d/firmware/AirRadar/src/config.h"
   echo "fixture" > "$d/README.md"
+  mkpagesconfig "$d/_config.yml"
   mkdir -p "$d/firmware/AirRadar/src/net"; mkmaptiles "$d/firmware/AirRadar/src/net/maptiles.cpp"
   mkcorelock "$d"
   mkdir -p "$d/firmware/tools"; echo "# fixture" > "$d/firmware/tools/fixture.py"
   git -C "$d" init -q
   git -C "$d" add -A
   git -C "$d" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "fixture"
+}
+# What Pages publishes: the fixture's root holds README.md, tools, desktop and
+# firmware, so the exclude list names them and flasher/README.md; flasher/ is
+# served. Extra entries on the command line are added to the list.
+mkpagesconfig() {  # path [extra exclude entries...]
+  local f=$1; shift
+  { echo '# fixture'; echo 'exclude:'
+    for e in README.md tools desktop firmware flasher/README.md "$@"; do echo "  - $e"; done
+  } > "$f"
 }
 # The map cache's load and reject path, shaped like net/maptiles.cpp: the
 # three regions map-reject reads, a comment that names a delete, and the one
@@ -438,6 +448,163 @@ for SH in $BASHES; do
   AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
   [ $rc -eq 0 ] && ok "$tag wifi-no-deinit allows the owner, getters, comments, strings, STA mode and longer names" ||
     bad "$tag wifi-no-deinit allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
+
+  # -- pages-scope: Pages publishes the repo root minus _config.yml's exclude list,
+  # so a file added at the root later would go live unless this notices. --------
+  pscase() {  # label  expected-FAIL-text-or-"ok"  then the setup command words
+    local label=$1 want=$2; shift 2
+    fixdir "pgs"; mkfixture "$F"; (cd "$F" && "$@") || { bad "$tag pages-scope setup for $label"; return; }
+    commit_all "$F" "$label"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    if [ "$want" = ok ]; then
+      [ $rc -eq 0 ] && ok "$tag pages-scope passes: $label" || bad "$tag pages-scope $label (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    elif [ $rc -ne 0 ] && grep -q "FAIL \[pages-scope\] $want" "$T/out" && [ "$(grep -c "FAIL \[pages-scope\]" "$T/out")" -eq 1 ]; then
+      ok "$tag pages-scope fails: $label"
+    else
+      bad "$tag pages-scope $label (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    fi
+  }
+  printf '%s\n' '<!doctype html>' '<meta http-equiv="Content-Security-Policy" content="default-src '"'none'"'">' > "$T/rootpage.html"
+  pscase "a new root file" "NOTES.md: tracked at the root" sh -c 'echo x > NOTES.md'
+  pscase "a new root directory" "extras: tracked at the root" sh -c 'mkdir extras && echo x > extras/a.txt'
+  pscase "a new file under docs/ when docs is not listed" "docs: tracked at the root" sh -c 'mkdir docs && echo x > docs/a.md'
+  pscase "no _config.yml" "_config.yml: missing" git rm -q _config.yml
+  pscase "an exclude that hides the installer" "flasher: excluded, but it is what Pages serves" \
+    sh -c 'printf "  - flasher\n" >> _config.yml'
+  pscase "an exclude that hides the root page" "index.html: excluded, but it is what Pages serves" \
+    sh -c "cp $T/rootpage.html index.html; printf '  - index.html\\n' >> _config.yml"
+  pscase "flasher/README.md left out of the list" "flasher/README.md: tracked and not excluded" \
+    sh -c 'echo x > flasher/README.md; grep -v "flasher/README.md" _config.yml > c && mv c _config.yml'
+  pscase "an exclude written as a flow list" "_config.yml:[0-9]*: " \
+    sh -c 'printf "exclude: [README.md, tools, desktop, firmware]\n" > _config.yml'
+  # The ways round the exclude list (security review M-2).
+  pscase "a tracked .nojekyll" ".nojekyll: " sh -c 'touch .nojekyll'
+  pscase "a tracked .well-known directory" ".well-known: " sh -c 'mkdir .well-known && echo x > .well-known/security.txt'
+  pscase "a tracked .htaccess" ".htaccess: " sh -c 'echo x > .htaccess'
+  pscase "an include key" "_config.yml:[0-9]*: " sh -c 'printf "include:\n  - docs\n" >> _config.yml'
+  pscase "an include key written inline" "_config.yml:[0-9]*: " sh -c 'printf "include: [docs]\n" >> _config.yml'
+  pscase "any other key" "_config.yml:[0-9]*: " sh -c 'printf "title: x\n" >> _config.yml'
+  pscase "Markdown under flasher/" "flasher/NOTES.md: " sh -c 'echo x > flasher/NOTES.md'
+  pscase "Markdown deeper under flasher/" "flasher/vendor/x/NOTES.markdown: " sh -c 'mkdir -p flasher/vendor/x && echo x > flasher/vendor/x/NOTES.markdown'
+  pscase "Markdown under LICENSES/" "LICENSES/a.md: " sh -c 'mkdir LICENSES && echo x > LICENSES/a.md'
+  pscase "front matter in a script under flasher/" "flasher/page.js: front matter" sh -c 'printf -- "---\nlayout: default\n---\nx\n" > flasher/page.js'
+  pscase "front matter in a text file under LICENSES/" "LICENSES/a.txt: front matter" sh -c 'mkdir LICENSES && printf -- "---\ntitle: x\n---\nx\n" > LICENSES/a.txt'
+  pscase "front matter in the root page" "index.html: front matter" sh -c 'printf -- "---\n---\n<p>x</p>\n" > index.html'
+  pscase "an underscore directory" "_layouts: " sh -c 'mkdir _layouts && echo x > _layouts/default.html'
+  pscase "plain files under the served directories" ok \
+    sh -c 'echo x > flasher/extra.css; mkdir LICENSES && echo x > LICENSES/a.txt; echo x > flasher/data.json; echo x > .gitattributes'
+  # Round 3 (M-2b): accept only what is known to be good. Served directories
+  # hold only allowlisted file types and nothing that starts with front matter;
+  # _config.yml has exactly one shape.
+  for ext in mkd mkdn mkdown MD markdown textile rst adoc; do
+    pscase "a .$ext file under flasher/" "flasher/n.$ext: " sh -c "echo x > flasher/n.$ext"
+  done
+  pscase "an unknown extension under LICENSES/" "LICENSES/a.md.txt.erb: " sh -c 'mkdir LICENSES && echo x > LICENSES/a.md.txt.erb'
+  pscase "an extensionless file that is not named" "flasher/vendor/x/README: " sh -c 'mkdir -p flasher/vendor/x && echo x > flasher/vendor/x/README'
+  pscase "front matter, trailing spaces" "flasher/p.json: front matter" sh -c 'printf -- "---  \nlayout: x\n---\n" > flasher/p.json'
+  pscase "front matter, trailing tab" "flasher/p.txt: front matter" sh -c 'printf -- "---\t\nlayout: x\n---\n" > flasher/p.txt'
+  pscase "front matter, text after the dashes" "flasher/p.css: front matter" sh -c 'printf -- "--- # x\n---\n" > flasher/p.css'
+  pscase "front matter after a byte-order mark" "flasher/p.js: front matter" sh -c 'printf -- "\357\273\277---\nlayout: x\n---\n" > flasher/p.js'
+  pscase "front matter, CRLF" "flasher/p.map: front matter" sh -c 'printf -- "---\r\nx: y\r\n---\r\n" > flasher/p.map'
+  pscase "a quoted key" "_config.yml:[0-9]*: " sh -c 'printf "\"include\": [docs]\n" >> _config.yml'
+  pscase "a single-quoted key" "_config.yml:[0-9]*: " sh -c "printf \"'include': [docs]\\n\" >> _config.yml"
+  pscase "a second exclude key" "_config.yml:[0-9]*: " sh -c 'printf "exclude: []\n" >> _config.yml'
+  pscase "an inline list" "_config.yml:[0-9]*: " sh -c 'printf "exclude: [README.md, tools, desktop, firmware]\n" > _config.yml'
+  pscase "a YAML anchor" "_config.yml:[0-9]*: " sh -c 'printf "  - &a docs\n" >> _config.yml'
+  pscase "a YAML alias" "_config.yml:[0-9]*: " sh -c 'printf "  - *a\n" >> _config.yml'
+  pscase "a document separator" "_config.yml:[0-9]*: " sh -c 'printf -- "---\n" >> _config.yml'
+  pscase "a tab-indented item" "_config.yml:[0-9]*: " sh -c 'printf "\t- docs\n" >> _config.yml'
+  pscase "a quoted item" "_config.yml:[0-9]*: " sh -c 'printf "  - \"docs\"\n" >> _config.yml'
+  pscase "a trailing comment on an item" "_config.yml:[0-9]*: " sh -c 'printf "  - docs # why\n" >> _config.yml'
+  pscase "a config that does not start with exclude" "_config.yml:[0-9]*: " sh -c 'printf "plugins: []\nexclude:\n  - README.md\n" > _config.yml'
+  # Round 4 (M-2c, L-3). _config.yml is printable ASCII and line feeds only:
+  # YAML keeps a non-breaking or wide space as part of a name, so an item that
+  # looks like "tools" would exclude nothing. Under LICENSES/ only .txt is
+  # served, and the only HTML pages served are the two the CSP rules check.
+  pscase "an item ending in a wide space (U+3000)" "_config.yml:[0-9]*: " sh -c 'printf "  - docs\343\200\200\n" >> _config.yml'
+  pscase "an item ending in a no-break space (U+00A0)" "_config.yml:[0-9]*: " sh -c 'printf "  - docs\302\240\n" >> _config.yml'
+  pscase "an item with a no-break space inside" "_config.yml:[0-9]*: " sh -c 'printf "  -\302\240docs\n" >> _config.yml'
+  pscase "a CRLF line ending" "_config.yml:[0-9]*: " sh -c 'printf "  - docs\r\n" >> _config.yml'
+  pscase "a non-ASCII character in a comment" "_config.yml:[0-9]*: " sh -c 'printf "# caf\303\251\n" >> _config.yml'
+  pscase "a form feed" "_config.yml:[0-9]*: " sh -c 'printf "  - docs\014\n" >> _config.yml'
+  pscase "an HTML file under LICENSES/" "LICENSES/a.html: " sh -c 'mkdir LICENSES && printf "<p>x</p>\n" > LICENSES/a.html'
+  pscase "a script under LICENSES/" "LICENSES/a.js: " sh -c 'mkdir LICENSES && echo x > LICENSES/a.js'
+  pscase "a named extensionless file under LICENSES/" "LICENSES/SHA256SUMS: " sh -c 'mkdir LICENSES && echo x > LICENSES/SHA256SUMS'
+  pscase "a second page under flasher/" "flasher/other.html: " sh -c 'printf "<p>x</p>\n" > flasher/other.html'
+  pscase "a page deeper under flasher/" "flasher/sub/index.html: " sh -c 'mkdir -p flasher/sub && printf "<p>x</p>\n" > flasher/sub/index.html'
+  ps_allowed_ok() {   # runs inside the fixture
+    mkdir -p flasher/sub LICENSES
+    for e in css js json txt map; do echo x > "flasher/f.$e"; done
+    echo x > flasher/f.bin; shasum -a 256 flasher/f.bin > flasher/f.bin.sha256
+    python3 -c "import base64;open('flasher/f.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4//8/AwAI/AL+XJ/P2QAAAABJRU5ErkJggg=='))"
+    echo x > flasher/sub/LICENSE; echo x > flasher/sub/SHA256SUMS; echo x > LICENSES/a.txt
+    printf '\n# a comment\n\n   # an indented one\n  - CHANGELOG.md\n' >> _config.yml
+  }
+  pscase "every allowed type, the named extensionless files, comments and blanks" ok ps_allowed_ok
+  pscase "a root file that is listed" ok sh -c 'echo x > NOTES.md; printf "  - NOTES.md\n" >> _config.yml'
+  pscase "a listed directory with a trailing slash" ok sh -c 'mkdir docs && echo x > docs/a.md; printf "  - docs/\n" >> _config.yml'
+  pscase "the served paths, a dotfile and a path listed ahead of time" ok \
+    sh -c "cp $T/rootpage.html index.html; echo x > LICENSE; mkdir LICENSES && echo x > LICENSES/a.txt; echo x > .editorconfig; printf \"  - CHANGELOG.md\\n\" >> _config.yml"
+
+  # -- flasher-cdn: a canonical link is a pointer, not a load; every other remote
+  # script or link, on one line or across several, still fails. -------------------
+  CSPM='<meta http-equiv="Content-Security-Policy" content="default-src '"'none'"'; script-src '"'self'"'">'
+  fixdir "cdn-ok"; mkfixture "$F"
+  printf '%s\n' '<!doctype html>' "$CSPM" '<link rel="canonical" href="https://example.invalid/flasher/">' \
+    '<link href="https://example.invalid/flasher/" rel=canonical>' "<LINK REL='Canonical' HREF='https://example.invalid/'>" '<script type="module" src="./hashes.js"></script>' \
+    > "$F/flasher/index.html"
+  commit_all "$F" "canonical"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -eq 0 ] && ok "$tag flasher-cdn allows a canonical link" ||
+    bad "$tag flasher-cdn on a canonical link (rc $rc): $(grep FAIL "$T/out" | head -2)"
+  for v in '<link rel="stylesheet" href="https://example.invalid/a.css">' \
+           '<link rel="canonical" href="https://example.invalid/"><script src="https://example.invalid/a.js"></script>' \
+           '<link rel="canonical stylesheet" href="https://example.invalid/a.css">' \
+           '<script type="module"
+  src="//example.invalid/a.js"></script>' \
+           '<link rel="preload" href="http://example.invalid/a.js" as="script">' \
+           '<link data-rel="canonical" rel="stylesheet" href="https://example.invalid/x.css">' \
+           '<LINK DATA-REL="canonical" REL="stylesheet" HREF="https://example.invalid/x.css">' \
+           "<link data-rel='canonical' rel='stylesheet' href='https://example.invalid/x.css'>" \
+           '<link data-rel=canonical rel=stylesheet href=https://example.invalid/x.css>' \
+           '<link title="rel=canonical" rel="stylesheet" href="https://example.invalid/x.css">' \
+           '<link rel="canonical" rel="stylesheet" href="https://example.invalid/x.css">' \
+           '<link rel="stylesheet" rel="canonical" href="https://example.invalid/x.css">' \
+           '<link rel="canonical" data-x="rel=stylesheet" href="https://example.invalid/x.css"><link href="https://example.invalid/y.css" rel="stylesheet">' \
+           '<link rel="" href="https://example.invalid/x.css">'; do
+    fixdir "cdn"; mkfixture "$F"
+    printf '%s\n' '<!doctype html>' "$CSPM" "$v" > "$F/flasher/index.html"; commit_all "$F" "remote"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    if [ $rc -ne 0 ] && grep -q "FAIL \[flasher-cdn\] flasher/index.html:3" "$T/out"; then
+      ok "$tag flasher-cdn fails on: $(printf %s "$v" | head -1 | cut -c1-48)"
+    else
+      bad "$tag flasher-cdn on '$(printf %s "$v" | head -1 | cut -c1-48)' (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    fi
+  done
+
+  # -- the root page (index.html) is held to the flasher's page rules: it is served
+  # from the same origin. ----------------------------------------------------
+  ROOTCSP='<meta http-equiv="Content-Security-Policy" content="default-src '"'none'"'; style-src '"'self'"'">'
+  fixdir "rootpg-ok"; mkfixture "$F"
+  printf '%s\n' '<!doctype html>' "$ROOTCSP" '<link rel="stylesheet" href="./flasher/style.css">' > "$F/index.html"
+  commit_all "$F" "root page"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -eq 0 ] && ok "$tag a clean root index.html passes" ||
+    bad "$tag a clean root index.html (rc $rc): $(grep FAIL "$T/out" | head -2)"
+  fixdir "rootpg-cdn"; mkfixture "$F"
+  printf '%s\n' '<!doctype html>' "$ROOTCSP" '<script src="https://example.invalid/a.js"></script>' > "$F/index.html"
+  commit_all "$F" "root page script"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -ne 0 ] && grep -q "FAIL \[flasher-cdn\] index.html:3" "$T/out" && ok "$tag flasher-cdn covers the root index.html" ||
+    bad "$tag flasher-cdn on a root index.html (rc $rc): $(grep FAIL "$T/out" | head -2)"
+  for v in "missing:" "loose:<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'\">" \
+           "open:<meta http-equiv=\"Content-Security-Policy\" content=\"default-src *\">"; do
+    fixdir "rootpg-csp"; mkfixture "$F"
+    printf '%s\n' '<!doctype html>' "${v#*:}" > "$F/index.html"; commit_all "$F" "root page csp"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    [ $rc -ne 0 ] && grep -q "FAIL \[flasher-csp\] index.html:" "$T/out" && ok "$tag flasher-csp covers the root index.html (${v%%:*})" ||
+      bad "$tag flasher-csp on a ${v%%:*} root CSP (rc $rc): $(grep FAIL "$T/out" | head -2)"
+  done
 
   # -- L10: an identifier inside a flasher binary must fail the gate ----------------
   fixdir "l10"; mkfixture "$F"

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Install-page styles. A file rather than an inline <style> so the page's CSP
    can say style-src 'self' and nothing looser. */
-:root{--ink:#05080d;--ink2:#0a1018;--ivory:#eef1f4;--ivory2:#aab4c0;--dim:#69757f;--cy:#54dcee;--cy-soft:#3fb6c8;--line:#1a2230;
+:root{--ink:#05080d;--ink2:#0a1018;--ivory:#eef1f4;--ivory2:#aab4c0;--dim:#7a8691;--cy:#54dcee;--cy-soft:#3fb6c8;--line:#1a2230;
     --disp:"SF Pro Display",system-ui,-apple-system,"Segoe UI",Inter,Roboto,sans-serif;--mono:"SF Mono",ui-monospace,Menlo,monospace;}
   *{box-sizing:border-box;margin:0;padding:0}
   body{background:radial-gradient(130% 110% at 50% -10%,#0c1119,#05080d 60%);color:var(--ivory);font-family:var(--disp);
@@ -17,26 +17,35 @@
   esp-web-install-button{--esp-tools-button-color:#06222a;}
   .fallback{display:inline-block;background:var(--cy);color:#06222a;font-weight:600;font-size:15px;
     padding:14px 30px;border-radius:12px;box-shadow:0 10px 30px -12px var(--cy);}
-  .unsupported{display:none;color:#ff9aa5;font-size:13px;margin-top:10px}
+  a.fallback{text-decoration:none;}
+  .links a{color:var(--cy-soft);text-decoration:underline;}
+  .unsupported{display:block;color:#ff9aa5;font-size:14px;line-height:1.5;margin-top:10px}
+  /* Not upgraded yet (script off, blocked, or still loading): ESP Web Tools has
+     not picked a slot, so none of the messages applies. */
+  esp-web-install-button:not(:defined) .unsupported{display:none;}
   .steps{text-align:left;background:rgba(20,30,42,.4);border:1px solid var(--line);border-radius:14px;padding:20px 24px;margin-top:26px;}
   .steps ol{margin:0;padding-left:20px;} .steps li{color:var(--ivory2);font-weight:300;font-size:14px;margin:8px 0;}
+  .next{margin-top:18px;}
   .foot{margin-top:26px;font-family:var(--mono);font-size:11px;color:var(--dim);letter-spacing:.05em;}
-  .foot a{color:var(--cy-soft);text-decoration:none;}
+  .foot p{font-size:11px;font-weight:400;line-height:1.7;margin:0 0 4px;color:var(--dim);}
+  .foot a{color:var(--cy-soft);text-decoration:underline;}
   .beta{text-align:left;background:rgba(84,220,238,.06);border:1px solid rgba(84,220,238,.28);
     border-radius:12px;padding:14px 18px;margin:22px 0 0;}
-  .beta>b{color:var(--cy);font-family:var(--mono);font-size:11px;letter-spacing:.09em;
-    text-transform:uppercase;display:block;margin-bottom:6px;}
-  .beta p{font-size:13.5px;margin:0;color:var(--ivory2);}
-  .beta a{color:var(--cy-soft);}
+  .beta>summary{cursor:pointer;color:var(--cy);font-family:var(--mono);font-size:11px;letter-spacing:.09em;
+    text-transform:uppercase;}
+  .beta[open]>summary{margin-bottom:6px;}
+  .beta p{font-size:13.5px;margin:0 0 6px;color:var(--ivory2);}
+  .beta p:last-child{margin:0}
+  .beta a,.wipe a{color:var(--cy-soft);text-decoration:underline;}
   code{font-family:var(--mono);font-size:.85em;background:#0d141d;padding:2px 6px;border-radius:5px;color:var(--ivory);}
   .wipe{text-align:left;background:rgba(255,100,114,.08);border:1px solid rgba(255,100,114,.45);
     border-radius:12px;padding:14px 18px;margin:22px 0 0;}
-  .wipe>b{color:#ff8a94;font-family:var(--mono);font-size:11px;letter-spacing:.09em;
-    text-transform:uppercase;display:block;margin-bottom:6px;}
+  .wipe>h2{color:#ff8a94;font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.09em;
+    text-transform:uppercase;margin-bottom:6px;}
   .wipe p{font-size:13.5px;margin:0 0 6px;color:var(--ivory2);}
   .wipe p:last-child{margin:0}
   .hash{text-align:left;margin-top:22px;font-size:12px;color:var(--dim);}
   .hash dt{font-family:var(--mono);font-size:11px;letter-spacing:.05em;margin-top:8px;}
   .hash dd{margin:2px 0 0;}
   .hash code{display:block;word-break:break-all;font-size:11px;padding:6px 8px;}
-  .hash a{color:var(--cy-soft);}
+  .hash a{color:var(--cy-soft);text-decoration:underline;}

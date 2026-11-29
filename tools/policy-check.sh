@@ -19,10 +19,40 @@
 #                   IPAddress(a, b, c, d) comma form), outside ALLOW_PRIVATE
 #   host-path       /Users/<name>, /home/<name>, C:\Users\<name> in tracked text
 #   private-id      any entry of the out-of-repo identifier list (below)
-#   flasher-cdn     a third-party origin in a flasher <script>/<link>, or a CDN
-#                   name anywhere in the flasher's own HTML/JS
-#   flasher-csp     flasher/index.html without a CSP meta tag, or a CSP that
-#                   allows inline or eval'd script
+#   flasher-cdn     a third-party origin in a flasher <script>/<link> (a
+#                   rel=canonical link is not a load), or a CDN name anywhere
+#                   in the flasher's own HTML/JS; the root index.html is
+#                   covered too
+#   flasher-csp     flasher/index.html or the root index.html without a CSP
+#                   meta tag, or a CSP that allows inline or eval'd script
+#   pages-scope     what GitHub Pages would publish. Pages serves the repo root
+#                   except what _config.yml's exclude list names, so this is an
+#                   ALLOWLIST: it accepts only what is known to be good and fails
+#                   the rest. (1) _config.yml has one shape: after blank and
+#                   comment lines, the first line is `exclude:` and every other
+#                   line is `  - plain/path`; a second key, a quoted key, an
+#                   inline list, `---`, a tab, an anchor or a quoted item fails,
+#                   and so does any byte that is not printable ASCII or a line
+#                   feed, comments included (YAML keeps a no-break or wide
+#                   space as part of a name).
+#                   (2) Every tracked top-level path is excluded or one of the
+#                   four served on purpose (flasher/, LICENSE, LICENSES/,
+#                   index.html); a served path is never excluded; flasher/README.md
+#                   is excluded. (3) .nojekyll, .well-known, .htaccess and
+#                   underscore paths other than _config.yml fail; other dot paths
+#                   are not published and are skipped. (4) Under a served path
+#                   only .html .css .js .json .bin .sha256 .png .txt .map (lower
+#                   case) and the names LICENSE and SHA256SUMS are accepted, and
+#                   no file may start with `---` (a byte-order mark is skipped).
+#                   Under LICENSES/ only .txt is accepted. The only .html
+#                   accepted anywhere are index.html and flasher/index.html,
+#                   the two pages flasher-csp and flasher-cdn check.
+#                   NOT seen: the Pages source or an Actions deploy set in the
+#                   repo settings, symlinks, a file that is not tracked or is
+#                   generated at build time, what a file's bytes do once served
+#                   (an allowed .html or .js is not inspected here; flasher-cdn
+#                   and the CSP cover those), and a change to the allowlists in
+#                   this function itself, which review holds
 #   flasher-vendor  a vendored file missing from, or differing from, SHA256SUMS
 #   flasher-hash    flasher/*.bin.sha256 not matching the image beside it
 #   bin-strings     a host path (or private identifier) in flasher/*.bin
@@ -122,6 +152,118 @@ elif any(t in ("'unsafe-inline'", "'unsafe-eval'", "*", "data:", "http:", "https
 elif any(t.startswith(("http", "//")) for t in script): print("script-src names a remote origin")
 elif d.get("default-src") != ["'none'"]: print("default-src is not 'none'")
 else: print("ok")
+PY
+}
+
+# remote_loads FILE -- the line of every <script> or <link> tag that points at
+# another origin (a src or href starting http:, https: or //), tags spread over
+# several lines included. A link whose rel is exactly "canonical" is a pointer
+# for crawlers, not a load, and is not reported.
+remote_loads() {
+  python3 - "$1" <<'PY'
+import re, sys
+html = open(sys.argv[1], encoding="utf-8").read()
+for m in re.finditer(r"<(script|link)\b[^>]*>", html, re.I):
+    tag = m.group(0)
+    if not re.search(r"""\b(?:src|href)\s*=\s*["']?\s*(?:https?:)?//""", tag, re.I): continue
+    # The exemption is exact: a link whose attributes, read as a browser reads
+    # them (quoted values stay whole), hold exactly one attribute NAMED rel and
+    # whose whole value is canonical. data-rel, title="rel=..." and a second
+    # rel do not count.
+    attrs = re.findall(r"""([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?""", tag[len(m.group(1)) + 1:])
+    rels = [(a[1] or a[2] or a[3]).strip().lower() for a in attrs if a[0].lower() == "rel"]
+    if m.group(1).lower() == "link" and rels == ["canonical"]: continue
+    print(html.count("\n", 0, m.start()) + 1)
+PY
+}
+
+# pages_scope_verdict -- what Pages would publish, judged from _config.yml and
+# the tracked paths (it asks git itself: its stdin is the script). Prints
+# "<path>: <reason>" per problem. Pages (Jekyll) publishes every file that is
+# not dot-prefixed, not underscore-prefixed and not in `exclude`, so an
+# exclude list is a denylist: a root path added later is published silently
+# unless this fails it. Only a block list is read; any other form is refused
+# rather than guessed at.
+pages_scope_verdict() {
+  python3 - "$1" <<'PY'
+import re, subprocess, sys
+SERVED = {"flasher", "LICENSE", "LICENSES", "index.html"}
+# What may sit under a served path: file types known to be inert when copied
+# as they are, and the two extensionless names the vendored bundle carries.
+# Anything else fails, which covers every Markdown spelling Jekyll knows or adds.
+ALLOWED_EXT = {".html", ".css", ".js", ".json", ".bin", ".sha256", ".png", ".txt", ".map"}
+ALLOWED_NAMES = {"LICENSE", "SHA256SUMS"}
+# LICENSES/ holds licence texts and nothing else.
+LICENSES_EXT = {".txt"}
+# The only HTML pages served are the two that flasher-csp and flasher-cdn
+# check. Another page would be published with no CSP rule looking at it.
+SERVED_HTML = {"index.html", "flasher/index.html"}
+cfg = sys.argv[1]
+try:
+    rawb = open(cfg, "rb").read()
+except OSError:
+    print("_config.yml: missing (without it Pages publishes the whole repository)"); sys.exit()
+# Printable ASCII and line feeds only, comments included. YAML keeps a
+# no-break or wide space as part of a name, so "tools" followed by one would
+# exclude nothing, and it reads other characters as line breaks that this
+# check would not. Refusing every such byte is simpler than modelling YAML.
+odd = [n for n, lb in enumerate(rawb.split(b"\n"), 1) if any(c < 0x20 or c > 0x7e for c in lb)]
+for n in odd:
+    print(f"_config.yml:{n}: a byte outside printable ASCII (a tab, a carriage return, a no-break or wide space, any non-ASCII character)")
+if odd: sys.exit()
+raw = rawb.decode("ascii").split("\n")
+# _config.yml has exactly one shape: after blank and comment lines go, the
+# first line is `exclude:` and every other line is a plain list item.
+# Anything else (a second key, a quoted key, an inline list, a document
+# separator, a tab, an anchor, a quoted item) fails, and nothing more is read.
+body = [(n, ln.rstrip(" ")) for n, ln in enumerate(raw, 1) if ln.strip(" ") and not ln.lstrip(" ").startswith("#")]
+bad = []
+if not body or body[0][1] != "exclude:":
+    bad.append((body[0][0] if body else 1, "the first line must be exactly `exclude:`"))
+for n, ln in (body[1:] if not bad else []):
+    if not re.fullmatch(r"  - [A-Za-z0-9_./-]+", ln):
+        bad.append((n, "not a plain list item (`  - path`)"))
+for n, why in bad: print(f"_config.yml:{n}: {why}")
+if bad: sys.exit()
+listed = {ln[4:].rstrip("/") for _, ln in body[1:]}
+for e in sorted(listed & (SERVED | {"_config.yml"})):
+    print(f"{e}: excluded, but it is what Pages serves")
+tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
+if "flasher/README.md" in tracked and "flasher/README.md" not in listed:
+    print("flasher/README.md: tracked and not excluded")
+# Dot-prefixed paths are skipped by Jekyll, except these, which it publishes
+# (.nojekyll also switches Jekyll off, so everything is served raw).
+PUBLISHED_DOT = {".nojekyll", ".well-known", ".htaccess"}
+for top in sorted({t.split("/", 1)[0] for t in tracked}):
+    if top in PUBLISHED_DOT:
+        print(f"{top}: a dot path that Pages publishes or that changes what it publishes"); continue
+    if top.startswith("."): continue
+    if top.startswith("_"):
+        if top != "_config.yml": print(f"{top}: an underscore path (layouts, includes, data) that changes how pages are built")
+        continue
+    if top in SERVED or top in listed: continue
+    print(f"{top}: tracked at the root, not in _config.yml's exclude list and not served on purpose")
+def excluded(path):
+    return any(path == e or path.startswith(e + "/") for e in listed)
+for t in tracked:
+    if t.split("/", 1)[0] not in SERVED or excluded(t) or t == "flasher/README.md": continue   # the README has its own line above
+    name = t.rsplit("/", 1)[-1]
+    # Lower-case extensions only: Jekyll's own matching is not something to
+    # rely on, so .MD, .Html and the like are not on the list.
+    ext = "." + name.rsplit(".", 1)[1] if "." in name.strip(".") else ""
+    top = t.split("/", 1)[0]
+    if ext == ".html" and t not in SERVED_HTML:
+        print(f"{t}: an HTML page other than the two served on purpose (no CSP rule checks it)"); continue
+    if top == "LICENSES": ext_ok = ext in LICENSES_EXT
+    else: ext_ok = ext in ALLOWED_EXT or name in ALLOWED_NAMES
+    if not ext_ok:
+        print(f"{t}: file type is not on the served allowlist (Jekyll may render it)"); continue
+    try:
+        with open(t, "rb") as f: head = f.read(8)
+    except OSError: continue
+    if head.startswith(b"\xef\xbb\xbf"): head = head[3:]
+    if head.startswith(b"---"):
+        print(f"{t}: front matter (the first line starts with ---; Jekyll renders it)")
 PY
 }
 
@@ -297,20 +439,28 @@ for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
 done
 
 # ---- flasher ----------------------------------------------------------------------
-FL_OWN=$(git ls-files 'flasher/*.html' 'flasher/*.js' 'flasher/*.css' | grep -v '^flasher/vendor/' || true)
+FL_OWN=$(git ls-files 'flasher/*.html' 'flasher/*.js' 'flasher/*.css' 'index.html' | grep -v '^flasher/vendor/' || true)
 for f in $FL_OWN; do
   while IFS= read -r ln; do
     [ -n "$ln" ] && fail flasher-cdn "$f:$ln"
-  done < <(grep -niE '<(script|link)[^>]*(src|href)=["'"'"']?(https?:)?//' "$f" | cut -d: -f1)
+  done < <(remote_loads "$f")
   while IFS= read -r ln; do
     [ -n "$ln" ] && fail flasher-cdn "$f:$ln"
   done < <(grep -niE 'unpkg|jsdelivr|cdnjs|esm\.sh|skypack|googleapis|cdn\.' "$f" | cut -d: -f1)
 done
 
-if [ -f flasher/index.html ]; then
-  csp=$(csp_verdict flasher/index.html)
-  [ "$csp" = ok ] || fail flasher-csp "flasher/index.html: $csp"
-fi
+# The installer and the root page are served from the same origin, and the
+# Web Serial grant belongs to it, so both get the same rules.
+for page in flasher/index.html index.html; do
+  [ -f "$page" ] || continue
+  csp=$(csp_verdict "$page")
+  [ "$csp" = ok ] || fail flasher-csp "$page: $csp"
+done
+
+# ---- pages-scope --------------------------------------------------------------
+while IFS= read -r line; do
+  [ -n "$line" ] && fail pages-scope "$line"
+done < <(pages_scope_verdict _config.yml)
 
 VD=$(ls -d flasher/vendor/*/ 2>/dev/null || true)
 for d in $VD; do
