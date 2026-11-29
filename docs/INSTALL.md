@@ -187,3 +187,14 @@ Pinned dependencies — **do not casually upgrade these**, each pin is load-bear
 
 `firmware/lv_conf.h` must be copied next to the LVGL library folder. LVGL will not find
 it otherwise, and the failure mode is a confusing wall of missing-symbol errors.
+
+If a build of your own misbehaves:
+
+| Symptom | What to check |
+|---|---|
+| Black screen or a boot loop after a build of your own | PSRAM must be **OPI** (`PSRAM=opi` in the FQBN). |
+| `airradar_dns_redirect_missing 1`, or reboots on a Wi-Fi rejoin, after a build of your own | It was built from a stale build folder without the DNS fix. Rebuild with `--clean` ([`firmware/BUILD.md`](../firmware/BUILD.md)). |
+| The caches never mount (`airradar_fs_ok` reads 0) | Erase the cache region only, as [`firmware/BUILD.md`](../firmware/BUILD.md) §E.7 says; settings are kept. |
+
+The rest of the symptoms are in the README's
+[Troubleshooting](../README.md#troubleshooting) table.
