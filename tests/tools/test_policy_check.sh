@@ -58,12 +58,22 @@ mkfixture() {
     echo '#define AR_DEFAULT_FEED "http://adsb.local:8080/data/aircraft.json"'
   } > "$d/firmware/AirRadar/src/config.h"
   echo "fixture" > "$d/README.md"
+  mkpagesconfig "$d/_config.yml"
   mkdir -p "$d/firmware/AirRadar/src/net"; mkmaptiles "$d/firmware/AirRadar/src/net/maptiles.cpp"
   mkcorelock "$d"
   mkdir -p "$d/firmware/tools"; echo "# fixture" > "$d/firmware/tools/fixture.py"
   git -C "$d" init -q
   git -C "$d" add -A
   git -C "$d" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "fixture"
+}
+# What Pages publishes: the fixture's root holds README.md, tools, desktop and
+# firmware, so the exclude list names them and flasher/README.md; flasher/ is
+# served. Extra entries on the command line are added to the list.
+mkpagesconfig() {  # path [extra exclude entries...]
+  local f=$1; shift
+  { echo '# fixture'; echo 'exclude:'
+    for e in README.md tools desktop firmware flasher/README.md "$@"; do echo "  - $e"; done
+  } > "$f"
 }
 # The map cache's load and reject path, shaped like net/maptiles.cpp: the
 # three regions map-reject reads, a comment that names a delete, and the one
@@ -439,6 +449,39 @@ for SH in $BASHES; do
   [ $rc -eq 0 ] && ok "$tag wifi-no-deinit allows the owner, getters, comments, strings, STA mode and longer names" ||
     bad "$tag wifi-no-deinit allowed cases (rc $rc): $(grep FAIL "$T/out" | head -3)"
 
+  # -- pages-scope: Pages publishes the repo root minus _config.yml's exclude list,
+  # so a file added at the root later would go live unless this notices. --------
+  pscase() {  # label  expected-FAIL-text-or-"ok"  then the setup command words
+    local label=$1 want=$2; shift 2
+    fixdir "pgs"; mkfixture "$F"; (cd "$F" && "$@") || { bad "$tag pages-scope setup for $label"; return; }
+    commit_all "$F" "$label"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    if [ "$want" = ok ]; then
+      [ $rc -eq 0 ] && ok "$tag pages-scope passes: $label" || bad "$tag pages-scope $label (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    elif [ $rc -ne 0 ] && grep -q "FAIL \[pages-scope\] $want" "$T/out" && [ "$(grep -c "FAIL \[pages-scope\]" "$T/out")" -eq 1 ]; then
+      ok "$tag pages-scope fails: $label"
+    else
+      bad "$tag pages-scope $label (rc $rc): $(grep FAIL "$T/out" | head -2)"
+    fi
+  }
+  printf '%s\n' '<!doctype html>' '<meta http-equiv="Content-Security-Policy" content="default-src '"'none'"'">' > "$T/rootpage.html"
+  pscase "a new root file" "NOTES.md: tracked at the root" sh -c 'echo x > NOTES.md'
+  pscase "a new root directory" "extras: tracked at the root" sh -c 'mkdir extras && echo x > extras/a.txt'
+  pscase "a new file under docs/ when docs is not listed" "docs: tracked at the root" sh -c 'mkdir docs && echo x > docs/a.md'
+  pscase "no _config.yml" "_config.yml: missing" git rm -q _config.yml
+  pscase "an exclude that hides the installer" "flasher: excluded, but it is what Pages serves" \
+    sh -c 'printf "  - flasher\n" >> _config.yml'
+  pscase "an exclude that hides the root page" "index.html: excluded, but it is what Pages serves" \
+    sh -c "cp $T/rootpage.html index.html; printf '  - index.html\\n' >> _config.yml"
+  pscase "flasher/README.md left out of the list" "flasher/README.md: tracked and not excluded" \
+    sh -c 'echo x > flasher/README.md; grep -v "flasher/README.md" _config.yml > c && mv c _config.yml'
+  pscase "an exclude written as a flow list" "_config.yml: exclude is not a block list" \
+    sh -c 'printf "exclude: [README.md, tools, desktop, firmware]\n" > _config.yml'
+  pscase "a root file that is listed" ok sh -c 'echo x > NOTES.md; printf "  - NOTES.md\n" >> _config.yml'
+  pscase "a listed directory with a trailing slash" ok sh -c 'mkdir docs && echo x > docs/a.md; printf "  - docs/\n" >> _config.yml'
+  pscase "the served paths, a dotfile and a path listed ahead of time" ok \
+    sh -c "cp $T/rootpage.html index.html; echo x > LICENSE; mkdir LICENSES && echo x > LICENSES/a.txt; echo x > .editorconfig; printf \"  - CHANGELOG.md\\n\" >> _config.yml"
+
   # -- flasher-cdn: a canonical link is a pointer, not a load; every other remote
   # script or link, on one line or across several, still fails. -------------------
   CSPM='<meta http-equiv="Content-Security-Policy" content="default-src '"'none'"'; script-src '"'self'"'">'
@@ -464,6 +507,30 @@ for SH in $BASHES; do
     else
       bad "$tag flasher-cdn on '$(printf %s "$v" | head -1 | cut -c1-48)' (rc $rc): $(grep FAIL "$T/out" | head -2)"
     fi
+  done
+
+  # -- the root page (index.html) is held to the flasher's page rules: it is served
+  # from the same origin. ----------------------------------------------------
+  ROOTCSP='<meta http-equiv="Content-Security-Policy" content="default-src '"'none'"'; style-src '"'self'"'">'
+  fixdir "rootpg-ok"; mkfixture "$F"
+  printf '%s\n' '<!doctype html>' "$ROOTCSP" '<link rel="stylesheet" href="./flasher/style.css">' > "$F/index.html"
+  commit_all "$F" "root page"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -eq 0 ] && ok "$tag a clean root index.html passes" ||
+    bad "$tag a clean root index.html (rc $rc): $(grep FAIL "$T/out" | head -2)"
+  fixdir "rootpg-cdn"; mkfixture "$F"
+  printf '%s\n' '<!doctype html>' "$ROOTCSP" '<script src="https://example.invalid/a.js"></script>' > "$F/index.html"
+  commit_all "$F" "root page script"
+  AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+  [ $rc -ne 0 ] && grep -q "FAIL \[flasher-cdn\] index.html:3" "$T/out" && ok "$tag flasher-cdn covers the root index.html" ||
+    bad "$tag flasher-cdn on a root index.html (rc $rc): $(grep FAIL "$T/out" | head -2)"
+  for v in "missing:" "loose:<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'\">" \
+           "open:<meta http-equiv=\"Content-Security-Policy\" content=\"default-src *\">"; do
+    fixdir "rootpg-csp"; mkfixture "$F"
+    printf '%s\n' '<!doctype html>' "${v#*:}" > "$F/index.html"; commit_all "$F" "root page csp"
+    AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
+    [ $rc -ne 0 ] && grep -q "FAIL \[flasher-csp\] index.html:" "$T/out" && ok "$tag flasher-csp covers the root index.html (${v%%:*})" ||
+      bad "$tag flasher-csp on a ${v%%:*} root CSP (rc $rc): $(grep FAIL "$T/out" | head -2)"
   done
 
   # -- L10: an identifier inside a flasher binary must fail the gate ----------------

@@ -19,10 +19,19 @@
 #                   IPAddress(a, b, c, d) comma form), outside ALLOW_PRIVATE
 #   host-path       /Users/<name>, /home/<name>, C:\Users\<name> in tracked text
 #   private-id      any entry of the out-of-repo identifier list (below)
-#   flasher-cdn     a third-party origin in a flasher <script>/<link>, or a CDN
-#                   name anywhere in the flasher's own HTML/JS
-#   flasher-csp     flasher/index.html without a CSP meta tag, or a CSP that
-#                   allows inline or eval'd script
+#   flasher-cdn     a third-party origin in a flasher <script>/<link> (a
+#                   rel=canonical link is not a load), or a CDN name anywhere
+#                   in the flasher's own HTML/JS; the root index.html is
+#                   covered too
+#   flasher-csp     flasher/index.html or the root index.html without a CSP
+#                   meta tag, or a CSP that allows inline or eval'd script
+#   pages-scope     a tracked top-level path that GitHub Pages would publish: Pages
+#                   serves the repo root except what _config.yml's exclude list
+#                   names, so a path must be in that list or be one of the few
+#                   that are served on purpose (flasher/, LICENSE, LICENSES/,
+#                   index.html). Also: _config.yml missing, its exclude not a
+#                   block list, a served path excluded, flasher/README.md
+#                   not excluded. Dot-files are not published and are skipped
 #   flasher-vendor  a vendored file missing from, or differing from, SHA256SUMS
 #   flasher-hash    flasher/*.bin.sha256 not matching the image beside it
 #   bin-strings     a host path (or private identifier) in flasher/*.bin
@@ -139,6 +148,45 @@ for m in re.finditer(r"<(script|link)\b[^>]*>", html, re.I):
     rel = re.search(r"""\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", tag, re.I)
     if m.group(1).lower() == "link" and rel and (rel.group(1) or rel.group(2) or rel.group(3) or "").strip().lower() == "canonical": continue
     print(html.count("\n", 0, m.start()) + 1)
+PY
+}
+
+# pages_scope_verdict -- what Pages would publish, judged from _config.yml and
+# the tracked paths (it asks git itself: its stdin is the script). Prints
+# "<path>: <reason>" per problem. Pages (Jekyll) publishes every file that is
+# not dot-prefixed, not underscore-prefixed and not in `exclude`, so an
+# exclude list is a denylist: a root path added later is published silently
+# unless this fails it. Only a block list is read; any other form is refused
+# rather than guessed at.
+pages_scope_verdict() {
+  python3 - "$1" <<'PY'
+import re, subprocess, sys
+SERVED = {"flasher", "LICENSE", "LICENSES", "index.html"}
+cfg = sys.argv[1]
+try:
+    lines = open(cfg, encoding="utf-8").read().splitlines()
+except OSError:
+    print("_config.yml: missing (without it Pages publishes the whole repository)"); sys.exit()
+excl, state = [], 0          # 0 before the key, 1 inside the block, 2 after it
+for ln in lines:
+    code = ln.split("#", 1)[0].rstrip()
+    if state == 0 and re.match(r"exclude\s*:", code):
+        if code.split(":", 1)[1].strip(): print("_config.yml: exclude is not a block list"); sys.exit()
+        state = 1; continue
+    if state == 1:
+        m = re.match(r"\s+-\s+(\S.*)$", code)
+        if m: excl.append(m.group(1).strip().strip("\"'"))
+        elif code and not code[0].isspace(): state = 2
+if state == 0: print("_config.yml: no exclude list"); sys.exit()
+listed = {e.rstrip("/") for e in excl}
+for e in sorted(listed & (SERVED | {"_config.yml"})):
+    print(f"{e}: excluded, but it is what Pages serves")
+tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
+if "flasher/README.md" in tracked and "flasher/README.md" not in listed:
+    print("flasher/README.md: tracked and not excluded")
+for top in sorted({t.split("/", 1)[0] for t in tracked}):
+    if top.startswith((".", "_")) or top in SERVED or top in listed: continue
+    print(f"{top}: tracked at the root, not in _config.yml's exclude list and not served on purpose")
 PY
 }
 
@@ -314,7 +362,7 @@ for p in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
 done
 
 # ---- flasher ----------------------------------------------------------------------
-FL_OWN=$(git ls-files 'flasher/*.html' 'flasher/*.js' 'flasher/*.css' | grep -v '^flasher/vendor/' || true)
+FL_OWN=$(git ls-files 'flasher/*.html' 'flasher/*.js' 'flasher/*.css' 'index.html' | grep -v '^flasher/vendor/' || true)
 for f in $FL_OWN; do
   while IFS= read -r ln; do
     [ -n "$ln" ] && fail flasher-cdn "$f:$ln"
@@ -324,10 +372,18 @@ for f in $FL_OWN; do
   done < <(grep -niE 'unpkg|jsdelivr|cdnjs|esm\.sh|skypack|googleapis|cdn\.' "$f" | cut -d: -f1)
 done
 
-if [ -f flasher/index.html ]; then
-  csp=$(csp_verdict flasher/index.html)
-  [ "$csp" = ok ] || fail flasher-csp "flasher/index.html: $csp"
-fi
+# The installer and the root page are served from the same origin, and the
+# Web Serial grant belongs to it, so both get the same rules.
+for page in flasher/index.html index.html; do
+  [ -f "$page" ] || continue
+  csp=$(csp_verdict "$page")
+  [ "$csp" = ok ] || fail flasher-csp "$page: $csp"
+done
+
+# ---- pages-scope --------------------------------------------------------------
+while IFS= read -r line; do
+  [ -n "$line" ] && fail pages-scope "$line"
+done < <(pages_scope_verdict _config.yml)
 
 VD=$(ls -d flasher/vendor/*/ 2>/dev/null || true)
 for d in $VD; do
