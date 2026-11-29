@@ -64,11 +64,60 @@ location to confirm, and leaves out the password step if a password already exis
 
 ## Updating an installed device
 
-Updates go over the network, from the web console's **Firmware** section or with curl:
+> [!WARNING]
+> Never use the web flasher on a panel that is already set up: it writes a
+> first-install image, which erases every setting. Updates go over the network.
 
-```bash
-curl -u admin -F "update=@airradar-ota.bin" http://airradar.local/update
-```
+1. **Download `airradar-ota.bin`** from the
+   [latest release](https://github.com/MrRonco/AirRadar/releases/latest). It is the
+   signed image, and from v7.3.0 on a panel accepts nothing else over the network.
+2. **Upload it.** Open `http://airradar.local/`, log in as `admin` with your Web & API
+   password and use the **Firmware** section, or:
+
+   ```bash
+   curl -u admin -F "update=@airradar-ota.bin" http://airradar.local/update
+   ```
+
+   A panel with no password answers 403: set one on the panel first (Settings ›
+   Network › Web password).
+3. **Wait.** The panel goes black and shows **UPDATING FIRMWARE** for up to 2 minutes,
+   then restarts on the new version. **Keep it powered, and do not save Wi-Fi or
+   network settings, until it has been back on Wi-Fi for about 15 s** (2 minutes if it
+   cannot join). Until then, a reset returns it to the previous version.
+
+An update keeps your settings.
+
+> [!NOTE]
+> **Coming from v7.2.6 or earlier:** older versions accept any image, and they ignore
+> the signature block on a signed one, so v7.3.0's `airradar-ota.bin` installs on them
+> the usual way. Every update after that must be signed. That first update is the
+> unprotected one: until v7.3.0 has confirmed itself, a reset brings back v7.2.6, which
+> accepts any image. **Keep the panel powered until it has been back on Wi-Fi for about
+> 15 s** (two minutes if it cannot join); if it comes back on v7.2.6, upload v7.3.0
+> again.
+>
+> Afterwards:
+> - **Set a Web & API password on the panel** if you had none (Settings › Network ›
+>   Web password). Until you do, the panel shows *WEB CONSOLE OPEN* and the console
+>   refuses firmware updates and Wi-Fi, network, MQTT, feeder-URL and password
+>   changes. A password shorter than 8 characters, set before v7.3.0, keeps working;
+>   it just cannot be set again.
+> - **A map cached by an earlier version is not shown.** The first Esri fetch for each
+>   range overwrites it in place. Until then the scope draws on the plain dark ground.
+>   Nothing is deleted or written at upgrade.
+> - **Settings has four tabs:** Radar, Display, Network and System.
+> - **Airline logos and routes are fetched again after every reboot.** They are kept
+>   in RAM only, because every flash write shakes the screen.
+> - The first-run screens do not appear: a panel that is already set up never sees
+>   them ([First boot](#first-boot)).
+>
+> The rest of what changed is in the
+> [v7.3.0 release notes](https://github.com/MrRonco/AirRadar/releases/tag/v7.3.0).
+
+<details>
+<summary><b>If the upload is refused, and why the screen goes black</b></summary>
+
+<br>
 
 **From v7.3.0 on, a device installs only images signed with the project's release
 key.** The file to use is **`airradar-ota.bin` from the
@@ -107,13 +156,9 @@ upload is accepted during probation:** `/update` answers **409** (*not confirmed
 retry in a minute*) until the running version is confirmed, because the upload would
 overwrite the very version a reset inside the window returns to.
 
-**Coming from v7.2.6 or earlier:** older versions accept any image, and they ignore
-the signature block on a signed one, so v7.3.0's `airradar-ota.bin` installs on them
-the usual way. Every update after that must be signed. That first update is the
-unprotected one: until v7.3.0 has confirmed itself, a reset brings back v7.2.6, which
-accepts any image. **Keep the panel powered until it has been back on Wi-Fi for about
-15 s** (two minutes if it cannot join); if it comes back on v7.2.6, upload v7.3.0
-again.
+</details>
+
+### Builds of your own
 
 **Building your own firmware:** your build is not signed with the release key, so a
 v7.3.0 device refuses it over the network. Flash it over USB instead
@@ -127,8 +172,8 @@ your key, not the project's releases.
 See [`firmware/BUILD.md`](../firmware/BUILD.md) for exact steps: the toolchain,
 the one build-and-flash command and the checks it runs on the linked image.
 
-BUILD.md is written for macOS, where the board's serial port is `/dev/cu.wchusbserial*`; on Linux it is usually
-`/dev/ttyACM0` or `/dev/ttyUSB0`.
+BUILD.md is written for macOS, where the board's serial port is
+`/dev/cu.wchusbserial*`; on Linux it is usually `/dev/ttyACM0` or `/dev/ttyUSB0`.
 
 Pinned dependencies — **do not casually upgrade these**, each pin is load-bearing:
 
