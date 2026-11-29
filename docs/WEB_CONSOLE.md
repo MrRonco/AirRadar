@@ -1,19 +1,67 @@
 # The web console and API: reference
 
-The detail behind the README's [web console](../README.md#the-web-console)
-section: who can reach what, how requests are bounded, and what each
-`/metrics` series reads. The overview, the endpoint table and the `curl`
-examples stay in the README. This file was split out of the README for
-v7.3.0, unchanged apart from its headings; nothing was dropped.
+The console and its API: who can reach what, every endpoint, the Home
+Assistant integration, how requests are bounded, and what each `/metrics`
+series reads. The README's [web console](../README.md#the-web-console)
+section is the short version.
 
 Everything here describes the v7 firmware under `firmware/AirRadar/`. The
-legacy v6 sketch at the repo root has none of it (see the README's
-[Repo layout](../README.md#repo-layout)).
+legacy v6 sketch at the repo root has none of it (see
+[Repo layout](ARCHITECTURE.md#repo-layout)).
+
+Open `http://airradar.local/` from anything on the network. It is laid out for a
+desktop on a 1240 px grid and reflows down to a phone, which matters mostly because
+the one time you need the console urgently is the one time you are not at your desk.
+
+<div align="center">
+
+<img src="img/web-console.png" width="880" alt="The AirRadar web console: a status strip of five live tiles above an open diagnostics group, a traffic table with a squawk column scrolling inside a box the same height as the panel mirror beside it, and configuration forms for radar, network and integrations">
+
+<sub>The console's own HTML, built from the firmware source and served locally with synthetic
+traffic at the demo location; the panel mirror shows the harness's render of the main screen. The two headline tiles are <b>IN RANGE</b> and <b>COASTING</b>, which measure the same
+population; heap and TLS counters moved into <b>DIAGNOSTICS</b>, open here. Clicking a row in the
+traffic table pins that aircraft on the panel. The traffic list is the one element on the page
+whose length is set by the sky rather than by the design, so it is bounded by the height of the
+card beside it and scrolls inside that, with its header pinned. Every value on it is a placeholder:
+the demo coordinates, documentation-range addresses and an example SSID.</sub>
+
+</div>
+
+The status strip and traffic table poll `/metrics` and `/api/state` live, and both
+**stop polling when the tab is hidden** — this is a microcontroller, and a forgotten
+background tab is a real load. The panel mirror is manual-only for the same reason: it
+is a 1.1 MB BMP and it blocks the display for about two seconds.
 
 ## Access and the Web & API password
 
 Everything sits behind HTTP Basic auth (`admin` + your **Web & API password**) once a
-password is set. Before the password is checked, every request has to pass three
+password is set. In short:
+
+- **A new device has no password, and until one is set the console refuses every change
+  to what the device runs or where it connects:** firmware updates and Wi-Fi, network,
+  MQTT, feeder-URL and password changes are refused, and the panel shows
+  **WEB CONSOLE OPEN · SETTINGS › NETWORK** above the scope.
+- **The first password can only be set on the touchscreen** (Settings → NETWORK → Web
+  password), 8–64 printable ASCII characters, so whoever reaches the console first
+  cannot lock you out.
+- **Without a password, it serves no position:** no home coordinates, no traffic list,
+  no `/screen.bmp`. Counts, the weather, the time zone, the Wi-Fi network name, the
+  address settings, the feeder URL and diagnostics stay visible, and the paragraphs below say
+  how much even those could narrow down where the panel is.
+- **It is plain HTTP, with no TLS.** The password crosses your network readable by
+  anyone watching it, so use the console only on a network you trust and do not reuse
+  the password. Even with it, `/update` installs only signed images.
+- **Failed logins back off:** a sixth wrong password from one address starts a lockout
+  (**429**) of 30 s, doubling up to 15 min, and settings changes without a password are
+  spaced out.
+- **Requests are checked before the password is:** the `Host` header must be one of
+  the device's own names, requests from other sites are refused, and size, time and
+  content type are capped, so a slow or hostile client cannot hold up the display.
+
+The full model follows, with the guards in order, every refused field, the rate
+limits, the request bounds and the response headers.
+
+**The guards, in order.** Before the password is checked, every request has to pass three
 guards in order: the `Host` header must be a name this device answers to (its mDNS
 name, the bare label or its IP); `Sec-Fetch-Site` must not say `cross-site` or
 `same-site`, except for a plain link that opens the console; and `Origin`, when
@@ -31,8 +79,8 @@ included, and upload to `/update`. What it does not give them: `/update` still
 installs only images signed with the release key, so a captured password cannot put
 unsigned firmware on the panel; the stored Wi-Fi password and the `user:pass` of the
 feeder and MQTT URLs are never served back; and the touchscreen is never locked, so
-you can always set a new password there. MQTT is plain too (see the README's Home
-Assistant section).
+you can always set a new password there. MQTT is plain too (see
+[Home Assistant](#home-assistant)).
 
 **Set a password.** A new device has none. Until one is set:
 
@@ -115,9 +163,52 @@ from the feed or the route lookup is escaped.
 
 ## Endpoints
 
-The endpoint table, with what each one needs a password for, is in the
-README under [API](../README.md#api). `/update` is described in
-[Updating an installed device](../README.md#updating-an-installed-device).
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/state` | Device state and counts as JSON, plus the full track list (`flights`, `nearest`, `selected`) once a password is set |
+| `GET` / `POST /api/config` | Read or write every setting. Booleans must be `1`/`0`/`true`/`false`/`on`/`off`; anything else is a 400. Secrets are never served: `mqtturi` and `feed` come back without their `user:pass`, and posting that redacted value back keeps the stored credentials |
+| `GET /metrics` | Prometheus format, including `heap_free` / `heap_min` / `heap_largest` and the [series listed below](#metrics) |
+| `GET /screen.bmp` | The live 800×480 framebuffer as a BMP. Needs a password: it shows the map around home |
+| `POST /api/select` | Pin an aircraft on the panel by ICAO hex. Needs a password, like the track list |
+| `POST /api/probe` | Device-side fetch test — settles "is it my firewall or your firmware?" POST only; a GET answers 405 |
+| `GET /api/stalls` | Per-stage loop timing; with a password, also the recent events with their flushed pixels and bounding box |
+| `GET /api/heapwalk` | Live heap blocks *with their contents*. **Bench builds only**: compiled in only when `AR_DIAG` is defined, never in a release |
+| `POST /update` | Signed OTA firmware upload (see [Updating](INSTALL.md#updating-an-installed-device)) |
+
+`/api/probe`, `/api/stalls` and `/api/heapwalk` are diagnostics rather than API surface, and they are in this table
+because each one closed an investigation that inspection had failed to close. On this
+board CDC-on-boot makes serial awkward, so the device reports on itself over HTTP.
+`/api/heapwalk` is the exception: heap contents can include anything the device holds,
+passwords included, so release builds leave it out.
+
+Every `/metrics` series added in v7.3.0, for the map, the cache, the feed, the cloud,
+DNS, Wi-Fi, the heap trap and the network tasks, is listed with what it reads
+**[below](#metrics)**. Each one that says *why*
+uses fixed firmware tokens, never upstream text.
+
+`curl -u admin` asks for the password at a prompt, so it never sits in your shell
+history:
+
+```bash
+curl -s -u admin http://airradar.local/api/state | jq '.flights[0]'
+curl -u admin --data-urlencode url=http://<your-pi>:8080/data/aircraft.json \
+     http://airradar.local/api/probe
+curl -u admin -F "update=@airradar-ota.bin" http://airradar.local/update
+```
+
+## Home Assistant
+
+Point AirRadar at your MQTT broker as `mqtt://user:pass@host:1883` (`user:pass@` and
+the port are optional; 1883 is the default). On the panel that is Settings › Network:
+the **Home Assistant** switch turns it on, and a long press on the row edits the URI.
+In the console, once a password is set, it is the *Integrations & firmware* section.
+It is plain MQTT, with no TLS, so keep the broker on your LAN.
+
+AirRadar then publishes retained discovery configs, so six sensors — aircraft in
+range, aircraft heard, feed rate, source, nearest aircraft and nearest distance — plus
+an **emergency squawk** binary sensor in the `safety` device class appear in Home
+Assistant with no YAML. The console password does not apply to MQTT: the nearest
+aircraft and its distance are published either way.
 
 ## `/metrics`
 
