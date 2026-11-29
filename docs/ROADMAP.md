@@ -179,7 +179,7 @@ down; none blocks the release.
   does not remove it. No allocation has failed in any soak or diagnostic,
   and v7.3.0 ships on hard lines with `heap_min` reported, not judged
   (owner decision, 2026-11-24, HIL 33(c)). What the cloud spike diagnostic
-  (the d0e7028 bench image, 45 min on the cloud feed) measured:
+  (the 860c758 bench image, 45 min on the cloud feed) measured:
   - **Rate and shape.** One cliff in about 360 cloud TLS sessions. Free fell
     from about 61 K to 10,696 and 4,908 B between two 16 ms samples, with a
     `heap_caps` minimum of 1,340 B, and was back above 46 K within about
