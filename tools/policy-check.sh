@@ -30,8 +30,17 @@
 #                   names, so a path must be in that list or be one of the few
 #                   that are served on purpose (flasher/, LICENSE, LICENSES/,
 #                   index.html). Also: _config.yml missing, its exclude not a
-#                   block list, a served path excluded, flasher/README.md
-#                   not excluded. Dot-files are not published and are skipped
+#                   block list, any key but exclude (include: wins over
+#                   exclude), a served path excluded, flasher/README.md not
+#                   excluded, .nojekyll, .well-known or .htaccess, an
+#                   underscore path other than _config.yml, and Markdown or a
+#                   file with front matter under a served path (rendered with
+#                   a theme that loads a CDN script). Other dot-files are
+#                   not published and are skipped. NOT caught: a Pages source
+#                   or Actions deploy changed in the repo settings, a symlink,
+#                   a glob in exclude (only exact names count), generated or
+#                   untracked files, a file of another type that a plugin
+#                   converts, and front matter after a byte-order mark
 #   flasher-vendor  a vendored file missing from, or differing from, SHA256SUMS
 #   flasher-hash    flasher/*.bin.sha256 not matching the image beside it
 #   bin-strings     a host path (or private identifier) in flasher/*.bin
@@ -175,6 +184,11 @@ except OSError:
 excl, state = [], 0          # 0 before the key, 1 inside the block, 2 after it
 for ln in lines:
     code = ln.split("#", 1)[0].rstrip()
+    key = re.match(r"([A-Za-z_][\w-]*)\s*:", code)     # a top-level key, not a list item
+    if key and key.group(1) != "exclude":
+        # include: beats exclude in Jekyll, and others (plugins, defaults, a
+        # destination) change what is built. Only exclude is allowed.
+        print(f"_config.yml: key {key.group(1)} is not allowed (only exclude is read here)")
     if state == 0 and re.match(r"exclude\s*:", code):
         if code.split(":", 1)[1].strip(): print("_config.yml: exclude is not a block list"); sys.exit()
         state = 1; continue
@@ -189,9 +203,32 @@ for e in sorted(listed & (SERVED | {"_config.yml"})):
 tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
 if "flasher/README.md" in tracked and "flasher/README.md" not in listed:
     print("flasher/README.md: tracked and not excluded")
+# Dot-prefixed paths are skipped by Jekyll, except these, which it publishes
+# (.nojekyll also switches Jekyll off, so everything is served raw).
+PUBLISHED_DOT = {".nojekyll", ".well-known", ".htaccess"}
 for top in sorted({t.split("/", 1)[0] for t in tracked}):
-    if top.startswith((".", "_")) or top in SERVED or top in listed: continue
+    if top in PUBLISHED_DOT:
+        print(f"{top}: a dot path that Pages publishes or that changes what it publishes"); continue
+    if top.startswith("."): continue
+    if top.startswith("_"):
+        if top != "_config.yml": print(f"{top}: an underscore path (layouts, includes, data) that changes how pages are built")
+        continue
+    if top in SERVED or top in listed: continue
     print(f"{top}: tracked at the root, not in _config.yml's exclude list and not served on purpose")
+# Inside what is served, Jekyll renders Markdown, and any file that starts with
+# front matter, with the default theme, which loads a script from a CDN on this
+# origin. flasher/README.md is excluded, so it is skipped.
+def excluded(path):
+    return any(path == e or path.startswith(e + "/") for e in listed)
+for t in tracked:
+    if t.split("/", 1)[0] not in SERVED or excluded(t) or t == "flasher/README.md": continue   # the README has its own line above
+    if t.lower().endswith((".md", ".markdown")):
+        print(f"{t}: Markdown under a served path (Jekyll renders it with a theme that loads a CDN script)"); continue
+    try:
+        with open(t, "rb") as f: head = f.read(5)
+    except OSError: continue
+    if head.startswith((b"---\n", b"---\r\n")):
+        print(f"{t}: front matter under a served path (Jekyll renders it)")
 PY
 }
 

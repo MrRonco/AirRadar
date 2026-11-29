@@ -477,6 +477,22 @@ for SH in $BASHES; do
     sh -c 'echo x > flasher/README.md; grep -v "flasher/README.md" _config.yml > c && mv c _config.yml'
   pscase "an exclude written as a flow list" "_config.yml: exclude is not a block list" \
     sh -c 'printf "exclude: [README.md, tools, desktop, firmware]\n" > _config.yml'
+  # The ways round the exclude list (security review M-2).
+  pscase "a tracked .nojekyll" ".nojekyll: " sh -c 'touch .nojekyll'
+  pscase "a tracked .well-known directory" ".well-known: " sh -c 'mkdir .well-known && echo x > .well-known/security.txt'
+  pscase "a tracked .htaccess" ".htaccess: " sh -c 'echo x > .htaccess'
+  pscase "an include key" "_config.yml: key include " sh -c 'printf "include:\n  - docs\n" >> _config.yml'
+  pscase "an include key written inline" "_config.yml: key include " sh -c 'printf "include: [docs]\n" >> _config.yml'
+  pscase "any other key" "_config.yml: key title " sh -c 'printf "title: x\n" >> _config.yml'
+  pscase "Markdown under flasher/" "flasher/NOTES.md: " sh -c 'echo x > flasher/NOTES.md'
+  pscase "Markdown deeper under flasher/" "flasher/vendor/x/NOTES.markdown: " sh -c 'mkdir -p flasher/vendor/x && echo x > flasher/vendor/x/NOTES.markdown'
+  pscase "Markdown under LICENSES/" "LICENSES/a.md: " sh -c 'mkdir LICENSES && echo x > LICENSES/a.md'
+  pscase "front matter in an HTML file under flasher/" "flasher/page.html: front matter" sh -c 'printf -- "---\nlayout: default\n---\nx\n" > flasher/page.html'
+  pscase "front matter in a text file under LICENSES/" "LICENSES/a.txt: front matter" sh -c 'mkdir LICENSES && printf -- "---\ntitle: x\n---\nx\n" > LICENSES/a.txt'
+  pscase "front matter in the root page" "index.html: front matter" sh -c 'printf -- "---\n---\n<p>x</p>\n" > index.html'
+  pscase "an underscore directory" "_layouts: " sh -c 'mkdir _layouts && echo x > _layouts/default.html'
+  pscase "plain files under the served directories" ok \
+    sh -c 'printf "<p>x</p>\n" > flasher/page.html; mkdir LICENSES && echo x > LICENSES/a.txt; echo x > flasher/data.json; echo x > .gitattributes'
   pscase "a root file that is listed" ok sh -c 'echo x > NOTES.md; printf "  - NOTES.md\n" >> _config.yml'
   pscase "a listed directory with a trailing slash" ok sh -c 'mkdir docs && echo x > docs/a.md; printf "  - docs/\n" >> _config.yml'
   pscase "the served paths, a dotfile and a path listed ahead of time" ok \
