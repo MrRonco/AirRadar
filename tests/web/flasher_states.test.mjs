@@ -30,8 +30,37 @@ async function visibleMessage(browser, origin, init, slot, width) {
   return { visible, text, box };
 }
 
+// X9: the page's own CSP cannot carry frame-ancestors (a meta tag cannot), so
+// the page checks for itself. A framed load must leave nothing to click.
+async function framed(browser, origin) {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(`${origin}/__frame.html`);
+  const frame = page.frames().find(f => f.url().endsWith("/flasher/"));
+  await frame.waitForLoadState("load");
+  await page.waitForTimeout(500);
+  const state = await frame.evaluate(() => ({
+    button: document.querySelectorAll("esp-web-install-button, button").length,
+    text: document.body ? document.body.innerText.trim() : "",
+  }));
+  await ctx.close();
+  return state;
+}
+
+// X9: a request from the page carries no Referer.
+async function referers(browser, origin) {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const seen = [];
+  page.on("request", r => { if (r.url().startsWith(origin)) seen.push([r.url(), r.headers()["referer"]]); });
+  await page.goto(`${origin}/flasher/`);
+  await page.waitForFunction(() => /^[0-9a-f]{64}$/.test(document.getElementById("sha-ota").textContent), null, { timeout: 5000 });
+  await ctx.close();
+  return seen.filter(([, ref]) => ref);
+}
+
 async function main() {
-  const srv = await serve();
+  const srv = await serve({ "/__frame.html": `<!doctype html><iframe src="/flasher/" width="800" height="900"></iframe>` });
   const origin = `http://127.0.0.1:${srv.address().port}`;
   const browser = await chromium.launch();
 
@@ -48,6 +77,14 @@ async function main() {
   const n = await visibleMessage(browser, origin, NOT_SECURE, "not-allowed", 1280);
   check(n.visible && n.box && n.box.height > 0, "not a secure context: the message is visible");
   check(/https/i.test(n.text), `not a secure context: the message says why (HTTPS): "${n.text}"`);
+
+  const fr = await framed(browser, origin);
+  check(fr.button === 0 && fr.text === "", `a framed load is blank (buttons ${fr.button}, text "${fr.text.slice(0, 40)}")`);
+  const top = await visibleMessage(browser, origin, NO_SERIAL, "unsupported", 1280);
+  check(top.visible, "an unframed load is not blanked");
+
+  const refs = await referers(browser, origin);
+  check(refs.length === 0, `no request from the page carries a Referer${refs.length ? ": " + refs.map(r => r[0]).join(", ") : ""}`);
 
   await browser.close();
   srv.close();

@@ -12,11 +12,13 @@
      load or run anything; <style> elements and sheets stay 'self'.
      tests/web/flasher.test.mjs fails on any violation. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Install AirRadar</title>
 <!-- ESP Web Tools 10.4.0, vendored unmodified: see THIRD-PARTY-NOTICES.md -->
-<script type="module" src="./vendor/esp-web-tools-10.4.0/install-button.js"></script>
+<!-- hashes.js first: it blanks the page when framed, before the button exists. -->
 <script type="module" src="./hashes.js"></script>
+<script type="module" src="./vendor/esp-web-tools-10.4.0/install-button.js"></script>
 <link rel="stylesheet" href="./style.css">
 </head>
 <body>
