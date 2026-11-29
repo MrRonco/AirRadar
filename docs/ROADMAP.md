@@ -1,46 +1,10 @@
 # Roadmap
 
-What is shipped, what is parked, and what is genuinely unsolved. The
-version-by-version narrative lives in [`HISTORY.md`](HISTORY.md); this file is
-only the forward-looking part.
-
-## Shipped
-
-**v7.1** — military flag · spatial label decluttering (nearest-first, 46 px
-exclusion, capped at 8; "nearest N" was tried and is *worse*, because the
-nearest targets are by definition clustered at the centre) · feeder msg/s in
-the status line · airframe names · full-bleed base map with a coverage lens ·
-FATFS caches for maps, logos and routes (logos and routes are RAM only since
-v7.3.0: every flash write shakes the screen, rule 22) · legend overlay ·
-desktop web console.
-
-**v7.2 – v7.2.3** — the internal-heap drain, the whole-screen shake and an
-oversized repaint, all three measured rather than guessed at
-([`V7_PORT.md`](V7_PORT.md) notes 12–14) · weather row · clock and time zones.
-
-**v7.2.4** — a 40-finding design review: type scale, contrast, the two-column
-Selected card, label side-selection, the bearing bezel, and a card-clipping bug
-that came down to LVGL's content box subtracting the border as well as the
-padding.
-
-**v7.2.5** — a second audit, 31 findings. The panel stopped asserting things it
-could not know (nearest-40 selection, `OF n` disclosure, `LIVE` on a departed
-pin), gained an approach readout and one hour of traffic history, and the
-console became usable on a phone.
-
-**v7.3.0** — the security review, and every HIGH and MEDIUM firmware and
-flasher finding it returned. The console refuses firmware, Wi-Fi, network,
-MQTT and password changes until a password is set on the touchscreen, and the
-panel shows a banner until then. Passwords are 8–64 characters, logins back
-off, upstream strings are escaped, the console runs under a nonce CSP, and
-`/api/probe` is POST-only. A slow client can no longer hold the loop, and
-`/api/heapwalk` is a bench-only build. OTA images are signed, and rollback
-works. Every PNG is validated before decode. The feed is streamed per
-aircraft, and the cloud fallback is used only when the feeder is unreachable.
-Every upstream body has a deadline, and caches prove what they hold. The
-README images are synthetic. ESP Web Tools is vendored with a CSP and hashes.
-Release builds carry no host paths and are signed by script. A repo-policy
-check holds all of it. See [`HISTORY.md`](HISTORY.md).
+What comes next, what is parked, what is genuinely unsolved, what the v7.3.0
+review left open and, last, what has shipped. The version-by-version
+narrative lives in [`HISTORY.md`](HISTORY.md); this file is the
+forward-looking part, and its "Shipped" section is a summary of that
+narrative.
 
 ## Next: v7.4, the platform release
 
@@ -91,10 +55,111 @@ item per step, gates green between steps.
    pattern. Narrow each task's handoff to one typed struct per task where the
    item above touches it.
 
+Also for v7.4, outside the platform work. These came out of the review of
+the public repository on 2026-11-28:
+
+- **The cloud fallback goes dark after about an hour, and adsb.lol's quota
+  is the likely cause.** Its API page says "no key: 500 requests/day per IP"
+  (<https://www.adsb.lol/docs/open-data/api/>, checked 2026-11-28). At one
+  request every 8 s (`AR_POLL_CLOUD_MS`) the panel makes 500 requests in
+  about 67 minutes, which is consistent with when adsb.lol began to answer
+  HTTP 429 (the first of the
+  [known limitations](HISTORY.md#known-limitations-in-v730), and the
+  deviation for item 34 (i) in the [HIL record](hil/v7.3.0.md)). It was not
+  measured on the panel: the firmware reads no quota header and no
+  `Retry-After`, and none was recorded. v7.4: a cloud cadence that fits the
+  quota, honouring `Retry-After`, and an optional key that the device owner
+  enters.
+- **The weather is shown without Open-Meteo's credit.** Open-Meteo's API
+  data is under CC BY 4.0, and its licence page asks for a credit and a link
+  "next to any location Open-Meteo data are displayed"
+  (<https://open-meteo.com/en/licence>, checked 2026-11-28). The README
+  credits it. The console footer and the panel, where the weather is shown,
+  do not. v7.4: the credit beside the weather on the console and on the
+  panel, as static text from `config.h` with a host test, the way the
+  adsb.lol credit is done.
+- **The weather query gives the home position to about 11 m.** Every 15
+  minutes it sends the latitude and longitude to four decimals
+  (`net/enrich.cpp`). v7.4: round the query to two decimals, about 1 km.
+- **A release cannot be rebuilt and compared, and an image does not name
+  its commit.** The v7.3.0 image holds a build date and time (the strings
+  `Nov 25 2026` and `08:16:09`; they come from the core or a library, since
+  the firmware's own sources use no `__DATE__`), so a second build of the
+  same commit would not give the same bytes. That follows from the stamp; it
+  was not tested by building twice. Neither the image nor `/metrics` carries
+  the commit id. v7.4: the commit id in the image and on `/metrics`, and no
+  build timestamp. The rest of release provenance is under "Open from the
+  v7.3.0 review", below.
+- **Neither the panel nor the console says what licence the firmware is
+  under.** Settings › System › About and the console footer carry the
+  version, the repository and the map credit, but no licence and no warranty
+  line. v7.4: one line in each, the licence (GPL-3.0-or-later) and "no
+  warranty". The console footer is web-console code, so the change takes a
+  security review (CLAUDE.md, "Testing and review", item 4), and a new About
+  row has to fit its page (CLAUDE.md, "Settings").
+- **The notices for the platform libraries are kept by hand.**
+  `THIRD-PARTY-NOTICES.md` is written by hand, while what is linked into the
+  images (lwIP, wpa_supplicant and TLSF among them) comes from the core's
+  prebuilt libraries and can change with a core upgrade. v7.4: generate the
+  notices for the linked platform libraries from the build.
+
+## Still parked
+
+- **Aircraft type silhouettes** on the Selected card — the conventional
+  avionics answer, self-drawn so no licensing entanglement, keyed off `t`.
+- **Dusk dimming** — the backlight is on/off only, so this means scaling the
+  palette by local time rather than the backlight. Night mode blanks, now with
+  tap-to-wake and an emergency override.
+- **Trails**, **a web `/live` page**, **ETA to destination**.
+- **Session stats beyond the hour** — max range today, peak count. The v7.2.5
+  sparkline holds 60 minutes in RAM and deliberately writes nothing to flash;
+  anything longer has to answer CLAUDE.md rule 22 first.
+- **Aircraft photos** — blocked on licensing, not code. See
+  [`V7_PORT.md`](V7_PORT.md).
+- **A key-based base-map provider.** Esri has announced the retirement of the
+  World Dark Gray Base layer for December 2029. Its successor needs a key, which
+  means a key stored in NVS and entered on the panel or the console. The
+  provider is one block of `config.h` (`logic/tile_provider.h`), so the code
+  side is a swap plus an `AR_MAP_RECIPE` bump.
+- **Zoom+1 base-map detail.** Fetching one zoom level deeper than
+  `chooseZoom()` picks today gives a sharper ground. It costs 4x the tiles, so
+  TLS time and the mosaic's PSRAM grow with it, and Esri's stand-in starts at
+  z11-z12 over deep ocean, where it would then be reached.
+
+## Known-unsolved
+
+- **A flash write will always shake this panel.** Flash and PSRAM share the
+  MSPI bus and `CONFIG_SPI_FLASH_AUTO_SUSPEND` is not set in the prebuilt
+  arduino-esp32 libraries. Write frequency is mitigation; the cure needs a core
+  rebuild, which costs the "one `arduino-cli compile` away" property the
+  project is built on. Same wall as standalone heap tracing. The owner has
+  accepted that cost: it is v7.4 item 1 (and item 2 if the driver needs it).
+- **Time zones are a curated table, not tzdata**, so a DST-rule change needs a
+  firmware update.
+- **The OTA release key is a single point of failure.** If it is lost, every
+  v7.3.0+ device can only be updated over USB. The only mitigation is an
+  offline backup, which is the owner's job.
+
+## Solved since this list was first written
+
+Both of the original entries here are closed, and the reasons are worth keeping:
+
+- ~~**Internal heap drain, ~72 B/s.**~~ Solved in v7.2. It was `vTaskDelete(NULL)`
+  skipping a `DynamicJsonDocument`'s destructor in `issTask`. This file
+  previously stated the drain "tracks feeder poll count" — that was read off a
+  counter which was never incremented, and it is exactly the kind of confident
+  wrong attribution the rest of these documents exist to prevent.
+- ~~**The settings screen never had the geometry pass the main screen got.**~~
+  Done across v7.2.4 and v7.2.5: 44 px rows, outlined chips, visible
+  scrollbars, a list-based time zone picker and a metric/imperial switch.
+
 ## Open from the v7.3.0 review
 
 Decisions and residues the release ships with. Each is known and written
-down; none blocks the release.
+down; none blocks the release. The finding ids cited here (R2-C1, L-5, S-S2
+and the rest) are listed with their severity and status in
+[`security/v7.3.0-review.md`](security/v7.3.0-review.md); the review reports
+themselves are not published.
 
 - **Base map source — resolved in v7.3.0.** CARTO's raster basemaps now need an
   API key (keyless requests get one "API KEY REQUIRED" tile). The owner chose
@@ -179,7 +244,8 @@ down; none blocks the release.
   does not remove it. No allocation has failed in any soak or diagnostic,
   and v7.3.0 ships on hard lines with `heap_min` reported, not judged
   (owner decision, 2026-11-24, HIL 33(c)). What the cloud spike diagnostic
-  (the 860c758 bench image, 45 min on the cloud feed) measured:
+  (the 860c758 bench image, a commit on no public branch, 45 min on the
+  cloud feed) measured:
   - **Rate and shape.** One cliff in about 360 cloud TLS sessions. Free fell
     from about 61 K to 10,696 and 4,908 B between two 16 ms samples, with a
     `heap_caps` minimum of 1,340 B, and was back above 46 K within about
@@ -219,8 +285,10 @@ down; none blocks the release.
     - **Why not 16.** The security review (M-1) showed that the mDNS
       action queue alone holds 16, so a full queue, benign or a LAN host's
       flood, could pin every buffer. 24 leaves 6 beside it
-      (`investigate-rx-blocks` §8.5, §10.3).
-    - **Measured** (two overnight local-feed bench runs, §9 and §10):
+      (`investigate-rx-blocks` §8.5, §10.3: private working notes, not
+      published).
+    - **Measured** (two overnight local-feed bench runs, §9 and §10 of the
+      same notes):
       - at 16 buffers, about 100 drops an hour and a sampler low of 42.5 K;
       - at 24, about 11 an hour, a low of 46.2 K, a worst TLS-session
         swing of 96.8 K and `nomem` 0;
@@ -308,10 +376,38 @@ down; none blocks the release.
   versions. And the OTA signature binds the key, not the version, so any
   signed image installs over a later one; harmless while v7.3.0 is the only
   signed release, it needs a version check once a second one exists.
-- **History rewrite.** Real captures and personal values remain in old commits.
-  The `git filter-repo` plan, its verification and the GitHub purge request are
-  written up. It runs only after v7.3.0 has merged and soaked, and only with the
-  owner's OK. It changes every commit SHA.
+
+  That leaves most of provenance out. The review of the public repository
+  (2026-11-28) added the points below. The target they belong to is already
+  written down in [`TESTING.md` §5](TESTING.md#5-releases): a CI build,
+  keyless signatures, a provenance attestation, an SBOM and a verify
+  document.
+  - **The first install trusts only the GitHub account and the Pages site.**
+    The merged image is not signed, and ESP Web Tools' manifest has no hash
+    field, so nothing on the installer's path checks the image
+    (`flasher/README.md`). [`VERIFY.md`](VERIFY.md) is how to check a
+    download by hand.
+  - **Tags and release assets must not be movable.** Rules on `main` and the
+    `v*` tags that block force-push and deletion, and immutable releases.
+  - **The tags are not signed.** All eight are annotated and unsigned, so a
+    tag does not prove who made it.
+  - **Key custody.** The OTA release key is held on the owner's Mac
+    (`TESTING.md` §5.1). What a lost key means is written down
+    (Known-unsolved, above). What a compromised one means is not: the device
+    accepts any image signed by the key compiled into it
+    (`svc/ota_pubkey.h`), there is no revocation, and a key change needs a
+    release that devices accept under the old key (rule 32).
+  - **No published record of the toolchain.** The release log names the
+    AirRadar version, the core version and the esptool version. Record with
+    each release the `arduino-cli` version, the library versions
+    (`arduino-cli lib list --format json`), the core index checksums and the
+    full hash of the unsigned app.
+  - **The build stamp.** It has to go before a third party can rebuild a
+    release and compare the unsigned app (the v7.4 list, above).
+- **History rewrite: done on 2026-11-28.** It removed real captures and
+  personal values from old commits, and every commit id from before that date
+  changed. A copy cloned before then still holds the old commits, and a
+  rewrite cannot recall it.
 - **The WebServer slow-client mitigation leaves a residue.** `GatedWebServer`
   bounds what an *unauthenticated* client can cost, but the stock server is still
   underneath:
@@ -361,52 +457,40 @@ down; none blocks the release.
     LOW, accepted). A request that changes nothing named is no longer
     counted; a password removes the limit.
 
-## Still parked
+## Shipped
 
-- **Aircraft type silhouettes** on the Selected card — the conventional
-  avionics answer, self-drawn so no licensing entanglement, keyed off `t`.
-- **Dusk dimming** — the backlight is on/off only, so this means scaling the
-  palette by local time rather than the backlight. Night mode blanks, now with
-  tap-to-wake and an emergency override.
-- **Trails**, **a web `/live` page**, **ETA to destination**.
-- **Session stats beyond the hour** — max range today, peak count. The v7.2.5
-  sparkline holds 60 minutes in RAM and deliberately writes nothing to flash;
-  anything longer has to answer CLAUDE.md rule 22 first.
-- **Aircraft photos** — blocked on licensing, not code. See
-  [`V7_PORT.md`](V7_PORT.md).
-- **A key-based base-map provider.** Esri has announced the retirement of the
-  World Dark Gray Base layer for December 2029. Its successor needs a key, which
-  means a key stored in NVS and entered on the panel or the console. The
-  provider is one block of `config.h` (`logic/tile_provider.h`), so the code
-  side is a swap plus an `AR_MAP_RECIPE` bump.
-- **Zoom+1 base-map detail.** Fetching one zoom level deeper than
-  `chooseZoom()` picks today gives a sharper ground. It costs 4x the tiles, so
-  TLS time and the mosaic's PSRAM grow with it, and Esri's stand-in starts at
-  z11-z12 over deep ocean, where it would then be reached.
+**v7.1** — military flag · spatial label decluttering (nearest-first, 46 px
+exclusion, capped at 8; "nearest N" was tried and is *worse*, because the
+nearest targets are by definition clustered at the centre) · feeder msg/s in
+the status line · airframe names · full-bleed base map with a coverage lens ·
+FATFS caches for maps, logos and routes (logos and routes are RAM only since
+v7.3.0: every flash write shakes the screen, rule 22) · legend overlay ·
+desktop web console.
 
-## Known-unsolved
+**v7.2 – v7.2.3** — the internal-heap drain, the whole-screen shake and an
+oversized repaint, all three measured rather than guessed at
+([`V7_PORT.md`](V7_PORT.md) notes 12–14) · weather row · clock and time zones.
 
-- **A flash write will always shake this panel.** Flash and PSRAM share the
-  MSPI bus and `CONFIG_SPI_FLASH_AUTO_SUSPEND` is not set in the prebuilt
-  arduino-esp32 libraries. Write frequency is mitigation; the cure needs a core
-  rebuild, which costs the "one `arduino-cli compile` away" property the
-  project is built on. Same wall as standalone heap tracing. The owner has
-  accepted that cost: it is v7.4 item 1 (and item 2 if the driver needs it).
-- **Time zones are a curated table, not tzdata**, so a DST-rule change needs a
-  firmware update.
-- **The OTA release key is a single point of failure.** If it is lost, every
-  v7.3.0+ device can only be updated over USB. The only mitigation is an
-  offline backup, which is the owner's job.
+**v7.2.4** — a 40-finding design review: type scale, contrast, the two-column
+Selected card, label side-selection, the bearing bezel, and a card-clipping bug
+that came down to LVGL's content box subtracting the border as well as the
+padding.
 
-## Solved since this list was first written
+**v7.2.5** — a second audit, 31 findings. The panel stopped asserting things it
+could not know (nearest-40 selection, `OF n` disclosure, `LIVE` on a departed
+pin), gained an approach readout and one hour of traffic history, and the
+console became usable on a phone.
 
-Both of the original entries here are closed, and the reasons are worth keeping:
-
-- ~~**Internal heap drain, ~72 B/s.**~~ Solved in v7.2. It was `vTaskDelete(NULL)`
-  skipping a `DynamicJsonDocument`'s destructor in `issTask`. This file
-  previously stated the drain "tracks feeder poll count" — that was read off a
-  counter which was never incremented, and it is exactly the kind of confident
-  wrong attribution the rest of these documents exist to prevent.
-- ~~**The settings screen never had the geometry pass the main screen got.**~~
-  Done across v7.2.4 and v7.2.5: 44 px rows, outlined chips, visible
-  scrollbars, a list-based time zone picker and a metric/imperial switch.
+**v7.3.0** — the security review, and every HIGH and MEDIUM firmware and
+flasher finding it returned. The console refuses firmware, Wi-Fi, network,
+MQTT and password changes until a password is set on the touchscreen, and the
+panel shows a banner until then. Passwords are 8–64 characters, logins back
+off, upstream strings are escaped, the console runs under a nonce CSP, and
+`/api/probe` is POST-only. A slow client can no longer hold the loop, and
+`/api/heapwalk` is a bench-only build. OTA images are signed, and rollback
+works. Every PNG is validated before decode. The feed is streamed per
+aircraft, and the cloud fallback is used only when the feeder is unreachable.
+Every upstream body has a deadline, and caches prove what they hold. The
+README images are synthetic. ESP Web Tools is vendored with a CSP and hashes.
+Release builds carry no host paths and are signed by script. A repo-policy
+check holds all of it. See [`HISTORY.md`](HISTORY.md).

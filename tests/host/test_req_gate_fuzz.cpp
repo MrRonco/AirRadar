@@ -1,6 +1,7 @@
 // R4-S1 regression: a differential fuzz of the gate against a model of the
 // core's own header loop (WebServer/Parsing.cpp _parseRequest, core 3.3.10),
-// after the reviewer's scratch/sec-r4/gate/fz.cpp. For every head the gate
+// after the reviewer's scratch/sec-r4/gate/fz.cpp (private working notes,
+// not published). For every head the gate
 // PASSES off /update with a body method, the core must not set isForm --
 // i.e. must never reach _parseForm. The counter must read 0.
 #include "minitest.h"

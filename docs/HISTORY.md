@@ -1,5 +1,9 @@
 # Version history
 
+This file runs oldest first: the newest release, [v7.3.0](#v730--the-security-review), is the last section.
+What a user of it can run into is under [Known limitations in v7.3.0](#known-limitations-in-v730).
+A short list of changes per release is in [`CHANGELOG.md`](../CHANGELOG.md).
+
 ## v1 — first light (inspired by Mirko Pavleski's CrowPanel ADS-B project)
 Ported to the Waveshare panel: new RGB pin map, CH422G expander init, board settings
 (16 MB / OPI PSRAM), UART-switch flashing fix. Worked, but the whole screen wiggled.
@@ -432,9 +436,17 @@ URI, three circles and a dot, 363 bytes, no flash and no second request.
 ## v7.3.0 — the security review
 
 Every release before this one was reviewed for how it looked and how it
-behaved on the panel. None had been reviewed by someone trying to break it.
-This one was, and it is the first release built entirely to an outside
-reviewer's findings rather than to a symptom on the desk.
+behaved on the panel. None had been read by a reviewer trying to break it.
+This one was, and it is the first release built entirely to separate
+reviewers' findings rather than to a symptom on the desk.
+
+**Who the reviewers were.** Separate Claude Code review sessions that did not
+build the code, working to the written process in
+[`TESTING.md` §7](TESTING.md#7-independent-review). Every finding was
+re-checked until none above LOW was open. This is not a third-party audit.
+The findings this section cites by id (R2-1b, L-5 and the rest) are listed
+with their severity and status in
+[`security/v7.3.0-review.md`](security/v7.3.0-review.md).
 
 **Three passes, independent of each other and of the builders.** A security
 reviewer, a code reviewer and a leak hunter each read v7.2.6 on their own,
@@ -460,8 +472,9 @@ touchscreen. A web route that could set it would let whoever found the
 console first lock the owner out. Read-only pages and `/save` stay open.
 (Pinning an aircraft stayed open too at first; later review rounds put it,
 the traffic list and `/screen.bmp` behind the password, R2-S6 and R3-S3.) OTA gets both fixes now, rollback and signing,
-rather than one per release. History is to be rewritten, but only after this
-release has merged and soaked, and only with the owner's go-ahead.
+rather than one per release. History was to be rewritten, but only after this
+release had merged and soaked, and only with the owner's go-ahead. It was, on
+2026-11-28 (the last line of this section).
 
 **What changed.** The work ran as three parallel packages in separate
 worktrees, each test-first: every fix began with a test that failed against
@@ -702,15 +715,23 @@ Wi-Fi pool dropped 18.8 frames an hour with nothing lost for want of memory.
 The host suite ends at 585 tests and a second binary of 44, under ASan and
 UBSan.
 
-**Known limitations.** These are what a user of v7.3.0 can run into, and
+### Known limitations in v7.3.0
+
+These are what a user of v7.3.0 can run into, and
 the reviews asked for each to be named in the release notes:
 
 - *adsb.lol can rate-limit the cloud fallback.* After about an hour of
   continuous fallback at the 8 s cadence it answered HTTP 429, and it was
   still refusing about five hours after the panel had stopped asking. The
-  backoff handles it without harm, up to its 5-minute cap, but the cloud view
-  goes dark until adsb.lol lets the panel back in. Planned for v7.4: a slower
-  cloud cadence, and honouring `Retry-After`.
+  likely cause is adsb.lol's published limit: its API page says "no key: 500
+  requests/day per IP" (<https://www.adsb.lol/docs/open-data/api/>, checked
+  2026-11-28). At one request every 8 s (`AR_POLL_CLOUD_MS`) the panel makes
+  500 requests in about 67 minutes, which matches when the 429s began. It
+  was not measured on the panel: the firmware reads no quota header and no
+  `Retry-After`, and none was recorded. The backoff handles it without harm,
+  up to its 5-minute cap, but the cloud view goes dark until adsb.lol lets
+  the panel back in. Planned for v7.4: a slower cloud cadence, and honouring
+  `Retry-After`.
 - *A local feeder that dribbles its response headers holds a network task.*
   The local feeder's plain-HTTP fetch is the one fetch without a header
   deadline, so a feeder (or a host on the LAN path to it) that sends its
@@ -773,4 +794,7 @@ written down so it is a decision rather than a surprise:
   [`WEB_CONSOLE.md`](WEB_CONSOLE.md).
 - Airline names lose accented letters, which the panel's fonts could never
   draw anyway.
-- The history rewrite is planned and waits for the owner.
+- The history rewrite ran on 2026-11-28. It removed real captures and
+  personal values from old commits, and every commit id from before that date
+  changed. A copy cloned before then still holds the old commits, and a
+  rewrite cannot recall it.

@@ -33,7 +33,12 @@
 //  Timing (ms unless noted)
 // ============================================================
 #define AR_POLL_LOCAL_MS     2000         // own feeder: no rate limit
-#define AR_POLL_CLOUD_MS     8000         // cloud API courtesy — keep it
+// Cloud fallback (adsb.lol). Do not shorten it. adsb.lol's API page says "no
+// key: 500 requests/day per IP" (checked 2026-11-28): at 8 s that is 500
+// requests in about 67 minutes, which matches when its HTTP 429s began on
+// the panel. The quota is the likely cause, not a measured one. A cadence
+// that fits the quota is a v7.4 item (docs/ROADMAP.md).
+#define AR_POLL_CLOUD_MS     8000
 #define AR_POLL_STATS_MS    15000         // feeder stats.json (msg rate)
 #define AR_POLL_WEATHER_MS  (15UL*60UL*1000UL)   // Open-Meteo
 // After a weather poll that lost the TLS race or never started (logic/wx_retry).
@@ -646,7 +651,8 @@
 // could take about 78 K of internal RAM in a burst, the likely shape of the
 // TLS-session cliff. setup() initialises the driver before the core does,
 // with the core's own overrides (WiFiGeneric.cpp:280-287) except these two.
-// 24, not 16 (security review M-1, investigate-rx-blocks §8.5): the mDNS
+// 24, not 16 (security review M-1; investigate-rx-blocks §8.5, which is
+// private working notes, not published): the mDNS
 // action queue (CONFIG_MDNS_ACTION_QUEUE_LEN, 16) holds one buffer per slot,
 // so a full queue, benign or a LAN host's flood, pinned all 16. The pool must
 // hold the queue plus AR_WIFI_RX_HEADROOM (net/wifi_rxbound.cpp
