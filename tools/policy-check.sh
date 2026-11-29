@@ -145,8 +145,13 @@ html = open(sys.argv[1], encoding="utf-8").read()
 for m in re.finditer(r"<(script|link)\b[^>]*>", html, re.I):
     tag = m.group(0)
     if not re.search(r"""\b(?:src|href)\s*=\s*["']?\s*(?:https?:)?//""", tag, re.I): continue
-    rel = re.search(r"""\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", tag, re.I)
-    if m.group(1).lower() == "link" and rel and (rel.group(1) or rel.group(2) or rel.group(3) or "").strip().lower() == "canonical": continue
+    # The exemption is exact: a link whose attributes, read as a browser reads
+    # them (quoted values stay whole), hold exactly one attribute NAMED rel and
+    # whose whole value is canonical. data-rel, title="rel=..." and a second
+    # rel do not count.
+    attrs = re.findall(r"""([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?""", tag[len(m.group(1)) + 1:])
+    rels = [(a[1] or a[2] or a[3]).strip().lower() for a in attrs if a[0].lower() == "rel"]
+    if m.group(1).lower() == "link" and rels == ["canonical"]: continue
     print(html.count("\n", 0, m.start()) + 1)
 PY
 }

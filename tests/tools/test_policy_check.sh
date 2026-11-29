@@ -487,7 +487,7 @@ for SH in $BASHES; do
   CSPM='<meta http-equiv="Content-Security-Policy" content="default-src '"'none'"'; script-src '"'self'"'">'
   fixdir "cdn-ok"; mkfixture "$F"
   printf '%s\n' '<!doctype html>' "$CSPM" '<link rel="canonical" href="https://example.invalid/flasher/">' \
-    '<link href="https://example.invalid/flasher/" rel=canonical>' '<script type="module" src="./hashes.js"></script>' \
+    '<link href="https://example.invalid/flasher/" rel=canonical>' "<LINK REL='Canonical' HREF='https://example.invalid/'>" '<script type="module" src="./hashes.js"></script>' \
     > "$F/flasher/index.html"
   commit_all "$F" "canonical"
   AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
@@ -498,7 +498,16 @@ for SH in $BASHES; do
            '<link rel="canonical stylesheet" href="https://example.invalid/a.css">' \
            '<script type="module"
   src="//example.invalid/a.js"></script>' \
-           '<link rel="preload" href="http://example.invalid/a.js" as="script">'; do
+           '<link rel="preload" href="http://example.invalid/a.js" as="script">' \
+           '<link data-rel="canonical" rel="stylesheet" href="https://example.invalid/x.css">' \
+           '<LINK DATA-REL="canonical" REL="stylesheet" HREF="https://example.invalid/x.css">' \
+           "<link data-rel='canonical' rel='stylesheet' href='https://example.invalid/x.css'>" \
+           '<link data-rel=canonical rel=stylesheet href=https://example.invalid/x.css>' \
+           '<link title="rel=canonical" rel="stylesheet" href="https://example.invalid/x.css">' \
+           '<link rel="canonical" rel="stylesheet" href="https://example.invalid/x.css">' \
+           '<link rel="stylesheet" rel="canonical" href="https://example.invalid/x.css">' \
+           '<link rel="canonical" data-x="rel=stylesheet" href="https://example.invalid/x.css"><link href="https://example.invalid/y.css" rel="stylesheet">' \
+           '<link rel="" href="https://example.invalid/x.css">'; do
     fixdir "cdn"; mkfixture "$F"
     printf '%s\n' '<!doctype html>' "$CSPM" "$v" > "$F/flasher/index.html"; commit_all "$F" "remote"
     AR_PRIVATE_IDENTIFIERS="$T/ids.txt" gate "$SH" "$F"
