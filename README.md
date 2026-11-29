@@ -27,13 +27,13 @@ of a real panel, with its clock and distances, is enough to find the receiver, s
 2. **Install:** open the [web flasher](https://mrronco.github.io/AirRadar/flasher/) in
    desktop Chrome or Edge, plug in USB-C and press **Install**. It is for a first install
    only, because it erases the settings.
-3. **Set it up on the panel:** Wi-Fi, then your location, then, optionally, a Web & API
-   password and your feeder's `aircraft.json` URL ([First boot](docs/INSTALL.md#first-boot)). The
+3. **Set it up on the panel:** Wi-Fi, then your location, then two screens you can skip:
+   a Web & API password and your feeder's `aircraft.json` URL ([First boot](docs/INSTALL.md#first-boot)). The
    feeder is the software on your receiver, such as readsb or tar1090. No feeder? It
    shows the sky from adsb.lol instead, for about an hour a day ([why](#data-sources)).
-4. **Set a Web & API password** (Settings › Network) before you use the console at
-   `http://airradar.local/` for updates or network changes. The console is plain HTTP,
-   so use it only on a network you trust ([why](docs/WEB_CONSOLE.md#access-and-the-web--api-password)). Later updates are the
+4. **Set the Web & API password** if you skipped it (Settings › Network): until one is
+   set, the console at `http://airradar.local/` refuses updates and network changes. It is
+   plain HTTP, so use it only on a network you trust ([why](docs/WEB_CONSOLE.md#access-and-the-web--api-password)). Later updates are the
    signed `airradar-ota.bin` from [Releases](https://github.com/MrRonco/AirRadar/releases),
    installed over the network ([Updating](docs/INSTALL.md#updating-an-installed-device)).
 
@@ -147,24 +147,26 @@ directly, and the last column is what each request carries:
 | [esp32flight-logos](https://github.com/theqkash/esp32flight-logos) | Airline logos — *on by default, no licence granted*; fetched from a pinned commit | On demand, cached in RAM (24 slots) until a reboot or eviction | The airline code of an aircraft in range; the request goes to GitHub |
 | [open-notify](http://open-notify.org) | ISS overhead | 15 s | Nothing about you |
 
-Each service also sees your public IP address. Requests to adsb.lol and Esri carry a
-User-Agent naming AirRadar, its version and this repository; the others carry the HTTP
-library's default. All but open-notify (plain HTTP) use HTTPS, which encrypts the
-request but, as built, does not verify the server's certificate. The clock comes over
-NTP from `pool.ntp.org` and `time.nist.gov`. Weather, the ISS and the base map switch
-off in Settings › Display; the **Airline logos** switch hides the logos, but v7.3.0
-still fetches them.
+Your feeder is normally on your LAN, and it is always fetched over plain HTTP. The six
+services below it are on the internet, so each also sees your public IP address:
+open-notify over plain HTTP, the other five over HTTPS, which encrypts the request but,
+as built, does not verify the server's certificate. Requests to adsb.lol and Esri carry
+a User-Agent naming AirRadar, its version and this repository; all others carry the
+HTTP library's default. The clock comes over NTP from `pool.ntp.org` and
+`time.nist.gov`. Weather, the ISS and the base map switch off in Settings › Display;
+the **Airline logos** switch hides the logos, but v7.3.0 still fetches them.
 
 **The adsb.lol fallback has a daily limit.** It runs only when your feeder cannot be
 reached or answers with an error; a feeder whose answer the panel cannot read is
 reported on `/metrics`, never sent to the cloud instead. adsb.lol is a free,
-community-run service that allows 500 requests a day per IP address without a key
-([its API page](https://www.adsb.lol/docs/open-data/api/), checked 2026-11-28). At one
-request every 8 s the panel uses that in about 67 minutes. adsb.lol then answers
-**HTTP 429** and the cloud view goes dark until it lets the panel back in; in testing
-it was still refusing about five hours after the panel had stopped asking. A slower
-cadence and `Retry-After` are planned for v7.4. For a radar that stays live, use your
-own receiver.
+community-run service that allows 500 requests a day per IP address without a key and
+answers HTTP 429 over that ([its API page](https://www.adsb.lol/docs/open-data/api/),
+checked 2026-11-28). At one request every 8 s the panel makes 500 in about 67 minutes.
+In testing for v7.3.0 it answered **HTTP 429** after about an hour of continuous use,
+and was still refusing about five hours after the panel had stopped asking. That fits
+the published limit, which makes it the likely cause; the panel's own count was not
+measured. Until adsb.lol lets the panel back in, the cloud view is dark. A slower
+cadence and `Retry-After` are planned for v7.4.
 
 > [!NOTE]
 > **v7.3.0 moved the base map from CARTO to Esri.** CARTO's raster basemaps now
@@ -183,7 +185,7 @@ own receiver.
 | Touch does nothing | This board sample latches the GT911 at 0x14: set `TOUCH_I2C_ADDR` in `firmware/AirRadar/src/hal/hal_display.cpp` and flash that build over USB. |
 | The Overview status reads `CLOUD · …`, not `LOCAL` or your feeder's name | The panel cannot reach your feeder. Check the feeder URL (Settings › Network › Feeder): on an adsb.im Pi, tar1090 is on port **8080** at `/data/aircraft.json`, and port 80 is its config app. A feeder on another VLAN needs a firewall pass rule to that port. `POST /api/probe` (needs the password) runs the fetch from the device and says which it is. |
 | `FEED · <reason>` in amber | The feeder answered, but its body could not be read. `airradar_feed_last_parse_error` in `/metrics` names the reason. |
-| The cloud view goes dark after about an hour | The panel has used adsb.lol's 500 requests a day without a key, and adsb.lol is refusing it (**HTTP 429**, `airradar_cloud_last_failure{reason="http_status"}`). The panel backs off by itself ([Data sources](#data-sources)); your own feeder avoids it. |
+| The cloud view goes dark after about an hour | adsb.lol is refusing the panel (**HTTP 429**, `airradar_cloud_last_failure{reason="http_status"}`), most likely because it has used adsb.lol's 500 requests a day without a key. The panel backs off by itself ([Data sources](#data-sources)); your own feeder avoids it. |
 | No map, only a plain dark ground | `airradar_map_status{reason="..."}` in `/metrics` says why ([reference](docs/WEB_CONSOLE.md#metrics)). |
 | A *WEB CONSOLE OPEN* banner, and the console refuses changes | Set a Web & API password on the panel: Settings › Network › Web password. |
 | `/update` answers 403, 409 or 500 | 403: no password is set yet. 409: the last update is still on probation, so retry in a minute. 500: the image is not the signed `airradar-ota.bin` (a build of your own goes on over USB). |
@@ -207,12 +209,8 @@ flowchart LR
 Inside the panel, one loop owns the display, the tracks and the settings, and short-lived
 network tasks hand it their results. The architecture, the bugs that shaped it and the
 repo layout are in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**; the rules those
-bugs left behind are in [`CLAUDE.md`](CLAUDE.md).
-
-## Roadmap
-
-Next is v7.4, the platform release: [`docs/ROADMAP.md`](docs/ROADMAP.md) has it, what
-is parked and what is known to be unsolved. What each version changed is in
+bugs left behind are in [`CLAUDE.md`](CLAUDE.md). What comes next (v7.4, the platform
+release) is in [`docs/ROADMAP.md`](docs/ROADMAP.md), what each version changed in
 [`CHANGELOG.md`](CHANGELOG.md), and its story in [`docs/HISTORY.md`](docs/HISTORY.md).
 
 ## Built with Claude
@@ -296,15 +294,16 @@ the extent the law allows (sections 15 and 16 of the [GPL](LICENSE)).
 Use it, modify it, build on it, sell hardware with it. If you give anyone a copy (the
 source or a binary, changed or not), you must pass on the same freedoms. That means
 the GPL text, the copyright notices, and the complete source for what you
-distributed, under GPL-3.0-or-later. If you sell a device with it installed, the buyer
-must also be able to install their own build (GPL §6, "Installation Information").
-See [LICENSE](LICENSE) for the exact terms.
+distributed, under GPL-3.0-or-later. If you sell a consumer device with it installed,
+the buyer must also be able to install their own build (GPL §6, "Installation
+Information"). See [LICENSE](LICENSE) for the exact terms.
 
 AirRadar is free software: you can redistribute it and/or modify it under the terms of
 the GNU General Public License as published by the Free Software Foundation, either
 version 3 of the License, or (at your option) any later version. It is distributed in
 the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
-warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General
+Public License for more details.
 
 Third-party components keep their own terms, listed in
 **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)** and [`LICENSES/`](LICENSES/): the

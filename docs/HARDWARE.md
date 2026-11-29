@@ -63,7 +63,7 @@ Honest notes, all learned the hard way:
 | Part | Notes |
 |---|---|
 | USB-C cable and a 5 V supply | Power and flashing. ~500 mA. |
-| An ADS-B receiver on your LAN | Not required to start, but plan on one. Without it the panel runs on adsb.lol, which allows 500 requests a day per IP address without a key: at one request every 8 s that is about 67 minutes, and adsb.lol then answers HTTP 429 (the README's [Data sources](../README.md#data-sources)). A Raspberry Pi running [adsb.im](https://adsb.im) with an RTL-SDR dongle is the usual pairing. |
+| An ADS-B receiver on your LAN | Not required to start, but plan on one. Without it the panel runs on adsb.lol, which allows 500 requests a day per IP address without a key and answers HTTP 429 over that: at one request every 8 s the panel makes 500 in about 67 minutes (the README's [Data sources](../README.md#data-sources)). A Raspberry Pi running [adsb.im](https://adsb.im) with an RTL-SDR dongle is the usual pairing. |
 | A stand or frame | *Optional.* The board has mounting holes; it sits fine on a desk stand. |
 
 The rest of this file is the reference for bring-up and porting.
