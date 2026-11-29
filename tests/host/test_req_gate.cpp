@@ -282,7 +282,8 @@ TEST(basic_auth_matching) {
 // or guard() runs. Its loops wait 5 s per empty read and only end on a boundary
 // line they recognise, so an unauthenticated client wedged loop() for 20 s per
 // request (empty body) or for good (a boundary line then anything else). The
-// four bodies are the reviewer's host reproduction (scratch/sec-r3/parse):
+// four bodies are the reviewer's host reproduction (scratch/sec-r3/parse,
+// private working notes, not published):
 // against the real _parseForm they gave 4 timed-out reads, then "never
 // returns" twice, and one well-formed control. Every one of them must now be
 // refused at the gate on every route but /update.
@@ -423,7 +424,8 @@ static std::string ctPost(const std::string& ct, const char* path = "/api/select
 }
 
 TEST(r4_whitespace_before_multipart_is_refused) {
-  // The reviewer's heads (scratch/sec-r4/gate/t.cpp): PASS on rc3.
+  // The reviewer's heads (scratch/sec-r4/gate/t.cpp: private working notes,
+  // not published): PASS on rc3.
   for (const char* ws : {" \x0b", " \x0c", "\x0b", "\x0c", "\x0b\x0c ", " \n", "\r"}) {
     for (const char* path : {"/api/select", "/save", "/nope"}) {
       ReqGateResult r = run(ctPost(std::string(ws) + "multipart/form-data; boundary=B", path));

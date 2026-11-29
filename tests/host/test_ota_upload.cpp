@@ -1,5 +1,6 @@
 // Host tests for logic/ota_upload (review R2-S1). The flash is the reviewer's
-// model (scratch/sec-r2/ota/sim.cpp), built from the 3.3.10 core source:
+// model (scratch/sec-r2/ota/sim.cpp: private working notes, not published),
+// built from the 3.3.10 core source:
 // Update.begin() always targets the slot the running image is NOT in and
 // clears it, write() appends to it, and end(true) -- commit -- is what calls
 // esp_ota_set_boot_partition. The verifier is modelled as a magic prefix:

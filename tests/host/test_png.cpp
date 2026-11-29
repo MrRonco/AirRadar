@@ -4,7 +4,8 @@
 #include "logic/crc32.h"
 #include "logic/png_check.h"
 
-// The reviewer's 68-byte proof of concept (scratch/security/png/wrap.png):
+// The reviewer's 68-byte proof of concept (scratch/security/png/wrap.png,
+// private working notes, not published; the bytes are these):
 // IHDR width 0x40000001, height 1, RGBA8. Under ASan with a 32-bit size_t it
 // is a heap-buffer-overflow READ in lgfx_pngle's make_pixels().
 static const uint8_t kWrap[68] = {

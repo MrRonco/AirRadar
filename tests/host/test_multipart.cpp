@@ -1,6 +1,7 @@
 // Host tests for logic/multipart: the /update body reader that replaces the
 // stock _parseForm (reviews R3-S1, R3-S7). The reviewer's host reproduction
-// (scratch/sec-r3/parse) drove the core's own _parseForm with four bodies:
+// (scratch/sec-r3/parse: private working notes, not published) drove the
+// core's own _parseForm with four bodies:
 // an empty one took 4 timed-out 5 s reads, and two malformed ones never
 // returned at all. Here the same bodies must end -- as an error, within the
 // deadlines -- and a well-formed upload must arrive byte for byte however
@@ -330,7 +331,8 @@ TEST(mpd_close_and_refusal) {
 // ENDS in CR right before the delimiter is the case: without the restart the
 // closing boundary is swallowed as data and a good upload is refused. The
 // mixed-payload test above never put a CR in that position. Look-alike tails
-// after the reviewer's scratch/code-r4/sim/r4_mp.cpp, at four splits.
+// after the reviewer's scratch/code-r4/sim/r4_mp.cpp (private working notes,
+// not published), at four splits.
 TEST(mp_a_cr_just_before_the_delimiter_restarts_the_match) {
   const char* b = "XyZ9";
   const char* tails[] = {"",        "\r",          "\r\r",          "\r\n",

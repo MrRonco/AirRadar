@@ -277,7 +277,8 @@ TEST(wifi_rxpool_stats_are_only_ever_written_by_their_one_writer) {
 
 // ------------------------------------------------ the size (security M-1)
 TEST(wifi_rxpool_the_pool_sits_above_the_mdns_queue_with_room_for_unicast) {
-  // investigate-rx-blocks §8.5: the mDNS component's action queue
+  // investigate-rx-blocks §8.5 (private working notes, not published): the
+  // mDNS component's action queue
   // (CONFIG_MDNS_ACTION_QUEUE_LEN, 16 in the 3.3.10 sdkconfig; the device
   // build static_asserts the same sum against the real value) holds a frame
   // per slot, and a full queue drops the rest at once. With 16 buffers a

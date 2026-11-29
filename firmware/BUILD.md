@@ -294,7 +294,10 @@ later accept nothing unsigned on `/update`).
 Then bump `flasher/manifest.json` and the footer in `flasher/index.html` to match
 `AR_VERSION`, commit both bins, and enable GitHub Pages from the repository
 **root** — Pages cannot publish an arbitrary `flasher/` folder, so the installer
-lives at `/flasher/` underneath the site root.
+lives at `/flasher/` underneath the site root. Pages does not serve the whole
+repo: the root `_config.yml` excludes everything but the installer, the licence
+texts (`LICENSE`, `LICENSES/`) and a small root page, and `tools/policy-check.sh`
+(`pages-scope`) fails when a new top-level path is neither excluded nor allowed.
 
 ## D. Updates after the first flash — no cable needed
 
@@ -337,7 +340,8 @@ OTA keeps NVS, so settings survive. The merged image does not — see section C.
    change `TOUCH_I2C_ADDR` in `src/hal/hal_display.cpp`.
 4. **Upload fails?** Flip the UART slide switch; retry.
 5. First boot with no stored Wi-Fi opens the guided setup: Wi-Fi, location, then the
-   optional password and feeder URL (README, *First boot*). The main screen stays
+   optional password and feeder URL ([`docs/INSTALL.md`](../docs/INSTALL.md#first-boot),
+   *First boot*). The main screen stays
    out of reach until a Wi-Fi network is stored and a location is saved.
 6. Weather and routes appear within ~30 s of Wi-Fi connecting. The scope shows
    the dark floor until the first map stitch lands (Esri World Dark Gray Base,
