@@ -221,9 +221,10 @@ is in the README and [`docs/SCREENS.md`](../docs/SCREENS.md) with
 [`docs/INSTALL.md`](../docs/INSTALL.md) and `web-console.png` in
 [`docs/WEB_CONSOLE.md`](../docs/WEB_CONSOLE.md).
 
-`first-run.png` is the four first-run shots in step order, each scaled to
-400 x 240 and set side by side with a 6 px divider in the theme's `C_SURF_HI`
-(1618 x 240).
+`first-run.png` is the four first-run shots in step order, at full size in a
+2 x 2 grid with a 6 px divider in the theme's `C_SURF_HI` (1606 x 966). A
+strip of four across was tried first: at page width its text was about 3 px
+high.
 
 `web-console.png` is the console page compiled from `svc/web.cpp`'s own
 `htmlAppend*()` builders with placeholder settings (the demo location,

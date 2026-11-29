@@ -32,10 +32,11 @@ main screen; the password and feeder URL are still in Settings.
 
 <div align="center">
 
-<img src="img/first-run.png" width="880" alt="The four first-run screens side by side: Wi-Fi, a list of networks with RESCAN and OTHER buttons; Coordinates, latitude and longitude fields over a numpad; Web & API password, a field over a keyboard with SKIP; Feeder URL, the default URL over a keyboard with SKIP">
+<img src="img/first-run.png" width="880" alt="The four first-run screens in a two-by-two grid. Top left, Wi-Fi, setup 1 of 4: a list of networks with RESCAN and OTHER buttons. Top right, Coordinates, setup 2 of 4: latitude and longitude fields over a numpad. Bottom left, Web & API password, setup 3 of 4: a field over a keyboard, with SKIP. Bottom right, Feeder URL, setup 4 of 4: the default URL over a keyboard, with SKIP">
 
-<sub>The four setup screens, rendered in the <a href="../desktop/README.md">desktop harness</a> from
-an erased state. The network names are the harness's own.</sub>
+<sub>The four setup screens in step order, left to right and top to bottom, rendered in the
+<a href="../desktop/README.md">desktop harness</a> from an erased state. The network names are the
+harness's own.</sub>
 
 </div>
 
