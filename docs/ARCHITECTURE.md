@@ -152,8 +152,9 @@ flasher/                 ESP Web Tools one-click installer (GitHub Pages), vendo
 desktop/                 UI harness: every screen on a Mac, no board needed
 tests/                   host unit tests, browser tests, release checks
 tools/                   repo policy check, release build, OTA signing
-docs/                    hardware notes, port log, history, roadmap, testing,
-                         web console reference (WEB_CONSOLE.md), HIL records
+docs/                    the documents, indexed in docs/README.md: install, screens,
+                         web console, hardware, this file, port log, history,
+                         roadmap, testing, HIL records
 AirRadar.ino             legacy v6 single-sketch app: reference only, never flash it
 LICENSES/                upstream licence texts for the bundled components
 CLAUDE.md                engineering contract: the rules, threading, conventions

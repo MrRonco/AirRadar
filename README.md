@@ -9,7 +9,7 @@ ADS-B is the position report that aircraft broadcast and a small USB radio recei
 picks up. Point AirRadar at your own receiver and it draws the sky above your house.
 No cloud account. No API key for the aircraft data. No companion app.
 
-[![release](https://img.shields.io/github/v/release/MrRonco/AirRadar?style=flat-square&color=6fc7d8)](https://github.com/MrRonco/AirRadar/releases/latest) [![install](https://img.shields.io/badge/install-one--click%20web%20flasher-6a5acd?style=flat-square)](https://mrronco.github.io/AirRadar/flasher/) [![board](https://img.shields.io/badge/board-Waveshare%20ESP32--S3--Touch--LCD--7-6a5acd?style=flat-square)](docs/HARDWARE.md) [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-ffc061?style=flat-square)](LICENSE) [![coffee](https://img.shields.io/badge/buy%20me%20a%20coffee-mrronco-6a5acd?style=flat-square&logo=buymeacoffee&logoColor=white)](https://www.buymeacoffee.com/mrronco)
+[![release](https://img.shields.io/github/v/release/MrRonco/AirRadar?style=flat-square&color=54dcee)](https://github.com/MrRonco/AirRadar/releases/latest) [![install](https://img.shields.io/badge/install-one--click%20web%20flasher-6a5acd?style=flat-square)](https://mrronco.github.io/AirRadar/flasher/) [![board](https://img.shields.io/badge/board-Waveshare%20ESP32--S3--Touch--LCD--7-6a5acd?style=flat-square)](docs/HARDWARE.md) [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-ffc061?style=flat-square)](LICENSE) [![coffee](https://img.shields.io/badge/buy%20me%20a%20coffee-mrronco-6a5acd?style=flat-square&logo=buymeacoffee&logoColor=white)](https://www.buymeacoffee.com/mrronco)
 
 <img src="docs/img/panel.png" width="800" alt="AirRadar's main screen: twenty altitude-coloured aircraft on a radar disc around London Heathrow; on the left, weather, the in-range count and an hour's sparkline; on the right, a pinned Qantas 787-9, Perth to London, with its instruments">
 
@@ -189,8 +189,8 @@ own receiver.
 | `/update` answers 403, 409 or 500 | 403: no password is set yet. 409: the last update is still on probation, so retry in a minute. 500: the image is not the signed `airradar-ota.bin` (a build of your own goes on over USB). |
 
 More for the feeder and network side is in
-[`docs/HARDWARE.md`](docs/HARDWARE.md#network-example-setup--adapt-to-yours), and for a build of your own in
-[`docs/INSTALL.md`](docs/INSTALL.md#from-source).
+[`docs/HARDWARE.md`](docs/HARDWARE.md#network-example-setup--adapt-to-yours), and for a
+build of your own in [`docs/INSTALL.md`](docs/INSTALL.md#from-source).
 
 ## How it works
 
